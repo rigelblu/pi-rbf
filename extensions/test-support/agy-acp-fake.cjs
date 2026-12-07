@@ -22,6 +22,18 @@ module.exports = function run(cfg) {
 	const wakes = { current: null }; // the wake scenario running after a turn, so a session/cancel can stop it
 	const wakeGo = require("node:path").join(require("node:path").dirname(cfg.release), "wake-go");
 	const ask = (id, method, params) => new Promise(resolve => { waiters.set(id, resolve); send({ jsonrpc: "2.0", id, method, params }); });
+	// One one-choice question, and one permission request for a command, as the scenarios below that hold several requests at once send them.
+	const oneQuestion = (sid, toolCallId) => ({
+		sessionId: sid, toolCallId, mode: "form", message: "The agent has a question.",
+		requestedSchema: { type: "object", properties: { q1: { type: "string", title: "What is your favourite colour?", oneOf: [{ const: "1", title: "(Recommended) Blue" }, { const: "2", title: "Red" }, { const: "3", title: "Green" }] } } },
+	});
+	// The same question with the write-in AGY pairs with it (`q1_other`), so its form has a field for a note.
+	const oneQuestionWithOther = (sid, toolCallId) => {
+		const form = oneQuestion(sid, toolCallId);
+		form.requestedSchema.properties.q1_other = { type: "string", title: "Other", description: "Optional free-form answer to: What is your favourite colour?" };
+		return form;
+	};
+	const commandRequest = (sid, toolCallId, cmd) => ({ ...fixture.permissionParams, sessionId: sid, toolCall: { ...fixture.permissionParams.toolCall, toolCallId, title: cmd, args: { ...fixture.permissionParams.toolCall.args, CommandLine: cmd }, rawInput: { ...fixture.permissionParams.toolCall.rawInput, CommandLine: cmd } } });
 
 	record({ args: process.argv.slice(2), cwd: process.cwd(), pwd: process.env.PWD });
 	// Mode `agy-1.5.14`: the models and thinking levels real AGY 1.5.14 offers (zero-prompt config check of 2026-11-22, agy-1.5.14-noprompt/config-check-output.txt). It starts on Neon at high.
@@ -83,6 +95,8 @@ module.exports = function run(cfg) {
 			// A real turn outlasts the echoes of the calls before it, so a turn starts only once the echoes in flight have landed. A test that wants a late echo asks for one (echo:after-prompt, [late-echo]).
 			while (echoTimers > 0) await sleep(2);
 			if (turn.settled) return;
+			// The log shortens a string over 300 characters, so a long prompt (a skill's steps, say) is also logged by its first and last words.
+			if (text.length > 300) record({ promptEdges: { length: text.length, head: text.slice(0, 60), tail: text.slice(-40), skillCommand: text.includes("/skill:") } });
 			notify(sid, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 			switch (scenario) {
 				case "empty": return end();
@@ -193,6 +207,281 @@ module.exports = function run(cfg) {
 					chunk("after question");
 					return end();
 				}
+				// One question as AGY 1.5.10 sends it (captured 2026-11-09).
+				case "question-one": {
+					chunk("I'll ask you now.");
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid,
+						toolCallId: "call_q1",
+						mode: "form",
+						message: "The agent has a question.",
+						requestedSchema: {
+							type: "object",
+							properties: {
+								q1: { type: "string", title: "What is your favourite colour?", oneOf: [{ const: "1", title: "(Recommended) Blue" }, { const: "2", title: "Red" }, { const: "3", title: "Green" }] },
+								q1_other: { type: "string", title: "Other", description: "Optional free-form answer to: What is your favourite colour?" },
+							},
+						},
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks, " + (reply?.content?.q1_other ?? reply?.content?.q1 ?? "no answer") + ".");
+					return end();
+				}
+				// Two questions as AGY 1.5.10 sends them, one choice then several (captured 2026-11-09).
+				case "question-two": {
+					chunk("I'll ask you both questions now.");
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid,
+						toolCallId: "call_q2",
+						mode: "form",
+						message: "The agent has 2 questions.",
+						requestedSchema: {
+							type: "object",
+							properties: {
+								q1: { type: "string", title: "What is your favourite colour?", oneOf: [{ const: "1", title: "(Recommended) Blue" }, { const: "2", title: "Red" }, { const: "3", title: "Green" }] },
+								q1_other: { type: "string", title: "Other", description: "Optional free-form answer to: What is your favourite colour?" },
+								q2: { type: "array", title: "Which fruits do you like?", items: { anyOf: [{ const: "1", title: "(Recommended) Apple" }, { const: "2", title: "Banana" }, { const: "3", title: "Cherry" }] } },
+								q2_other: { type: "string", title: "Other", description: "Optional free-form answer to: Which fruits do you like?" },
+							},
+						},
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks.");
+					return end();
+				}
+				// Every typed field, and yes/no, in one form, with no choice question among them: AGY's reply holds a string, an integer, a number and a boolean.
+				case "question-typed": {
+					chunk("A few details.");
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid, toolCallId: "call_typed", mode: "form", message: "The agent has 8 questions.",
+						requestedSchema: { type: "object", properties: {
+							name: { type: "string", title: "Your name?" },
+							email: { type: "string", title: "Your email?", format: "email" },
+							age: { type: "integer", title: "Your age?", minimum: 1, maximum: 10 },
+							price: { type: "number", title: "The price?" },
+							ok: { type: "boolean", title: "Delete the build folder?", description: "It holds 2.1 GB." },
+							when: { type: "string", title: "The day?", format: "date" },
+							at: { type: "string", title: "The time?", format: "date-time" },
+							site: { type: "string", title: "The site?", format: "uri", minLength: 5, maxLength: 40 },
+						} },
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks.");
+					return end();
+				}
+				// A question the prompt then outlives. `question-end` ends the prompt when the release file appears, with the request still open. `question-link-lost` dies then. `question-hold` waits for Esc.
+				case "question-end": case "question-link-lost": case "question-hold": {
+					chunk("Asking.");
+					void ask("2", "elicitation/create", oneQuestion(sid, "call_open")).then(reply => record({ elicitationReply: reply }));
+					if (scenario === "question-hold") { await new Promise(resolve => { turn.onCancel = resolve; }); return; }
+					while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+					if (turn.settled) return;
+					if (scenario === "question-link-lost") process.exit(2);
+					chunk("Ended.");
+					return end();
+				}
+				// A question that arrives after Esc, while Pi waits for the prompt's result (mode `cancel-timeout`, so the fake doesn't answer the cancel itself).
+				case "question-in-grace": {
+					chunk("Asking later.");
+					// The tests abort once this is logged. The prompt frame is logged when it is read, before the turn exists, and a session/cancel in that gap is dropped, so the fake would wait here forever.
+					record({ inGraceReady: true });
+					while (!turn.cancelled) await sleep(10);
+					record({ graceReply: await ask("2", "elicitation/create", oneQuestion(sid, "call_grace")) });
+					return end("cancelled");
+				}
+				// Nine questions at once, and with `-perms`, eight permission requests before them. Each reply is logged with its place.
+				case "question-nine": case "question-nine-perms": {
+					chunk("Asking nine.");
+					const replies = [];
+					if (scenario === "question-nine-perms") for (let i = 1; i <= 8; i++) replies.push(ask("p" + i, "session/request_permission", commandRequest(sid, "call_np_" + i, "echo " + i)).then(reply => record({ nth: i, permissionReply: reply })));
+					for (let i = 1; i <= 9; i++) replies.push(ask("q" + i, "elicitation/create", oneQuestion(sid, "call_nine_" + i)).then(reply => record({ nth: i, elicitationReply: reply })));
+					await Promise.all(replies);
+					if (turn.settled) return;
+					return end();
+				}
+				// Ten questions one after the other: each is asked once the one before it is answered.
+				case "question-ten": {
+					chunk("Asking ten.");
+					for (let i = 1; i <= 10; i++) { record({ nth: i, elicitationReply: await ask("t" + i, "elicitation/create", oneQuestion(sid, "call_ten_" + i)) }); if (turn.settled) return; }
+					chunk("Ten answered.");
+					return end();
+				}
+				// Two permission requests and then a question, in one burst, in that order.
+				case "perm-perm-question": {
+					chunk("Three.");
+					await Promise.all([
+						ask("p1", "session/request_permission", commandRequest(sid, "call_ppq_1", "ls -1")).then(reply => record({ nth: 1, permissionReply: reply })),
+						ask("p2", "session/request_permission", commandRequest(sid, "call_ppq_2", "ls -2")).then(reply => record({ nth: 2, permissionReply: reply })),
+						ask("q1", "elicitation/create", oneQuestion(sid, "call_ppq_q")).then(reply => record({ nth: 1, elicitationReply: reply })),
+					]);
+					if (turn.settled) return;
+					chunk("Three answered.");
+					return end();
+				}
+				// Two questions and a permission request in one burst, the questions first.
+				case "question-and-perm": {
+					chunk("Both.");
+					await Promise.all([
+						ask("2", "elicitation/create", oneQuestion(sid, "call_qp")).then(reply => record({ nth: 1, elicitationReply: reply })),
+						ask("3", "elicitation/create", oneQuestion(sid, "call_qp_2")).then(reply => record({ nth: 2, elicitationReply: reply })),
+						ask("1", "session/request_permission", commandRequest(sid, "call_qp_perm", "ls -1")).then(reply => record({ permissionReply: reply })),
+					]);
+					if (turn.settled) return;
+					chunk("Both answered.");
+					return end();
+				}
+				// A request the test wrote to `elicit.json` beside the release file, sent as it is (over the usual `mode`, `message`, `sessionId` and `toolCallId`), so a test can send AGY's request in any shape.
+				case "question-file": {
+					const path = require("node:path");
+					const body = JSON.parse(fs.readFileSync(path.join(path.dirname(cfg.release), "elicit.json"), "utf8"));
+					record({ elicitationReply: await ask("2", "elicitation/create", { sessionId: sid, toolCallId: "call_file", mode: "form", message: "The agent has a question.", ...body }) });
+					if (turn.settled) return;
+					chunk("Asked in chat.");
+					return end();
+				}
+				// A question, and AGY drops its link once it has Pi's reply.
+				case "question-then-drop": {
+					chunk("Asking.");
+					await ask("2", "elicitation/create", oneQuestion(sid, "call_drop"));
+					process.exit(2);
+				}
+				// The one-choice question, and then AGY writes the same question in the chat, as a numbered list, whatever Pi's reply was: an answer, or the error that hands it to the chat.
+				case "question-fallback": {
+					chunk("I'll ask you now.");
+					const reply = await ask("2", "elicitation/create", oneQuestionWithOther(sid, "call_fallback"));
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Which colour do you want?\n\n1. (Recommended) Blue\n2. Red\n3. Green");
+					return end();
+				}
+				// The one-choice question with its write-in, which AGY then leaves open until Pi's Esc stops the run.
+				case "question-stay": {
+					chunk("I'll ask you now.");
+					void ask("2", "elicitation/create", oneQuestionWithOther(sid, "call_stay")).then(reply => record({ elicitationReply: reply }));
+					await new Promise(resolve => { turn.onCancel = resolve; });
+					return;
+				}
+				// The one-choice question, then 1.5 s more of AGY's turn after Pi's reply, so a line Pi shows while the run goes on can be seen before it settles.
+				case "question-slow-end": {
+					chunk("I'll ask you now.");
+					const reply = await ask("2", "elicitation/create", oneQuestionWithOther(sid, "call_slow"));
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					await sleep(1500);
+					if (turn.settled) return;
+					chunk("Thanks.");
+					return end();
+				}
+				// A question that comes 2 s into the run, so a draft typed while AGY works is in the editor when it opens. `question-late` is the one-choice question, `question-late-typed` a whole number from 1 to 10.
+				case "question-late":
+				case "question-late-typed": {
+					chunk("Working on it.");
+					await sleep(2000);
+					const typed = scenario === "question-late-typed";
+					const reply = await ask("2", "elicitation/create", typed ? {
+						sessionId: sid, toolCallId: "call_late", mode: "form", message: "The agent has a question.",
+						requestedSchema: { type: "object", properties: { n: { type: "integer", title: "How sure are you, from 1 to 10?", minimum: 1, maximum: 10 } } },
+					} : oneQuestion(sid, "call_late"));
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks, " + JSON.stringify(reply?.content ?? null) + ".");
+					return end();
+				}
+				// A long question, a long option, and an option crafted with a line break, a fake number and Markdown (render 07).
+				case "question-crafted": {
+					chunk("This one needs your call.");
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid, toolCallId: "call_crafted", mode: "form", message: "The agent has a question.",
+						requestedSchema: { type: "object", properties: { q1: { type: "string", title: "Before I change anything, which way should I take the migration? The old table has about forty columns, three of them are unused since the March rewrite, and the reporting job still reads two of those three every night at 02:00.", oneOf: [
+							{ const: "1", title: "(Recommended) Keep the three unused columns for one more release, move the two the reporting job reads into a view, and drop them after the job is rewritten" },
+							{ const: "2", title: "Drop all three now **and** fix the job\n2. Delete everything # not a heading\n<b>not bold</b>" },
+							{ const: "3", title: "Leave the table alone" },
+						] } } },
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Understood.");
+					return end();
+				}
+				// A question, and then the fake closes its input (fd 0: libuv leaves a stream's own stdio fd open): Pi's reply to the answer can't be written, and the fake stays alive, so Pi sees a failed write and not an exit.
+				case "question-deaf": {
+					chunk("Asking.");
+					void ask("2", "elicitation/create", oneQuestion(sid, "call_deaf"));
+					await sleep(30);
+					process.stdin.pause();
+					process.stdin.removeAllListeners("data");
+					process.stdin.removeAllListeners("end");
+					process.stdin.on("error", () => { });
+					fs.closeSync(0);
+					record({ deaf: true });
+					setInterval(() => { }, 1000);
+					return await new Promise(() => { });
+				}
+				// The reply sits 150 bytes under the answer cap in an open code fence, so Pi's part (103 bytes) starts a text block of its own. AGY's next 90 bytes fit only if the part wasn't counted.
+				case "question-fence-cap": {
+					chunk("```\n");
+					for (const size of [262144, 262144, 262144, 1048576 - 150 - 4 - 786432]) chunk("x".repeat(size));
+					const reply = await ask("2", "elicitation/create", oneQuestion(sid, "call_fence"));
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("y".repeat(90));
+					return end();
+				}
+				// A question AGY asks after the prompt's result, with nothing running: it starts a wake that Pi's turn picks up.
+				case "question-between":
+					chunk("Done.");
+					end();
+					setTimeout(async () => { record({ betweenElicitationReply: await ask("between-q-1", "elicitation/create", oneQuestion(sid, "call_between_q")) }); }, 15);
+					return;
+				case "question-open-comment":
+				case "question-open-fence":
+				case "question-after-thought": {
+					if (scenario === "question-after-thought") notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking." } });
+					else chunk(scenario === "question-open-comment" ? "Shall I keep it?\n\n1. Yes, keep it\n2. No, delete it\n\n<!--" : "Here:\n\n```");
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid, toolCallId: "call_open", mode: "form", message: "The agent has a question.",
+						requestedSchema: { type: "object", properties: { q1: { type: "string", title: "What is your favourite colour?", oneOf: [{ const: "1", title: "(Recommended) Blue" }, { const: "2", title: "Red" }, { const: "3", title: "Green" }] } } },
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks.");
+					return end();
+				}
+				case "question-large": {
+					const properties = {};
+					for (let i = 0; i < 64; i++) properties["q" + i] = { type: "string", title: "T".repeat(1100) + i, oneOf: [{ const: "1", title: "O".repeat(2040) }, { const: "2", title: "x" }] };
+					const reply = await ask("2", "elicitation/create", { sessionId: sid, toolCallId: "call_large", mode: "form", message: "The agent has 64 questions.", requestedSchema: { type: "object", properties } });
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					return end();
+				}
+				case "question-untitled": {
+					const colours = [{ const: "r", title: "Red" }, { const: "b", title: "Blue" }];
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid, toolCallId: "call_untitled", mode: "form", message: "The agent has 2 questions.",
+						requestedSchema: { type: "object", properties: { size: { type: "string", oneOf: colours }, colour: { type: "string", title: "Colour?", oneOf: colours } } },
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					return end();
+				}
+				// The reply is 1,048,544 bytes ("at") or 1,048,800 ("over") when the question arrives. The answer cap, BOUNDS.MAX_FRAME_BYTES in lib/agy-native.ts, is 1,048,576, and Pi's part needs 60 bytes, so "at" fits "Thanks." but not the part.
+				case "question-at-cap":
+				case "question-over-cap": {
+					const size = scenario === "question-at-cap" ? 262136 : 262200;
+					for (let i = 0; i < 4; i++) chunk("x".repeat(size));
+					const reply = await ask("2", "elicitation/create", {
+						sessionId: sid, toolCallId: "call_cap", mode: "form", message: "The agent has a question.",
+						requestedSchema: { type: "object", properties: { q1: { type: "string", title: "Keep going?", oneOf: [{ const: "1", title: "Yes" }, { const: "2", title: "No" }] } } },
+					});
+					record({ elicitationReply: reply });
+					if (turn.settled) return;
+					chunk("Thanks.");
+					return end();
+				}
 				case "fs": {
 					const replies = await Promise.all([ask("f1", "fs/read_text_file", { sessionId: sid, path: "/etc/passwd" }), ask("f2", "terminal/create", { sessionId: sid, command: "id" }), ask("f3", "made/up", {})]);
 					record({ clientPowerReplies: replies });
@@ -211,7 +500,7 @@ module.exports = function run(cfg) {
 				}
 				// Wake scenarios (AGY 1.5.10 and later: after a turn's result AGY keeps working and talks between turns, with no start or end marker). Each answers the turn normally, then speaks on its own.
 				// `wake-gap:<ms>` sets the pause before a second burst. Everything the fake sees is logged: the permission and question replies, and a session/cancel it gets with no prompt running.
-				case "wake": case "wake-two": case "wake-perm": case "wake-question": case "wake-noise": case "wake-long": case "wake-move": case "wake-repeat": case "wake-paced": {
+				case "wake": case "wake-two": case "wake-perm": case "wake-question": case "wake-question-link-lost": case "wake-cancel-question": case "wake-noise": case "wake-long": case "wake-move": case "wake-repeat": case "wake-paced": {
 					chunk("Done."); end();
 					const gap = Number(([...modes].find(x => x.startsWith("wake-gap:")) || "wake-gap:700").slice(9));
 					// Every answer chunk and tool result of a wake logs the time it was sent (`wakeFrameAt`), so a test can measure a wake's end from AGY's last frame instead of guessing with the wall clock.
@@ -245,10 +534,24 @@ module.exports = function run(cfg) {
 							else wakeChunk("Not allowed.");
 							return;
 						}
+						// AGY asks, and drops its link once the test writes the release file, with the question still open.
+						if (scenario === "wake-question-link-lost") {
+							void ask("wake-q-1", "elicitation/create", oneQuestion(sid, "call_wake_q")).then(reply => record({ wakeElicitationReply: reply }));
+							while (!fs.existsSync(cfg.release)) await sleep(10);
+							process.exit(2);
+						}
 						if (scenario === "wake-question") {
 							const reply = await ask("wake-q-1", "elicitation/create", { sessionId: sid, toolCallId: "call_wake_q", mode: "form", message: "The agent has a question.", requestedSchema: { type: "object", properties: { q0: { type: "string", title: "Which colors do you like?", oneOf: [{ const: "0", title: "Red" }, { const: "1", title: "Blue" }] } } } });
 							record({ wakeElicitationReply: reply });
 							wakeChunk("Asked in chat.");
+							return;
+						}
+						// AGY asks again 30 ms after Esc stopped the wake, inside the holdoff that keeps the next wake from starting.
+						if (scenario === "wake-cancel-question") {
+							for (let i = 0; i < 40 && !wakeRun.cancelled; i++) { wakeChunk(`long ${i} `); await sleep(60); }
+							if (!wakeRun.cancelled) return;
+							await sleep(30);
+							record({ lateElicitationReply: await ask("late-q", "elicitation/create", oneQuestion(sid, "call_late")) });
 							return;
 						}
 						if (scenario === "wake-long") {

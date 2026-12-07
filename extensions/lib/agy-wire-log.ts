@@ -7,8 +7,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const WIRE_LOG_VARIABLE = "RBF_AGY_WIRE_LOG";
 export const WIRE_LOG_FILE = "rbf-agy-wire.jsonl";
-/** `in`: a frame AGY sent. `out`: a frame Pi sent. `q`: the approval queue. `dlg`: the approval dialog. `rec`: a record saved to Pi's session. */
-export type WireEvent = "in" | "out" | "q" | "dlg" | "rec";
+/** `in`: a frame AGY sent. `out`: a frame Pi sent. `q`: the approval queue. `dlg`: the approval dialog. `rec`: a record saved to Pi's session. `ask`: one of AGY's questions, by step, never its words. */
+export type WireEvent = "in" | "out" | "q" | "dlg" | "rec" | "ask";
 type WireValue = string | number | boolean | null | undefined;
 const FIELD_MAX_CHARS = 160;
 

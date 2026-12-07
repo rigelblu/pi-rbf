@@ -227,7 +227,7 @@ describe("buildSubmissionText", () => {
 	it("handles canned reply with and without notes", () => {
 		expect(buildSubmissionText(cannedChip, "")).toBe("/skill:convo-is-very-best");
 		expect(buildSubmissionText(cannedChip, "focus on edge cases")).toBe(
-			"/skill:convo-is-very-best\n\nfocus on edge cases",
+			"/skill:convo-is-very-best focus on edge cases",
 		);
 	});
 });
@@ -525,7 +525,7 @@ describe("createQuestionFormComponent input handling", () => {
 		comp.handleInput("\x1b[D");
 
 		comp.handleInput("\r");
-		expect(done).toHaveBeenCalledWith("/skill:convo-is-very-best\n\nhXi");
+		expect(done).toHaveBeenCalledWith("/skill:convo-is-very-best hXi");
 	});
 
 	it("up-arrow also returns from the Write-in answer field to the chips", () => {
@@ -706,6 +706,35 @@ describe("rbfQuestionForm extension integration & commands", () => {
 		expect(mockAPI.sendUserMessageMock).toHaveBeenCalledWith(
 			"1. Fast strategy ← recommended\n\nurgent",
 		);
+	});
+
+	// #pi-64: C's text goes through Pi's skill expansion; a pick or a write-in goes as typed.
+	const openedOn = async (keys: string[]) => {
+		const mockAPI = createMockExtensionAPI();
+		const mockCtx = createMockExtensionContext("tui");
+		rbfQuestionForm(mockAPI.api as any);
+		const assistantMessage = { role: "assistant", content: [{ type: "text", text: "Which strategy?\n\n1. Fast strategy\n2. Slow strategy" }] };
+		await mockAPI.emit("agent_end", { messages: [assistantMessage] }, mockCtx.ctx);
+		const settled = mockAPI.emit("agent_settled", {}, mockCtx.ctx);
+		for (const key of keys) mockCtx.customComponent.handleInput(key);
+		await settled;
+		return mockAPI.sendUserMessageMock;
+	};
+
+	it("sends C with a note as one line through skill expansion", async () => {
+		const send = await openedOn(["c", "\t", ..."focus on edge cases", "\r"]);
+		expect(send.mock.calls).toEqual([["/skill:convo-is-very-best focus on edge cases", { expandPromptTemplates: true }]]);
+	});
+
+	it("sends C with no note as the bare skill command through skill expansion", async () => {
+		const send = await openedOn(["c", "\r"]);
+		expect(send.mock.calls).toEqual([["/skill:convo-is-very-best", { expandPromptTemplates: true }]]);
+	});
+
+	it("sends a pick, with and without a note, and a write-in as typed, with no options", async () => {
+		expect((await openedOn(["1", "\r"])).mock.calls).toEqual([["1. Fast strategy"]]);
+		expect((await openedOn(["2", "\t", "x", "\r"])).mock.calls).toEqual([["2. Slow strategy\n\nx"]]);
+		expect((await openedOn(["w", "kiwi", "\r"])).mock.calls).toEqual([["kiwi"]]);
 	});
 
 	it("renders tool representations", () => {
@@ -2743,7 +2772,7 @@ describe("pi-40: mouse question-form selection", () => {
 		});
 	}
 	it("retains exact multiline payloads from notes focus for numbered, C and W", () => {
-		for (const [key, expected] of [["2", "2. Beta\n\nkeep this\n雪🙂"], ["c", "/skill:convo-is-very-best\n\nkeep this\n雪🙂"], ["w", "keep this\n雪🙂"]]) {
+		for (const [key, expected] of [["2", "2. Beta\n\nkeep this\n雪🙂"], ["c", "/skill:convo-is-very-best keep this\n雪🙂"], ["w", "keep this\n雪🙂"]]) {
 			const f = form();
 			f.comp.handleInput("\t");
 			f.comp.handleInput("\x1b[200~keep this\n雪🙂\x1b[201~");
@@ -2974,5 +3003,120 @@ describe("pi-40: temporary hover feedback", () => {
 		f.comp.handleMouse({ ...f.move, width: 40 });expect(f.hovered()).toBe(false);
 		f.comp.handleMouse({ ...f.move, shift: true });expect(f.hovered()).toBe(false);
 		const regular = setup("regular");expect(regular.removeListener).not.toHaveBeenCalled();expect(regular.comp.handleMouse(regular.move)).toBeUndefined();expect(regular.hovered()).toBe(false);
+	});
+});
+
+// ─── pi-21.10: pi-19 and AGY's questions ────────────────────────────────────
+
+describe("pi-21.10: pi-19 skips Pi's question parts and still opens on lists of its own", () => {
+	const MARK = "<!-- pi-question-block -->";
+	const withPart = (after = "Thanks, that's both answers.") => `I'll ask you now.\n\n> What is your favourite colour\\?\n\n1. (Recommended\\) Blue\n2. Red\n3. Green\n\n${MARK}\n\n${after}`;
+	const codexReply = "Which of these names fits best?\n\n1. Alpha ← recommended\n2. Beta";
+
+	function session() {
+		const customs: { options: unknown }[] = [];
+		const notify = vi.fn();
+		const ctx: any = {
+			mode: "tui",
+			hasUI: true,
+			cwd: "/test",
+			ui: {
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+				notify,
+				custom: vi.fn((factory: any, options?: unknown) => {
+					customs.push({ options });
+					return new Promise((resolve) => { ctx.component = factory({ requestRender: vi.fn() }, ctx.ui.theme, {}, resolve); });
+				}),
+			},
+		};
+		const listeners = new Map<string, Array<(...args: any[]) => any>>();
+		const commands = new Map<string, any>();
+		const shortcuts = new Map<string, any>();
+		const api: any = {
+			registerTool: vi.fn(),
+			registerCommand: (name: string, def: any) => commands.set(name, def),
+			registerShortcut: (key: string, def: any) => shortcuts.set(key, def),
+			on: (event: string, handler: (...args: any[]) => any) => listeners.set(event, [...(listeners.get(event) ?? []), handler]),
+			sendUserMessage: vi.fn(),
+		};
+		rbfQuestionForm(api);
+		const emit = async (event: string, payload: any) => { for (const handler of listeners.get(event) ?? []) await handler(payload, ctx); };
+		const reply = (text: string) => emit("agent_end", { messages: [{ role: "assistant", content: [{ type: "text", text }] }] });
+		return { api, ctx, customs, notify, commands, shortcuts, emit, reply };
+	}
+
+	it("returns null when the mark follows the list, whatever AGY wrote around it", () => {
+		expect(detectQuestionOptions(withPart())).toBeNull();
+		expect(detectQuestionOptions(withPart(""))).toBeNull();
+		expect(detectQuestionOptions(`Which colour?\n\n1. Blue\n2. Red\n\n${MARK}`)).toBeNull();
+	});
+
+	it("still opens on a list AGY writes after the mark", () => {
+		const text = withPart("Which fruit?\n\n1. Apple ← recommended\n2. Banana");
+		expect(detectQuestionOptions(text)).toEqual(["1. Apple ← recommended", "2. Banana"]);
+	});
+
+	it("takes only a line that is exactly the mark for it", () => {
+		expect(detectQuestionOptions(`Which colour?\n\n1. Blue\n2. Red\n\nsee ${MARK} here`)).not.toBeNull();
+		expect(detectQuestionOptions(`Which colour?\n\n1. Blue\n2. Red\n\n ${MARK}`)).not.toBeNull();
+	});
+
+	it("opens no form at the turn's end on a reply that carries Pi's part", async () => {
+		const s = session();
+		await s.reply(withPart());
+		await s.emit("agent_settled", {});
+		expect(s.ctx.ui.custom).not.toHaveBeenCalled();
+	});
+
+	it("opens on Codex's list as before, passing blocked: question with the form's title", async () => {
+		const s = session();
+		await s.reply(codexReply);
+		const settled = s.emit("agent_settled", {});
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(1);
+		expect(s.customs[0].options).toEqual({ blocked: { kind: "question", message: "Select Answer" } });
+		s.ctx.component.handleInput("\x1b");
+		await settled;
+	});
+
+	it("drops the saved list when a later reply carries the mark, so Ctrl+Q and /answer-question reopen nothing", async () => {
+		const s = session();
+		await s.reply(codexReply);
+		const settled = s.emit("agent_settled", {});
+		s.ctx.component.handleInput("\x1b");
+		await settled;
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(1);
+		await s.reply(withPart());
+		await s.emit("agent_settled", {});
+		await s.shortcuts.get("ctrl+q").handler(s.ctx);
+		await s.commands.get("answer-question").handler("", s.ctx);
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(1);
+		expect(s.notify).toHaveBeenCalledWith("No recent question options to pick from", "warning");
+	});
+
+	it("keeps the saved list through a reply that carries no mark, as before", async () => {
+		const s = session();
+		await s.reply(codexReply);
+		const settled = s.emit("agent_settled", {});
+		s.ctx.component.handleInput("\x1b");
+		await settled;
+		await s.reply("Okay, nothing to ask this time.");
+		await s.emit("agent_settled", {});
+		const reopened = s.shortcuts.get("ctrl+q").handler(s.ctx);
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(2);
+		s.ctx.component.handleInput("\x1b");
+		await reopened;
+	});
+
+	it("opens on a list AGY writes after the mark, and saves it for Ctrl+Q", async () => {
+		const s = session();
+		await s.reply(withPart("Which fruit?\n\n1. Apple ← recommended\n2. Banana"));
+		const settled = s.emit("agent_settled", {});
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(1);
+		s.ctx.component.handleInput("\x1b");
+		await settled;
+		const reopened = s.shortcuts.get("ctrl+q").handler(s.ctx);
+		expect(s.ctx.ui.custom).toHaveBeenCalledTimes(2);
+		s.ctx.component.handleInput("\x1b");
+		await reopened;
 	});
 });

@@ -13,6 +13,7 @@ import {
 	AGY_ACP_QUESTION,
 	AcpApprovalQueue,
 	ApprovalDialog,
+	DialogLane,
 	approvalPresenter,
 	extractAgyAcpQuestion,
 	formatAgyAcpPermissionLine,
@@ -504,6 +505,13 @@ describe("approvalPresenter", () => {
 		controller.abort();
 		await expect(result).resolves.toBeUndefined();
 		expect(finishFromDone).toBeDefined();
+	});
+
+	it("opens its dialog with blocked: permission, so a terminal can tell Pi waits on the user", () => {
+		const custom = vi.fn(() => new Promise(() => {}));
+		approvalPresenter({ hasUI: true, ui: { custom } } as unknown as ExtensionContext)(dialogView(), new AbortController().signal);
+		expect(custom).toHaveBeenCalledTimes(1);
+		expect((custom.mock.calls[0] as unknown[])[1]).toMatchObject({ blocked: { kind: "permission", message: "AGY needs approval" }, overlay: true });
 	});
 });
 
@@ -1420,3 +1428,355 @@ describe("permission and question parsers and renderers", () => {
 		]);
 	});
 });
+
+// ─── A21.10-7: one AGY dialog on the screen at a time ───────────────────────
+
+describe("dialog lane", () => {
+	describe("DialogLane", () => {
+		it("gives the screen to the first at once and to the rest in the order they asked, as each release hands it on", async () => {
+			const lane = new DialogLane();
+			const order: string[] = [];
+			await lane.acquire();
+			const second = lane.acquire().then(() => order.push("second"));
+			const third = lane.acquire().then(() => order.push("third"));
+			await tick();
+			expect(order).toEqual([]);
+			lane.release();
+			await second;
+			expect(order).toEqual(["second"]);
+			lane.release();
+			await third;
+			expect(order).toEqual(["second", "third"]);
+		});
+
+		it("rejects an acquire whose signal aborts while it waits, and hands the screen to the one behind it", async () => {
+			const lane = new DialogLane();
+			await lane.acquire();
+			const stop = new AbortController();
+			const waiting = lane.acquire(stop.signal);
+			const behind = lane.acquire();
+			stop.abort();
+			await expect(waiting).rejects.toBeDefined();
+			lane.release();
+			await behind;
+		});
+
+		it("rejects at once on a signal that is already aborted, and takes no place in the line", async () => {
+			const lane = new DialogLane();
+			const stop = new AbortController();
+			stop.abort();
+			await expect(lane.acquire(stop.signal)).rejects.toBeDefined();
+			await lane.acquire();
+			lane.release();
+		});
+
+		it("is free again after the last holder releases", async () => {
+			const lane = new DialogLane();
+			await lane.acquire();
+			lane.release();
+			let second = false;
+			await lane.acquire().then(() => { second = true; });
+			expect(second).toBe(true);
+		});
+
+		it("does not hand the screen to a waiter that aborted after it was granted: the holder still releases once", async () => {
+			const lane = new DialogLane();
+			await lane.acquire();
+			const stop = new AbortController();
+			const granted = lane.acquire(stop.signal);
+			lane.release();
+			stop.abort();
+			await granted;
+			const behind = lane.acquire();
+			let behindHas = false;
+			void behind.then(() => { behindHas = true; });
+			await tick();
+			expect(behindHas, "the granted waiter still holds the screen").toBe(false);
+			lane.release();
+			await behind;
+		});
+	});
+
+	describe("the approval pump on the lane", () => {
+		const fixtureOn = (lane: DialogLane) => {
+			const shown: ApprovalView[] = [];
+			const answers: ReturnType<typeof deferred<ApprovalChoice>>[] = [];
+			const queue = new AcpApprovalQueue({
+				lane, piSessionId: "pi-session-1", acpSessionId: "acp-session-1", cwd: "/workspace",
+				present: async view => { shown.push(view); const answer = deferred<ApprovalChoice>(); answers.push(answer); return answer.promise; },
+			});
+			return { queue, shown, answers };
+		};
+
+		it("shows an approval only once it holds the lane, and starts its 15 minutes then, so a question open for 20 minutes in front doesn't use them", async () => {
+			vi.useFakeTimers();
+			try {
+				const lane = new DialogLane();
+				const f = fixtureOn(lane);
+				await lane.acquire(); // a question is open
+				f.queue.beginTurn("in-1", new AbortController().signal);
+				const approval = f.queue.request(permissionParams("call_behind"));
+				await vi.advanceTimersByTimeAsync(20 * 60_000);
+				expect(f.shown, "nothing shows behind the question").toHaveLength(0);
+				lane.release();
+				await vi.advanceTimersByTimeAsync(0);
+				expect(f.shown).toHaveLength(1);
+				await vi.advanceTimersByTimeAsync(ACP_APPROVAL_BOUNDS.reviewMs - 1000);
+				f.answers[0].resolve("accept");
+				const result = await approval;
+				expect(result.record).toMatchObject({ reply: "allow_once", reason: "user" });
+				f.queue.endTurn();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("still ends an approval at the review cap, 15 minutes after it took the screen", async () => {
+			vi.useFakeTimers();
+			try {
+				const lane = new DialogLane();
+				const f = fixtureOn(lane);
+				f.queue.beginTurn("in-1", new AbortController().signal);
+				const approval = f.queue.request(permissionParams("call_cap"));
+				await vi.advanceTimersByTimeAsync(ACP_APPROVAL_BOUNDS.reviewMs);
+				expect((await approval).record).toMatchObject({ reply: "reject_once", reason: "review-cap" });
+				f.queue.endTurn();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("holds the screen across an approval's dialog, so a question asking meanwhile waits for it, and gives it back when the approval is answered", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const approval = f.queue.request(permissionParams("call_first"));
+			await tick();
+			expect(f.shown).toHaveLength(1);
+			let questionHas = false;
+			const question = lane.acquire().then(() => { questionHas = true; });
+			await tick();
+			expect(questionHas).toBe(false);
+			f.answers[0].resolve("reject");
+			await approval;
+			await question;
+			expect(questionHas).toBe(true);
+			lane.release();
+			f.queue.endTurn();
+		});
+
+		it("takes the approvals one after the other in the order they arrived, behind a question", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			await lane.acquire();
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const first = f.queue.request(permissionParams("call_a", "echo a"));
+			const second = f.queue.request(permissionParams("call_b", "echo b"));
+			await tick();
+			expect(f.shown).toHaveLength(0);
+			lane.release();
+			await tick();
+			expect(f.shown.map(view => view.toolCallId)).toEqual(["call_a"]);
+			f.answers[0].resolve("accept");
+			await first;
+			await tick();
+			expect(f.shown.map(view => view.toolCallId)).toEqual(["call_a", "call_b"]);
+			f.answers[1].resolve("accept");
+			await second;
+			f.queue.endTurn();
+		});
+
+		it("settles an approval that waits for the lane as cancelled when the turn ends, and leaves the lane free and nothing queued", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			await lane.acquire(); // a question is open
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const approval = f.queue.request(permissionParams("call_waiting"));
+			await tick();
+			f.queue.endTurn();
+			expect((await approval).record).toMatchObject({ reply: "cancelled", reason: "turn-stopped" });
+			expect(f.shown, "it never showed").toHaveLength(0);
+			expect(f.queue.liveCount).toBe(0);
+			lane.release(); // the question's own turn end
+			let free = false;
+			await lane.acquire().then(() => { free = true; });
+			expect(free).toBe(true);
+		});
+
+		it("releases the lane when the turn ends under an open approval", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const approval = f.queue.request(permissionParams("call_open"));
+			await tick();
+			expect(f.shown).toHaveLength(1);
+			f.queue.endTurn();
+			await approval;
+			let free = false;
+			await lane.acquire().then(() => { free = true; });
+			expect(free).toBe(true);
+		});
+	});
+
+	describe("arrival order across approvals and questions", () => {
+		const fixtureOn = (lane: DialogLane) => {
+			const shown: ApprovalView[] = [];
+			const answers: ReturnType<typeof deferred<ApprovalChoice>>[] = [];
+			const queue = new AcpApprovalQueue({
+				lane, piSessionId: "pi-session-1", acpSessionId: "acp-session-1", cwd: "/workspace",
+				present: async view => { shown.push(view); const answer = deferred<ApprovalChoice>(); answers.push(answer); return answer.promise; },
+			});
+			return { queue, shown, answers };
+		};
+		const sooner = <T>(promise: Promise<T>, ms = 300) => Promise.race([promise, new Promise<"hung">(resolve => setTimeout(() => resolve("hung"), ms))]);
+
+		it("shows two approvals and a question that arrived after them as the first approval, the second, then the question", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			await lane.acquire(); // an earlier question is open
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const first = f.queue.request(permissionParams("call_p1", "echo 1"));
+			const second = f.queue.request(permissionParams("call_p2", "echo 2"));
+			let questionHas = false;
+			const question = lane.acquire().then(() => { questionHas = true; });
+			lane.release();
+			await tick();
+			expect(f.shown.map(view => view.toolCallId)).toEqual(["call_p1"]);
+			f.answers[0].resolve("accept");
+			await first;
+			await tick();
+			expect(f.shown.map(view => view.toolCallId), "the second approval is next, not the question").toEqual(["call_p1", "call_p2"]);
+			expect(questionHas).toBe(false);
+			f.answers[1].resolve("accept");
+			await second;
+			await question;
+			expect(questionHas).toBe(true);
+			lane.release();
+			f.queue.endTurn();
+		});
+
+		it("never shows an approval that settled while it waited for its place, and gives the place to the next waiter", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			await lane.acquire(); // a question is open
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const approval = f.queue.request(permissionParams("call_waiting"));
+			let nextHas = false;
+			const next = lane.acquire().then(() => { nextHas = true; });
+			await tick();
+			f.queue.endTurn();
+			expect((await approval).record).toMatchObject({ reply: "cancelled", reason: "turn-stopped" });
+			await tick();
+			expect(nextHas, "the open question still holds the screen").toBe(false);
+			lane.release();
+			await next;
+			expect(nextHas).toBe(true);
+			expect(f.shown).toHaveLength(0);
+		});
+
+		it("gives the place back when the approval settled in the tick it was granted, so the lane isn't held by a closed approval", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const approval = f.queue.request(permissionParams("call_closed"));
+			f.queue.endTurn(); // before the free lane's grant has reached the approval
+			await approval;
+			await tick();
+			expect(f.shown).toHaveLength(0);
+			expect(await sooner(lane.acquire().then(() => "free"))).toBe("free");
+		});
+
+		it("settles every approval, the one under review and those waiting, when the turn ends, and leaves the lane free", async () => {
+			const lane = new DialogLane();
+			const f = fixtureOn(lane);
+			f.queue.beginTurn("in-1", new AbortController().signal);
+			const requests = ["a", "b", "c"].map(name => f.queue.request(permissionParams(`call_${name}`, `echo ${name}`)));
+			await tick();
+			expect(f.shown.map(view => view.toolCallId)).toEqual(["call_a"]);
+			f.queue.endTurn();
+			const results = await Promise.all(requests);
+			expect(results.map(result => [result.record.reply, result.record.reason])).toEqual(Array(3).fill(["cancelled", "turn-stopped"]));
+			await tick();
+			expect(f.shown, "none of the waiting approvals opened").toHaveLength(1);
+			expect(f.queue.liveCount).toBe(0);
+			expect(await sooner(lane.acquire().then(() => "free"))).toBe("free");
+		});
+	});
+
+	describe("question stops", () => {
+		it("aborts a question that arrives with no turn running, and says no", () => {
+			const queue = fixtureQueue();
+			const stop = new AbortController();
+			expect(queue.addQuestionStop(stop)).toBe(false);
+			expect(stop.signal.aborted).toBe(true);
+		});
+
+		it("holds a question's stop through the turn, and endTurn aborts it", () => {
+			const queue = fixtureQueue();
+			queue.beginTurn("in-1", new AbortController().signal);
+			const stop = new AbortController();
+			expect(queue.addQuestionStop(stop)).toBe(true);
+			expect(stop.signal.aborted).toBe(false);
+			queue.endTurn();
+			expect(stop.signal.aborted).toBe(true);
+		});
+
+		it("aborts every open or waiting question on Esc, the turn's own signal", () => {
+			const queue = fixtureQueue();
+			const esc = new AbortController();
+			queue.beginTurn("in-1", esc.signal);
+			const stops = [new AbortController(), new AbortController()];
+			for (const stop of stops) queue.addQuestionStop(stop);
+			esc.abort();
+			expect(stops.map(stop => stop.signal.aborted)).toEqual([true, true]);
+		});
+
+		it("refuses a question that arrives after Esc, while the prompt still waits out its cancel grace", () => {
+			const queue = fixtureQueue();
+			const esc = new AbortController();
+			queue.beginTurn("in-1", esc.signal);
+			esc.abort();
+			const stop = new AbortController();
+			expect(queue.addQuestionStop(stop)).toBe(false);
+			expect(stop.signal.aborted).toBe(true);
+		});
+
+		it("refuses a question that arrives after endTurn, while the turn's record wait still holds the turn open", () => {
+			const queue = fixtureQueue();
+			queue.beginTurn("in-1", new AbortController().signal);
+			queue.endTurn();
+			expect(queue.addQuestionStop(new AbortController())).toBe(false);
+		});
+
+		it("refuses a question on a turn that begins already stopped, as a refused wake does before it replays its requests", () => {
+			const queue = fixtureQueue();
+			queue.beginTurn("marker-1", AbortSignal.abort());
+			const stop = new AbortController();
+			expect(queue.addQuestionStop(stop)).toBe(false);
+			expect(stop.signal.aborted).toBe(true);
+		});
+
+		it("leaves a question that removed its stop alone when the turn ends", () => {
+			const queue = fixtureQueue();
+			queue.beginTurn("in-1", new AbortController().signal);
+			const stop = new AbortController();
+			queue.addQuestionStop(stop);
+			queue.removeQuestionStop(stop);
+			queue.endTurn();
+			expect(stop.signal.aborted).toBe(false);
+		});
+
+		it("takes a question again in the next turn", () => {
+			const queue = fixtureQueue();
+			queue.beginTurn("in-1", new AbortController().signal);
+			queue.endTurn();
+			queue.beginTurn("in-2", new AbortController().signal);
+			expect(queue.addQuestionStop(new AbortController())).toBe(true);
+			queue.endTurn();
+		});
+	});
+});
+
+function fixtureQueue() {
+	return new AcpApprovalQueue({ piSessionId: "pi-session-1", acpSessionId: "acp-session-1", cwd: "/workspace", present: async () => undefined });
+}

@@ -35,6 +35,8 @@ export interface QuestionFormState {
 	notesText: string;
 	notesCursorPos: number;
 	theme: Theme;
+	/** The quiet second is running: the selected chip is drawn like the others, with its brackets, and the field shows no cursor. */
+	unlit?: boolean;
 }
 
 // ─── Chips & submission helpers ──────────────────────────────────────────────
@@ -52,7 +54,7 @@ export function buildChips(options: NormalizedOption[]): QuestionChip[] {
 		key: "c",
 		type: "canned",
 		label: "C. /convo-is-very-best",
-		cannedCommand: "/skill:convo-is-very-best",
+		cannedCommand: challengeText(),
 	});
 
 	// Write-in option
@@ -65,14 +67,16 @@ export function buildChips(options: NormalizedOption[]): QuestionChip[] {
 	return chips;
 }
 
+/** `C`'s message. The note follows a space, never a line break: Pi reads a skill's name up to the first space. */
+export function challengeText(notes?: string): string {
+	const note = notes?.trim();
+	return note ? `/skill:convo-is-very-best ${note}` : "/skill:convo-is-very-best";
+}
+
 export function buildSubmissionText(chip: QuestionChip, notes: string): string {
 	const trimmedNotes = notes.trim();
 
-	if (chip.type === "canned") {
-		const cmd = chip.cannedCommand ?? "/skill:convo-is-very-best";
-		if (!trimmedNotes) return cmd;
-		return `${cmd}\n\n${trimmedNotes}`;
-	}
+	if (chip.type === "canned") return challengeText(trimmedNotes);
 
 	if (chip.type === "write-in") {
 		if (!trimmedNotes) return "";
@@ -316,6 +320,17 @@ function styleDim(theme: any, text: string): string {
 	return text;
 }
 
+function styleWarning(theme: any, text: string): string {
+	if (typeof theme?.fg === "function") {
+		try {
+			return theme.fg("warning", text);
+		} catch {
+			// a theme without the role draws the text plain
+		}
+	}
+	return text;
+}
+
 // ─── Component Rendering ────────────────────────────────────────────────────
 
 interface ChipTarget {
@@ -325,13 +340,13 @@ interface ChipTarget {
 	width: number;
 }
 
-/** What a chip shows on a pane too narrow for its label: its key letter, or `Chat` for the chip that has no key. */
 function chipLabel(chip: QuestionChip, width: number): string {
 	if (visibleWidth(chip.label) + 4 <= width - 2 || chip.type === "option") return chip.label;
 	return chip.type === "chat" ? "Chat" : chip.key.toUpperCase();
 }
 
-function layoutChips(state: QuestionFormState, width: number, hoveredChipIndex?: number): { rows: string[]; targets: ChipTarget[] } {
+/** `firstRow` is the screen row of the first chip row: below the top border, and any notice. */
+function layoutChips(state: QuestionFormState, width: number, hoveredChipIndex?: number, firstRow = 1): { rows: string[]; targets: ChipTarget[] } {
 	const rows: string[] = [];
 	const targets: ChipTarget[] = [];
 	const labels = state.chips.map((chip) => chipLabel(chip, width));
@@ -351,36 +366,34 @@ function layoutChips(state: QuestionFormState, width: number, hoveredChipIndex?:
 			x = 2;
 		}
 		if (x > 2) { row += "   "; x += 3; }
-		const rendered = chipIndex === state.selectedChipIndex
+		const rendered = chipIndex === state.selectedChipIndex && !state.unlit
 			? " " + renderActiveChip(state.theme, label) + " "
 			: chipIndex === hoveredChipIndex
 				? `\x1b[7m[ ${label} ]\x1b[0m`
 				: state.theme?.fg ? state.theme.fg("muted", `[ ${label} ]`) : `[ ${label} ]`;
 		row += rendered;
-		if (x + chipWidth <= width) targets.push({ chipIndex, x, y: rows.length + 1, width: chipWidth });
+		if (x + chipWidth <= width) targets.push({ chipIndex, x, y: firstRow + rows.length, width: chipWidth });
 		x += chipWidth;
 	}
 	rows.push(row);
 	return { rows, targets };
 }
 
-/** The field under the chips: what its label and its placeholder say, and whether an empty answer is refused. */
 export interface FormField {
 	label: string;
 	placeholder: string;
 	required: boolean;
-	/** The text goes beside a lit pick as its note, so the hint says `notes` and not `write in`. */
 	notes: boolean;
 }
 
-/** What differs between the form's two modes in what it draws. */
 export interface FormView {
 	title: string;
 	/** `undefined` draws no field, and Tab, ↓ and a paste do nothing. */
 	field(state: QuestionFormState): FormField | undefined;
 	hint(state: QuestionFormState, mouseEnabled: boolean): string;
-	/** How many other requests wait behind this form. */
 	waiting?(): number;
+	/** A line drawn in warning color between the top border and the chips. */
+	notice?(state: QuestionFormState): string | undefined;
 }
 
 /** `1`, `1-3`, at most `1-9`: the digit keys that reach an option (a tenth and later are reached with ←/→). */
@@ -405,7 +418,6 @@ export const CODEX_VIEW: FormView = {
 	},
 };
 
-/** Fits a hint into rows, wrapping between its ` · ` key groups and never inside one. A group wider than the row wraps at its spaces. */
 export function wrapHint(hint: string, limit: number): string[] {
 	const rows: string[] = [];
 	let row = "";
@@ -436,10 +448,10 @@ export function renderQuestionFormLines(state: QuestionFormState, width: number,
 	return renderQuestionForm(state, width, mouseEnabled, layoutChips(state, Math.max(1, width)), view);
 }
 
-/** The rows of the field: its label, then its text or its placeholder, with the cursor where it sits. */
 function renderField(state: QuestionFormState, field: FormField, maxWidth: number): string[] {
 	const { focus, notesText, notesCursorPos, theme } = state;
 	const { label, placeholder, required: isWriteIn } = field;
+	const cursorShown = !state.unlit;
 	const lines: string[] = [];
 
 	if (!notesText) {
@@ -458,9 +470,9 @@ function renderField(state: QuestionFormState, field: FormField, maxWidth: numbe
 				const labelPart = chunk.text.slice(0, labelChars);
 				const remainder = chunk.text.slice(labelChars);
 
-				const hasCursor = isLastChunk
+				const hasCursor = cursorShown && (isLastChunk
 					? cursorIndex >= chunk.startIndex
-					: cursorIndex >= chunk.startIndex && cursorIndex < chunk.endIndex;
+					: cursorIndex >= chunk.startIndex && cursorIndex < chunk.endIndex);
 
 				if (hasCursor) {
 					const adjustedPos = Math.max(0, Math.min(chunk.text.length, cursorIndex - chunk.startIndex));
@@ -501,7 +513,7 @@ function renderField(state: QuestionFormState, field: FormField, maxWidth: numbe
 		let cursorLine = -1;
 		let cursorCol = -1;
 
-		if (focus === "notes") {
+		if (focus === "notes" && cursorShown) {
 			const clampedCursorPos = Math.max(0, Math.min(notesText.length, notesCursorPos));
 			let lineStart = 0;
 			for (let i = 0; i < logicalLines.length; i++) {
@@ -616,6 +628,11 @@ function renderField(state: QuestionFormState, field: FormField, maxWidth: numbe
 	return lines;
 }
 
+function noticeRows(view: FormView, state: QuestionFormState, width: number): string[] {
+	const notice = view.notice?.(state);
+	return notice ? wrapHint(notice, Math.max(1, width - 2)) : [];
+}
+
 function renderQuestionForm(
 	state: QuestionFormState, width: number, mouseEnabled: boolean,
 	layout: ReturnType<typeof layoutChips>, view: FormView,
@@ -629,8 +646,11 @@ function renderQuestionForm(
 	const borderDashCount = Math.max(0, renderWidth - title.length - 1);
 	lines.push(styleBorder(theme, "─" + title + "─".repeat(borderDashCount)));
 
-	lines.push(...layout.rows);
-	lines.push("");
+	for (const row of noticeRows(view, state, renderWidth)) lines.push("  " + styleWarning(theme, row));
+	if (state.chips.length > 0) {
+		lines.push(...layout.rows);
+		lines.push("");
+	}
 
 	const field = view.field(state);
 	if (field) {
@@ -799,16 +819,21 @@ export function observeTerminalPointer(onPosition: (position?: { x: number; y: n
 	return () => { process.stdin.removeListener("data", onData); buffer.destroy(); };
 }
 
-/** What differs between the form's two modes in what its keys end. */
 export interface FormBehavior<R> {
 	view: FormView;
 	chips: QuestionChip[];
 	/** What Enter ends the form with, or `undefined` to leave it open (it may move the focus first). */
 	enter(state: QuestionFormState): R | undefined;
-	/** What Esc ends the form with, when it isn't clearing the field. */
 	dismiss: R;
-	/** Runs before Tab, ↓ or a paste moves the focus to the field. */
 	beforeField?(state: QuestionFormState): void;
+	/** Space, or a click, on the lit chip. Returns whether it changed anything. */
+	tick?(state: QuestionFormState): boolean;
+	/** The form has no chips: the field is focused from the start and keeps the focus, so Tab, ↑ and Esc never move it to the chips. */
+	fieldOnly?: boolean;
+	/** The form takes no key, and lights no chip, until this many milliseconds pass with none pressed. A key, or a mouse event other than a move, in that time is dropped and starts the wait again. `undefined` takes keys at once. */
+	keyDelayMs?: number;
+	/** The field takes no more text once its JSON encoding would pass this many bytes. `undefined` takes any. */
+	maxFieldBytes?: number;
 }
 
 type PointerObserver = (onPosition: (position?: { x: number; y: number }) => void) => () => void;
@@ -848,7 +873,7 @@ function createFormComponent<R>(
 	const state: QuestionFormState = {
 		chips,
 		selectedChipIndex: 0,
-		focus: "options",
+		focus: behavior.fieldOnly ? "notes" : "options",
 		notesText: "",
 		notesCursorPos: 0,
 		theme,
@@ -870,6 +895,23 @@ function createFormComponent<R>(
 	let generation = 0;
 	let pending: { chipIndex: number; generation: number; cancelled: boolean } | undefined;
 	const mouseEnabled = tui.mode === "fullscreen";
+	let armTimer: ReturnType<typeof setTimeout> | undefined;
+	let armed = !behavior.keyDelayMs;
+	/** Starts the wait again, or for the first time. Arming lights the selected chip, so it redraws. */
+	function waitQuietly(): void {
+		clearTimeout(armTimer);
+		armTimer = setTimeout(() => {
+			armTimer = undefined;
+			armed = true;
+			state.unlit = false;
+			tui.requestRender();
+		}, behavior.keyDelayMs);
+		armTimer.unref?.();
+	}
+	if (!armed) {
+		state.unlit = true;
+		waitQuietly();
+	}
 	let hoveredChipIndex: number | undefined;
 	let mouseOrigin: { x: number; y: number } | undefined;
 	const removeHoverListener = mouseEnabled ? observePointerPosition?.((position) => {
@@ -890,13 +932,26 @@ function createFormComponent<R>(
 
 	function dispose(): void {
 		closed = true;
+		clearTimeout(armTimer);
 		hoveredChipIndex = undefined;
 		removeHoverListener?.();
 		geometry = undefined;
 		pending = undefined;
 	}
 
-	/** Moves the focus to the field, when the question has one. */
+	/** The part of `payload`, cut at a character, that the field can still take. */
+	function fit(payload: string): string {
+		if (behavior.maxFieldBytes === undefined) return payload;
+		let room = behavior.maxFieldBytes - Buffer.byteLength(JSON.stringify(state.notesText));
+		let taken = "";
+		for (const character of payload) {
+			room -= Buffer.byteLength(JSON.stringify(character)) - 2;
+			if (room < 0) break;
+			taken += character;
+		}
+		return taken;
+	}
+
 	function openField(): void {
 		if (!behavior.view.field(state)) return;
 		behavior.beforeField?.(state);
@@ -923,6 +978,11 @@ function createFormComponent<R>(
 			return;
 		}
 		setHover(undefined);
+		if (!armed) {
+			waitQuietly();
+			// A wheel turn isn't the form's own, so it goes on to Pi as before.
+			return event.type === "wheel" ? undefined : { handled: true, render: false };
+		}
 		if (event.type === "press") {
 			pending = undefined;
 			if (!unmodified || event.button !== "left" || !target) return;
@@ -937,6 +997,7 @@ function createFormComponent<R>(
 		pending = undefined;
 		if (gesture.cancelled) return { handled: true, render: false };
 		state.selectedChipIndex = gesture.chipIndex;
+		behavior.tick?.(state);
 		state.focus = state.chips[gesture.chipIndex].type === "write-in" ? "notes" : "options";
 		tui.requestRender();
 		return { handled: true, focus: true, render: true };
@@ -1056,13 +1117,17 @@ function createFormComponent<R>(
 
 	function handleInput(data: string): void {
 		if (closed) return;
+		if (!armed) {
+			waitQuietly();
+			return;
+		}
 		setHover(undefined);
 		// Bracketed paste: completed wrapped event from Pi TUI's Terminal
 		const PASTE_START = "\x1b[200~";
 		const PASTE_END = "\x1b[201~";
 		if (data.startsWith(PASTE_START) && data.endsWith(PASTE_END)) {
 			if (!behavior.view.field(state)) return;
-			const payload = stripTerminalControls(data.slice(PASTE_START.length, -PASTE_END.length).replace(/\r\n|\r/g, "\n"));
+			const payload = fit(stripTerminalControls(data.slice(PASTE_START.length, -PASTE_END.length).replace(/\r\n|\r/g, "\n")));
 			if (payload) {
 				pushUndo();
 				state.notesText = state.notesText.slice(0, state.notesCursorPos) + payload + state.notesText.slice(state.notesCursorPos);
@@ -1081,7 +1146,7 @@ function createFormComponent<R>(
 				pushUndo();
 				state.notesText = "";
 				state.notesCursorPos = 0;
-				state.focus = "options";
+				if (!behavior.fieldOnly) state.focus = "options";
 				lastAction = null;
 				preferredVisualCol = null;
 				tui.requestRender();
@@ -1093,7 +1158,7 @@ function createFormComponent<R>(
 
 		// Tab handling (Form Tab always wins)
 		if (data === "\t" || matchesKey(data, Key.tab)) {
-			if (state.focus === "notes") state.focus = "options";
+			if (state.focus === "notes") { if (!behavior.fieldOnly) state.focus = "options"; }
 			else openField();
 			lastAction = null;
 			preferredVisualCol = null;
@@ -1112,9 +1177,11 @@ function createFormComponent<R>(
 					data === "\n") &&
 				data !== "\r"
 			) {
-				pushUndo();
-				state.notesText = state.notesText.slice(0, state.notesCursorPos) + "\n" + state.notesText.slice(state.notesCursorPos);
-				state.notesCursorPos++;
+				if (fit("\n")) {
+					pushUndo();
+					state.notesText = state.notesText.slice(0, state.notesCursorPos) + "\n" + state.notesText.slice(state.notesCursorPos);
+					state.notesCursorPos++;
+				}
 				lastAction = null;
 				preferredVisualCol = null;
 				tui.requestRender();
@@ -1131,6 +1198,11 @@ function createFormComponent<R>(
 		}
 
 		if (state.focus === "options") {
+			if ((data === " " || matchesKey(data, Key.space)) && behavior.tick?.(state)) {
+				tui.requestRender();
+				return;
+			}
+
 			// Number keys 1..9 (select matching offered option)
 			if (data.length === 1 && data >= "1" && data <= "9") {
 				const num = parseInt(data, 10);
@@ -1207,7 +1279,7 @@ function createFormComponent<R>(
 
 			// Yank
 			if (kb.matches(data, "tui.editor.yank")) {
-				const text = killRing.peek();
+				const text = fit(killRing.peek() ?? "");
 				if (text) {
 					pushUndo();
 					state.notesText = state.notesText.slice(0, state.notesCursorPos) + text + state.notesText.slice(state.notesCursorPos);
@@ -1227,13 +1299,17 @@ function createFormComponent<R>(
 					state.notesText = state.notesText.slice(0, state.notesCursorPos - lastYankLength) + state.notesText.slice(state.notesCursorPos);
 					state.notesCursorPos -= lastYankLength;
 					killRing.rotate();
-					const text = killRing.peek();
+					const text = fit(killRing.peek() ?? "");
 					if (text) {
 						state.notesText = state.notesText.slice(0, state.notesCursorPos) + text + state.notesText.slice(state.notesCursorPos);
 						lastYankLength = text.length;
 						state.notesCursorPos += text.length;
 						lastAction = "yank";
 						preferredVisualCol = null;
+						tui.requestRender();
+					} else {
+						lastYankLength = 0;
+						lastAction = null;
 						tui.requestRender();
 					}
 				}
@@ -1436,8 +1512,8 @@ function createFormComponent<R>(
 				const vls = buildVisualLines(state.notesText, lastWidth, isWriteIn, behavior.view.field(state)?.label);
 				const curVL = findCurrentVisualLine(vls, state.notesCursorPos);
 				if (curVL === 0) {
-					// Up on first visual row returns to choices
-					state.focus = "options";
+					// Up on first visual row returns to choices, when there are any
+					if (!behavior.fieldOnly) state.focus = "options";
 					preferredVisualCol = null;
 					tui.requestRender();
 					return;
@@ -1467,9 +1543,11 @@ function createFormComponent<R>(
 
 			// Printable character
 			if (data.length === 1 && data >= " " && stripTerminalControls(data) === data) {
-				pushUndo();
-				state.notesText = state.notesText.slice(0, state.notesCursorPos) + data + state.notesText.slice(state.notesCursorPos);
-				state.notesCursorPos++;
+				if (fit(data)) {
+					pushUndo();
+					state.notesText = state.notesText.slice(0, state.notesCursorPos) + data + state.notesText.slice(state.notesCursorPos);
+					state.notesCursorPos++;
+				}
 				lastAction = null;
 				preferredVisualCol = null;
 				tui.requestRender();
@@ -1478,7 +1556,7 @@ function createFormComponent<R>(
 
 			// Multi-char text (raw paste without bracketed markers)
 			if (data.length > 1 && !data.startsWith("\x1b")) {
-				const clean = stripTerminalControls(data.replace(/\r\n?|\n/g, "\n"));
+				const clean = fit(stripTerminalControls(data.replace(/\r\n?|\n/g, "\n")));
 				if (!clean) return;
 				pushUndo();
 				state.notesText = state.notesText.slice(0, state.notesCursorPos) + clean + state.notesText.slice(state.notesCursorPos);
@@ -1496,7 +1574,7 @@ function createFormComponent<R>(
 			lastWidth = width;
 			if (closed) return [];
 			if (geometry && geometry.width !== width) hoveredChipIndex = undefined;
-			const layout = layoutChips(state, Math.max(1, width), hoveredChipIndex);
+			const layout = layoutChips(state, Math.max(1, width), hoveredChipIndex, 1 + noticeRows(behavior.view, state, Math.max(1, width)).length);
 			const lines = renderQuestionForm(state, width, mouseEnabled, layout, behavior.view);
 			const next = { width, height: lines.length, targets: layout.targets };
 			if (JSON.stringify(next) !== JSON.stringify(geometry)) {
@@ -1521,15 +1599,16 @@ function createFormComponent<R>(
 // ─── Waiting signal ─────────────────────────────────────────────────────────
 
 type CustomFactory<T> = (tui: TUI, theme: Theme, keybindings: KeybindingsManager, done: (result: T) => void) => Component & { dispose?(): void };
-type CustomWithBlocked = <T>(factory: CustomFactory<T>, options: { blocked: { kind: "question" | "permission" | "auth"; message: string } }) => Promise<T>;
+type CustomWithBlocked = <T>(factory: CustomFactory<T>, options: { blocked: { kind: "question" | "permission" | "auth"; message: string } } & Record<string, unknown>) => Promise<T>;
 
 /** `ctx.ui.custom` with Pi 1.6's `blocked` option, which tells a terminal that Pi waits on the user. 0.85.1's types lack it, and a Pi that doesn't know it ignores it. */
 export function customBlocked<T>(
 	ui: ExtensionContext["ui"],
 	factory: CustomFactory<T>,
 	blocked: { kind: "question" | "permission" | "auth"; message: string },
+	options: Record<string, unknown> = {},
 ): Promise<T> {
-	return (ui as unknown as { custom: CustomWithBlocked }).custom(factory, { blocked });
+	return (ui as unknown as { custom: CustomWithBlocked }).custom(factory, { ...options, blocked });
 }
 
 // ─── AGY mode ───────────────────────────────────────────────────────────────
@@ -1537,15 +1616,25 @@ export function customBlocked<T>(
 /** The last line of each question part Pi adds to AGY's reply. pi-19's turn-end check reads it to skip Pi's parts. */
 export const QUESTION_BLOCK_MARK = "<!-- pi-question-block -->";
 
+/** One written-in text. 64 questions at this size come to about 1 MiB, inside ACP's 2 MiB frame (`ACP_BOUNDS.MAX_FRAME_BYTES`, lib/agy-acp.ts). */
+export const AGY_FIELD_MAX_BYTES = 16 * 1024;
+
 export interface AgyFormConfig {
-	/** The title in the top border: `Select Answer`, and ` (n of m)` after it when the form holds more than one question. */
 	title: string;
-	kind: "one";
+	/** A yes/no question is `one` with two options. A `typed` question has no chips: its field is focused from the start. */
+	kind: "one" | "many" | "typed";
 	optionCount: number;
-	/** The form opens on a chip of Pi's own, `Ask me in the chat`, so a stray Enter answers nothing. */
+	/** The form opens on a chip of Pi's own, `Ask me in the chat`, so a stray Enter answers nothing. A several-choice question has none. */
 	safeChip: boolean;
-	/** AGY offers its own free text: `W. Write-in` and a field to type it in. */
 	writeIn: boolean;
+	/** A typed question's field label, and the one that replaces it once `check` has refused a value. Each ends in its colon: the form adds the space before the text. */
+	fieldLabel?: string;
+	retryLabel?: string;
+	/** Runs on a typed question's trimmed text. Enter on a text it refuses, or on none, shows `retryLabel` and keeps the form open. */
+	check?(text: string): boolean;
+	maxFieldBytes: number;
+	/** The quiet second: the form takes no key until this many milliseconds pass with none pressed, so keys meant for the editor answer nothing. 0 takes keys at once. */
+	keyDelayMs: number;
 	/** How many other AGY requests wait behind this form. */
 	waiting?(): number;
 }
@@ -1555,18 +1644,29 @@ export type AgyFormResult =
 	| { kind: "challenge"; notes?: string }
 	/** `option` counts from 1. */
 	| { kind: "pick"; option: number; other?: string }
-	| { kind: "other"; text: string };
+	| { kind: "other"; text: string }
+	/** `options` counts from 1, in the order of the options. It is empty when only `other` was written. */
+	| { kind: "many"; options: number[]; other?: string }
+	/** The trimmed text of a typed question's field, which `check` took. */
+	| { kind: "typed"; text: string };
+
+const TRY_AGAIN_MANY = "Try again: tick at least one with Space";
 
 function agyChips(config: AgyFormConfig): QuestionChip[] {
+	if (config.kind === "typed") return [];
 	const numbered = Array.from({ length: config.optionCount }, (_, i): NormalizedOption => ({ index: i, label: String(i + 1), fullText: String(i + 1) }));
 	const chips = buildChips(numbered).filter((chip) => config.writeIn || chip.type !== "write-in");
 	return config.safeChip ? [{ key: "", type: "chat", label: "Ask me in the chat" }, ...chips] : chips;
 }
 
-function agyView(config: AgyFormConfig): FormView {
+function agyView(config: AgyFormConfig, tryAgain: () => boolean, retry: () => boolean): FormView {
 	const field = (state: QuestionFormState): FormField | undefined => {
+		if (config.kind === "typed") return { label: `${(retry() ? config.retryLabel : config.fieldLabel) ?? ""} `, placeholder: "", required: false, notes: false };
 		if (!config.writeIn) return undefined;
-		switch (state.chips[state.selectedChipIndex]?.type) {
+		const type = state.chips[state.selectedChipIndex]?.type;
+		// On several choices a lit number is only the cursor: the ticks are the answer, so the field is a write-in, never a note.
+		if (config.kind === "many" && type !== "canned") return { label: "Write in your answer: ", placeholder: "(press W, Tab or ↓ to type)", required: false, notes: false };
+		switch (type) {
 			case "write-in":
 				return { label: "Write in your answer: ", placeholder: "(required, press Tab or ↓ to type)", required: true, notes: false };
 			case "chat":
@@ -1579,7 +1679,9 @@ function agyView(config: AgyFormConfig): FormView {
 		title: config.title,
 		waiting: config.waiting,
 		field,
+		notice: () => (tryAgain() ? (config.writeIn ? `${TRY_AGAIN_MANY}, or write in your own` : TRY_AGAIN_MANY) : undefined),
 		hint(state, mouseEnabled) {
+			if (config.kind === "typed") return ["[Enter] answer", `[Esc] ${state.notesText ? "clear" : "ask in chat"}`].join(" · ");
 			if (state.focus === "notes") {
 				return ["[Tab/↑ top] choices", "[Enter] answer", "[Shift+Enter] / [Ctrl+J] line", `[Esc] ${state.notesText ? "clear" : "ask in chat"}`].join(" · ");
 			}
@@ -1587,6 +1689,7 @@ function agyView(config: AgyFormConfig): FormView {
 			const toField = field(state);
 			return [
 				`[${mouseEnabled ? "Click / " : ""}${keys} / ←→] select`,
+				...(config.kind === "many" ? ["[Space] tick"] : []),
 				...(toField ? [`[Tab/↓] ${toField.notes ? "notes" : "write in"}`] : []),
 				"[Enter] answer",
 				"[Esc] ask in chat",
@@ -1603,30 +1706,54 @@ export function createAgyQuestionFormComponent(
 	keybindings?: KeybindingsManager | any,
 	observePointerPosition?: PointerObserver,
 ) {
+	const ticked = new Set<number>();
+	let tryAgain = false;
+	let retry = false;
 	return createFormComponent<AgyFormResult>({
-		view: agyView(config),
+		view: agyView(config, () => tryAgain, () => retry),
 		chips: agyChips(config),
+		fieldOnly: config.kind === "typed",
 		dismiss: { kind: "chat" },
+		keyDelayMs: config.keyDelayMs,
+		maxFieldBytes: config.maxFieldBytes,
 		beforeField(state) {
 			if (state.chips[state.selectedChipIndex]?.type === "chat") state.selectedChipIndex = state.chips.findIndex((chip) => chip.type === "write-in");
 		},
-		enter(state) {
+		tick: config.kind === "many" ? (state) => {
 			const chip = state.chips[state.selectedChipIndex];
+			if (chip?.type !== "option") return false;
+			const option = Number(chip.key);
+			if (!ticked.delete(option)) ticked.add(option);
+			chip.label = ticked.has(option) ? `✓ ${option}` : chip.key;
+			return true;
+		} : undefined,
+		enter(state) {
+			tryAgain = false;
 			const text = state.notesText.trim();
-			switch (chip.type) {
-				case "chat":
-					return { kind: "chat" };
-				case "canned":
-					return { kind: "challenge", ...(text ? { notes: text } : {}) };
-				case "option":
-					return { kind: "pick", option: Number(chip.key), ...(text ? { other: text } : {}) };
-				case "write-in":
-					if (!text) {
-						state.focus = "notes";
-						return undefined;
-					}
-					return { kind: "other", text };
+			if (config.kind === "typed") {
+				retry = !text || config.check?.(text) === false;
+				return retry ? undefined : { kind: "typed", text };
 			}
+			const chip = state.chips[state.selectedChipIndex];
+			if (chip.type === "chat") return { kind: "chat" };
+			if (chip.type === "canned") return { kind: "challenge", ...(text ? { notes: text } : {}) };
+			if (config.kind === "many") {
+				if (chip.type === "write-in" && state.focus === "options" && !text) {
+					state.focus = "notes";
+					return undefined;
+				}
+				if (ticked.size === 0 && !text) {
+					tryAgain = true;
+					return undefined;
+				}
+				return { kind: "many", options: [...ticked].sort((a, b) => a - b), ...(text ? { other: text } : {}) };
+			}
+			if (chip.type === "option") return { kind: "pick", option: Number(chip.key), ...(text ? { other: text } : {}) };
+			if (!text) {
+				state.focus = "notes";
+				return undefined;
+			}
+			return { kind: "other", text };
 		},
 	}, tui, theme, done, keybindings, observePointerPosition);
 }

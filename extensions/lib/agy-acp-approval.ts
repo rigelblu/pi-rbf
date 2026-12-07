@@ -5,6 +5,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type 
 import { sanitizeDisplayText } from "./agy-native.js";
 import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION } from "./agy-recovery.js";
 import { wireLog, wireLogOn } from "./agy-wire-log.js";
+import { customBlocked } from "./question-form.js";
 
 export { AGY_ACP_PERMISSION, AGY_ACP_QUESTION };
 
@@ -36,19 +37,27 @@ export interface AgyAcpPermissionRecord {
 	reason: AgyAcpApprovalReason;
 }
 
+export type AgyAcpQuestionReason = "answered" | "closed" | "turn-stopped" | "unsupported";
+/** What one question's answer looked like on the saved line (`shown`), and what AGY got for it (`value`, a long write-in cut as `recordAnswers` says), keyed by the question's position from `"0"`. */
+export type AgyAcpQuestionAnswers = Record<string, { shown?: string; value: Record<string, unknown> }>;
 export interface AgyAcpQuestionRecord {
 	piSessionId: string;
 	inputEntryId: string | null;
 	acpSessionId: string;
 	toolCallId: string;
 	questions: string[];
-	reply?: string;
-	reason?: string;
+	reply?: "accept" | "error";
+	reason?: AgyAcpQuestionReason;
 	answers?: Record<string, unknown>;
 }
 
 export const ACP_QUESTION_ERROR_MESSAGE = "Pi could not show the question";
 export const ACP_QUESTION_LINE = "AGY asked a question Pi can't show yet, so AGY asks it in the chat instead.";
+export const ACP_QUESTION_CLOSED_LINE = "You closed AGY's question. Nothing was sent, so AGY asks it in the chat instead.";
+export const ACP_QUESTION_STOPPED_LINE = "The turn stopped before you answered AGY's question.";
+export const ACP_QUESTION_ANSWERED_LINE = "AGY asked:";
+export const ACP_QUESTION_UNDELIVERED_LINE = "AGY asked, but your answer didn't reach AGY:";
+const ACP_QUESTION_TOO_LONG = "(too long to show)";
 
 const PERMISSION_UNAVAILABLE = "AGY permission record unavailable: saved record is invalid or unsupported.";
 const QUESTION_UNAVAILABLE = "AGY question record unavailable: saved record is invalid or unsupported.";
@@ -75,8 +84,11 @@ const isObject = (value: unknown): value is RecordValue =>
 
 export function inertText(text: string): string {
 	return text.replace(
-		/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
-		char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
+		/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu,
+		char => {
+			const code = char.codePointAt(0)!;
+			return code > 0xffff ? `\\u{${code.toString(16)}}` : "\\u" + code.toString(16).padStart(4, "0");
+		},
 	);
 }
 
@@ -332,7 +344,8 @@ export function approvalPresenter(
 		if (signal.aborted) return undefined;
 		try {
 			if (!ctx.hasUI) return undefined;
-			return await ctx.ui.custom<ApprovalChoice>(
+			return await customBlocked<ApprovalChoice>(
+				ctx.ui,
 				(tui, theme, keybindings, done) => {
 					let ended = false;
 					const finish = (choice: ApprovalChoice) => {
@@ -359,6 +372,7 @@ export function approvalPresenter(
 						() => signal.removeEventListener("abort", abort),
 					);
 				},
+				{ kind: "permission", message: "AGY needs approval" },
 				{
 					overlay: true,
 					overlayOptions: { width: "100%", maxHeight: "100%" },
@@ -640,6 +654,40 @@ export interface AcpApprovalResult {
 	record: AgyAcpPermissionRecord;
 }
 
+/** One AGY dialog on the screen at a time, approval or question, in the order they asked. */
+export class DialogLane {
+	private held = false;
+	private readonly waiters: Array<() => void> = [];
+
+	/** Rejects when `signal` aborts first, so nothing waits on a closed turn. Call `release()` once after a resolve, never after a reject. */
+	acquire(signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
+		if (!this.held) {
+			this.held = true;
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve, reject) => {
+			const turn = () => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			};
+			const onAbort = () => {
+				const at = this.waiters.indexOf(turn);
+				if (at >= 0) this.waiters.splice(at, 1);
+				reject(signal?.reason ?? new Error("aborted"));
+			};
+			this.waiters.push(turn);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+	}
+
+	release(): void {
+		const next = this.waiters.shift();
+		if (next) next();
+		else this.held = false;
+	}
+}
+
 export interface AcpApprovalQueueOptions {
 	piSessionId: string;
 	acpSessionId: string;
@@ -649,6 +697,8 @@ export interface AcpApprovalQueueOptions {
 	onRecord?: (record: AgyAcpPermissionRecord) => void;
 	onPendingStateChange?: (toolCallId: string, waiting: boolean) => void;
 	reviewTimeoutMs?: number;
+	/** The screen the approvals share with AGY's questions. A queue with none has a lane of its own. */
+	lane?: DialogLane;
 }
 
 export interface AcpApprovalRequestContext {
@@ -674,6 +724,8 @@ interface QueuedPermission {
 	present: ApprovalPresenter;
 	requestSignal?: AbortSignal;
 	modal: AbortController;
+	/** Its place on the screen, taken when it arrives so a question that comes later waits behind it. True once it holds the lane and is still open; false when it settled first, with the place given back. */
+	place: Promise<boolean>;
 	/** Counts the entries of one queue, so a message log line says which request a later line answers. */
 	n: number;
 	promise: Promise<AcpApprovalResult>;
@@ -694,12 +746,15 @@ export class AcpApprovalQueue {
 	private readonly onRecord?: (record: AgyAcpPermissionRecord) => void;
 	private readonly onPendingStateChange?: (toolCallId: string, waiting: boolean) => void;
 	private readonly reviewMs: number;
+	private readonly lane: DialogLane;
 
 	private readonly live = new Set<QueuedPermission>();
 	private readonly fifo: QueuedPermission[] = [];
 	private readonly approvalsByToolCall = new Map<string, { reply: AgyAcpApprovalReply; reason: AgyAcpApprovalReason }>();
 	private pumping = false;
 	private seq = 0;
+	/** The controllers of AGY's questions, open or waiting: every turn end aborts them, as it settles the approvals. */
+	private readonly questionStops = new Set<AbortController>();
 
 	private turnRunning = false;
 	private turnInputEntryId: string | null = null;
@@ -715,6 +770,7 @@ export class AcpApprovalQueue {
 		this.onRecord = options.onRecord;
 		this.onPendingStateChange = options.onPendingStateChange;
 		this.reviewMs = options.reviewTimeoutMs ?? ACP_APPROVAL_BOUNDS.reviewMs;
+		this.lane = options.lane ?? new DialogLane();
 		if (!Number.isSafeInteger(this.reviewMs) || this.reviewMs <= 0 || this.reviewMs > ACP_APPROVAL_BOUNDS.reviewMs) {
 			throw new Error("Invalid approval bounds");
 		}
@@ -760,8 +816,22 @@ export class AcpApprovalQueue {
 		this.approvalsByToolCall.delete(toolCallId);
 	}
 
+	/** Adds a question's controller to those the turn's end aborts. A question that arrives with no turn running, or after the turn stopped, is aborted at once and gets `false`. */
+	addQuestionStop(stop: AbortController): boolean {
+		if (!this.turnRunning || this.turnSignal?.aborted) {
+			stop.abort();
+			return false;
+		}
+		this.questionStops.add(stop);
+		return true;
+	}
+
+	removeQuestionStop(stop: AbortController): void {
+		this.questionStops.delete(stop);
+	}
+
 	cancelAll(reason: "turn-stopped" = "turn-stopped"): void {
-		this.fifo.length = 0;
+		for (const stop of this.questionStops) stop.abort();
 		for (const entry of [...this.live]) {
 			this.settle(entry, CANCELLED, "cancelled", reason);
 		}
@@ -827,6 +897,7 @@ export class AcpApprovalQueue {
 		// Case 4: Enqueue in FIFO.
 		let resolve!: QueuedPermission["resolve"];
 		let interrupt!: QueuedPermission["interrupt"];
+		const modal = new AbortController();
 		const entry: QueuedPermission = {
 			inputEntryId,
 			hasToolCallId: parsed.hasToolCallId,
@@ -842,7 +913,15 @@ export class AcpApprovalQueue {
 			rejectOptionId: parsed.rejectOptionId!,
 			present,
 			requestSignal: signal,
-			modal: new AbortController(),
+			modal,
+			place: this.lane.acquire(modal.signal).then(
+				() => {
+					if (!entry.done) return true;
+					this.lane.release();
+					return false;
+				},
+				() => false,
+			),
 			n: ++this.seq,
 			done: false,
 			promise: new Promise<AcpApprovalResult>(done => {
@@ -933,88 +1012,96 @@ export class AcpApprovalQueue {
 		try {
 			while (this.fifo.length > 0) {
 				const entry = this.fifo.shift()!;
-				if (entry.done) continue;
-				if (entry.requestSignal?.aborted) {
-					this.cancelAll("turn-stopped");
-					continue;
-				}
-				entry.deadline = performance.now() + this.reviewMs;
-				entry.timer = setTimeout(() => {
-					this.settle(
-						entry,
-						{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
-						"reject_once",
-						"review-cap",
-					);
-				}, this.reviewMs);
-				entry.timer.unref?.();
-
-				const view: ApprovalView = Object.freeze({
-					toolCallId: entry.toolCallId,
-					kind: entry.kind,
-					title: entry.title,
-					...(entry.command !== undefined ? { command: entry.command } : {}),
-					...(entry.bypassSandbox ? { bypassSandbox: true as const } : {}),
-					cwd: entry.cwd,
-					details: entry.details,
-					pendingCount: () => Math.max(0, this.live.size - 1),
-				});
-
-				let choice: ApprovalChoice;
-				wireLog("q", { step: "present", n: entry.n, toolCallId: entry.toolCallId, waiting: Math.max(0, this.live.size - 1) });
+				if (!entry.done && entry.requestSignal?.aborted) this.cancelAll("turn-stopped");
+				// The review clock starts once the approval holds the screen, so a question in front can't eat its review time.
+				if (!(await entry.place)) continue;
 				try {
-					choice = await Promise.race([
-						Promise.resolve().then(() =>
-							entry.done || entry.modal.signal.aborted ? undefined : entry.present(view, entry.modal.signal),
-						),
-						entry.interrupted.then(() => undefined),
-					]);
-				} catch {
-					choice = undefined;
-				}
-				wireLog("q", { step: "choice", n: entry.n, toolCallId: entry.toolCallId, choice: choice ?? "none", settled: entry.done });
-				if (entry.done) continue;
-				if (entry.requestSignal?.aborted) {
-					this.cancelAll("turn-stopped");
-					continue;
-				}
-				if (performance.now() >= entry.deadline) {
-					this.settle(
-						entry,
-						{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
-						"reject_once",
-						"review-cap",
-					);
-					continue;
-				}
-				if (choice === "accept") {
-					this.settle(
-						entry,
-						{ outcome: { outcome: "selected", optionId: entry.allowOptionId } },
-						"allow_once",
-						"user",
-					);
-				} else if (choice === "reject") {
-					this.settle(
-						entry,
-						{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
-						"reject_once",
-						"user",
-					);
-				} else if (entry.requestSignal?.aborted) {
-					this.settle(entry, CANCELLED, "cancelled", "turn-stopped");
-				} else {
-					this.settle(
-						entry,
-						{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
-						"reject_once",
-						"unsafe",
-					);
+					await this.review(entry);
+				} finally {
+					this.lane.release();
 				}
 			}
 		} finally {
 			this.pumping = false;
 			if (this.fifo.length > 0) void this.pump();
+		}
+	}
+
+	/** Shows one approval while it holds the lane, and settles it. */
+	private async review(entry: QueuedPermission): Promise<void> {
+		if (entry.done) return;
+		entry.deadline = performance.now() + this.reviewMs;
+		entry.timer = setTimeout(() => {
+			this.settle(
+				entry,
+				{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
+				"reject_once",
+				"review-cap",
+			);
+		}, this.reviewMs);
+		entry.timer.unref?.();
+
+		const view: ApprovalView = Object.freeze({
+			toolCallId: entry.toolCallId,
+			kind: entry.kind,
+			title: entry.title,
+			...(entry.command !== undefined ? { command: entry.command } : {}),
+			...(entry.bypassSandbox ? { bypassSandbox: true as const } : {}),
+			cwd: entry.cwd,
+			details: entry.details,
+			pendingCount: () => Math.max(0, this.live.size - 1),
+		});
+
+		let choice: ApprovalChoice;
+		wireLog("q", { step: "present", n: entry.n, toolCallId: entry.toolCallId, waiting: Math.max(0, this.live.size - 1) });
+		try {
+			choice = await Promise.race([
+				Promise.resolve().then(() =>
+					entry.done || entry.modal.signal.aborted ? undefined : entry.present(view, entry.modal.signal),
+				),
+				entry.interrupted.then(() => undefined),
+			]);
+		} catch {
+			choice = undefined;
+		}
+		wireLog("q", { step: "choice", n: entry.n, toolCallId: entry.toolCallId, choice: choice ?? "none", settled: entry.done });
+		if (entry.done) return;
+		if (entry.requestSignal?.aborted) {
+			this.cancelAll("turn-stopped");
+			return;
+		}
+		if (performance.now() >= entry.deadline) {
+			this.settle(
+				entry,
+				{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
+				"reject_once",
+				"review-cap",
+			);
+			return;
+		}
+		if (choice === "accept") {
+			this.settle(
+				entry,
+				{ outcome: { outcome: "selected", optionId: entry.allowOptionId } },
+				"allow_once",
+				"user",
+			);
+		} else if (choice === "reject") {
+			this.settle(
+				entry,
+				{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
+				"reject_once",
+				"user",
+			);
+		} else if (entry.requestSignal?.aborted) {
+			this.settle(entry, CANCELLED, "cancelled", "turn-stopped");
+		} else {
+			this.settle(
+				entry,
+				{ outcome: { outcome: "selected", optionId: entry.rejectOptionId } },
+				"reject_once",
+				"unsafe",
+			);
 		}
 	}
 }
@@ -1087,6 +1174,7 @@ const PERMISSION_KEYS = new Set([
 ]);
 const PERMISSION_REPLIES = new Set<AgyAcpApprovalReply>(["allow_once", "reject_once", "cancelled"]);
 const PERMISSION_REASONS = new Set<AgyAcpApprovalReason>(["user", "turn-stopped", "review-cap", "unsafe"]);
+const QUESTION_REASONS = new Set<AgyAcpQuestionReason>(["answered", "closed", "turn-stopped", "unsupported"]);
 const QUESTION_KEYS = new Set([
 	"piSessionId",
 	"inputEntryId",
@@ -1241,6 +1329,8 @@ export function parseAgyAcpQuestion(value: unknown): AgyAcpQuestionRecord | unde
 		}
 		if (snap.reply !== undefined && (typeof snap.reply !== "string" || snap.reply.length > 128)) return undefined;
 		if (snap.reason !== undefined && (typeof snap.reason !== "string" || snap.reason.length > 128)) return undefined;
+		const reply = snap.reply === "accept" || snap.reply === "error" ? snap.reply : undefined;
+		const reason = QUESTION_REASONS.has(snap.reason as AgyAcpQuestionReason) ? (snap.reason as AgyAcpQuestionReason) : undefined;
 		if (snap.answers !== undefined && !isObject(snap.answers)) return undefined;
 		if (Buffer.byteLength(JSON.stringify(snap)) > RECORD_ENVELOPE_BYTES) return undefined;
 		return {
@@ -1249,8 +1339,8 @@ export function parseAgyAcpQuestion(value: unknown): AgyAcpQuestionRecord | unde
 			acpSessionId: snap.acpSessionId,
 			toolCallId: snap.toolCallId,
 			questions: [...(snap.questions as string[])],
-			...(snap.reply !== undefined ? { reply: snap.reply } : {}),
-			...(snap.reason !== undefined ? { reason: snap.reason } : {}),
+			...(reply !== undefined ? { reply } : {}),
+			...(reason !== undefined ? { reason } : {}),
 			...(snap.answers !== undefined ? { answers: { ...(snap.answers as Record<string, unknown>) } } : {}),
 		};
 	} catch {
@@ -1258,8 +1348,48 @@ export function parseAgyAcpQuestion(value: unknown): AgyAcpQuestionRecord | unde
 	}
 }
 
-export function formatAgyAcpQuestionLine(_data: AgyAcpQuestionRecord): string {
-	return ACP_QUESTION_LINE;
+/**
+ * Over `RECORD_ENVELOPE_BYTES` the parser refuses a record and the chat reads "unavailable". Dropping every `shown` keeps each `value`, and the line reads "(too long to show)" instead.
+ * If the record is still over, each question's name is cut to 1024 bytes and then 512, ending `…`: JSON doubles a quote or a backslash, so names inside their byte limit can still pass it.
+ */
+export function fitAgyAcpQuestionRecord(record: AgyAcpQuestionRecord): AgyAcpQuestionRecord {
+	const fits = (candidate: AgyAcpQuestionRecord) => Buffer.byteLength(JSON.stringify(candidate)) <= RECORD_ENVELOPE_BYTES;
+	if (fits(record)) return record;
+	let fitted = record;
+	if (record.answers) {
+		const answers: Record<string, unknown> = {};
+		for (const [key, answer] of Object.entries(record.answers)) answers[key] = isObject(answer) ? { value: answer.value } : answer;
+		fitted = { ...record, answers };
+	}
+	for (const maxBytes of [1024, 512]) {
+		if (fits(fitted)) break;
+		const cut = (name: string) => Buffer.byteLength(name) <= maxBytes ? name : clampUtf8(name, maxBytes - Buffer.byteLength("…")) + "…";
+		fitted = { ...fitted, questions: fitted.questions.map(cut) };
+	}
+	return fitted;
+}
+
+export function formatAgyAcpQuestionLines(data: AgyAcpQuestionRecord): string[] {
+	switch (data.reason) {
+		case "closed": return [ACP_QUESTION_CLOSED_LINE];
+		case "turn-stopped": return [ACP_QUESTION_STOPPED_LINE];
+		case "answered": {
+			if (!data.answers) return [ACP_QUESTION_LINE];
+			// Collapse each question and `shown` to one row: a saved record is read back from disk, so a line break in one must not draw a row of its own.
+			const oneRow = (text: string) => text.replace(/\s+/g, " ").trim();
+			const rows = data.questions.map((question, i) => {
+				const answer = data.answers![String(i)];
+				const shown = isObject(answer) && typeof answer.shown === "string" ? answer.shown : ACP_QUESTION_TOO_LONG;
+				return `  ${oneRow(question)} → ${oneRow(shown)}`;
+			});
+			return [data.reply === "accept" ? ACP_QUESTION_ANSWERED_LINE : ACP_QUESTION_UNDELIVERED_LINE, ...rows];
+		}
+		default: return [ACP_QUESTION_LINE];
+	}
+}
+
+export function formatAgyAcpQuestionLine(data: AgyAcpQuestionRecord): string {
+	return formatAgyAcpQuestionLines(data).join("\n");
 }
 
 export function renderAgyAcpQuestion(value: unknown, _expanded: boolean, theme: Theme): Component {
@@ -1273,7 +1403,7 @@ export function renderAgyAcpQuestion(value: unknown, _expanded: boolean, theme: 
 					truncateToWidth(row, width, ""),
 				);
 			if (!data) return wrap(QUESTION_UNAVAILABLE).map(row => theme.fg("warning", row));
-			return wrap(formatAgyAcpQuestionLine(data)).map(row => theme.fg("dim", row));
+			return formatAgyAcpQuestionLines(data).flatMap(wrap).map(row => theme.fg("dim", row));
 		},
 	};
 }
