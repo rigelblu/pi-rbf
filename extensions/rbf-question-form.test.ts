@@ -2024,7 +2024,7 @@ describe("Scenario 19: Named Write-in shortcut is exact in source", () => {
 			}
 			const plainText = lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
 			if (width === 80) {
-				expect(plainText.replace(/\s+/g, " ")).toContain("[Tab/↑ top] choices · [Enter] submit · [Shift+Enter] / [Ctrl+J] line · [Esc] close");
+				expect(plainText.replace(/\s+/g, " ")).toContain("[Tab/↑ top] choices · [Enter] submit · [Shift+Enter] / [Ctrl+J] line [Esc] close");
 			} else if (width === 40) {
 				expect(plainText).toContain("[Tab/↑ top] choices · [Enter] submit");
 			}
@@ -2036,7 +2036,7 @@ describe("Scenario 19: Named Write-in shortcut is exact in source", () => {
 		notesComp.handleInput("\t"); // Tab to notes field
 		const notesLines80 = notesComp.render(80);
 		const notesPlain80 = notesLines80.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
-		expect(notesPlain80.replace(/\s+/g, " ")).toContain("[Tab/↑ top] choices · [Enter] submit · [Shift+Enter] / [Ctrl+J] line · [Esc] close");
+		expect(notesPlain80.replace(/\s+/g, " ")).toContain("[Tab/↑ top] choices · [Enter] submit · [Shift+Enter] / [Ctrl+J] line [Esc] close");
 	});
 
 	it("both 'w' and 'W' on chip focus select Write-in and focus the answer field", () => {
@@ -2508,7 +2508,7 @@ describe("pi-36: Configured editor actions (char/word/line movement, deletion, k
 		// Pressing Up on the first visual segment returns to choices
 		comp.handleInput("\x1b[A");
 		plain = comp.render(40).join("\n");
-		expect(plain).toContain("select · [Tab/↓]"); // now in choices!
+		expect(plain).toContain("[1-2, C, W / ←→] select"); // now in choices!
 	});
 
 	it("vertical travel never splits a Unicode grapheme", () => {
