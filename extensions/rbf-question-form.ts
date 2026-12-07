@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { Text } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { createQuestionFormComponent, customBlocked, observeTerminalPointer, QUESTION_BLOCK_MARK, type NormalizedOption } from "./lib/question-form.js";
+import { challengeText, createQuestionFormComponent, customBlocked, observeTerminalPointer, QUESTION_BLOCK_MARK, type NormalizedOption } from "./lib/question-form.js";
 
 export {
 	buildChips,
@@ -168,7 +168,9 @@ export default function rbfQuestionForm(pi: ExtensionAPI): void {
 				}, { kind: "question", message: "Select Answer" });
 
 				if (result) {
-					pi.sendUserMessage(result);
+					// `C` goes through Pi's skill expansion, so the model gets the skill's steps, not the bare command. A pick or a write-in goes as typed.
+					if (result === challengeText() || result.startsWith(`${challengeText()} `)) pi.sendUserMessage(result, { expandPromptTemplates: true });
+					else pi.sendUserMessage(result);
 				}
 			}
 		} finally {

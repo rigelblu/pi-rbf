@@ -2,7 +2,7 @@
 // Pi owns the child: it starts it, speaks to it through AcpClient, and is the only thing that stops it.
 // Nothing here knows about Pi's session file, records or UI; rbf-agy.ts joins them.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { AcpClient, AcpLostError, AcpRpcError, type RpcId } from "./agy-acp.js";
+import { AcpClient, AcpLostError, AcpReply, AcpRpcError, type RpcId } from "./agy-acp.js";
 import { BOUNDS, type CleanupOutcome } from "./agy-native.js";
 
 // Wording is the brief's copy table (12_design-experience.md). A line that is not the table's own is marked: where it comes from, or that it is not in the table.
@@ -72,7 +72,8 @@ export interface AcpPromptHandlers {
 }
 export interface AcpOwnerRequestHandlers {
 	permission?(params: any, id: RpcId): unknown | Promise<unknown>;
-	question?(params: any, id: RpcId): void | Promise<void>;
+	/** An `AcpReply` goes out as it is, and so does an `AcpRpcError` it throws. `undefined`, or any other throw, answers `Pi could not show the question`. */
+	question?(params: any, id: RpcId): AcpReply | undefined | void | Promise<AcpReply | undefined | void>;
 }
 export interface AcpPromptResult { stopReason: string; /** AGY changed model or thinking level during this turn, and no call of Pi's explains it. */ diverged: boolean; usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number } | undefined }
 export type AcpState = "idle" | "prompting" | "waking" | "ineligible" | "retired";
@@ -321,7 +322,11 @@ export class AcpOwner {
 		}
 		if (method === "elicitation/create") {
 			if (own && this.requestHandlers?.question) {
-				try { await this.requestHandlers.question(params, id); } catch { }
+				try {
+					const reply = await this.requestHandlers.question(params, id);
+					if (reply instanceof AcpReply) return reply;
+				}
+				catch (error) { if (error instanceof AcpRpcError) throw error; }
 			}
 			throw new AcpRpcError(-32603, "Pi could not show the question");
 		}

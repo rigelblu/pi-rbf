@@ -1002,3 +1002,334 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 		console.log(`ACP PTY mid-turn Esc cancel receipt: ${p.root}`);
 	}, 120000);
 });
+
+// A21.10-5: AGY's question form as actual Pi 1.6.1 draws it, at 80 and 60 columns, with pi-19's extension loaded beside it. Every case below is one Expected-results bullet of the scenario.
+describe("pi-21.10 AGY question form in actual Pi", () => {
+	const PI19 = ["-e", join(ROOT, "extensions/rbf-question-form.ts")];
+	const SKILL = "---\nname: convo-is-very-best\ndescription: Challenge whether this is the very best answer.\n---\n\nChallenge whether this is the very best answer.\n";
+	const rowsOf = (screen: string) => screen.split("\n");
+	/** The editor's text while Pi works: its top rule carries the `Working` status, so the rows between that rule and the next are the box. */
+	const draftWhileWorking = (screen: string) => { const rows = rowsOf(screen), top = rows.findIndex(row => /^── .*Working ─+$/.test(row)); const bottom = rows.findIndex((row, i) => i > top && /^─{40,}$/.test(row)); return top < 0 ? undefined : rows.slice(top + 1, bottom).join("\n").trim(); };
+	const at = (rows: string[], text: string, from = 0) => rows.findIndex((row, i) => i >= from && row.includes(text));
+	const blank = (row: string | undefined) => row !== undefined && row.trim() === "";
+	/** The rows from the one that holds `header` to the next blank row, as the terminal drew them. */
+	const blockAt = (screen: string, header: string) => { const rows = rowsOf(screen), from = rows.findIndex(row => row.trim() === header); const to = rows.findIndex((row, i) => i > from && blank(row)); return from < 0 ? [] : rows.slice(from, to < 0 ? undefined : to); };
+	/** A profile whose own skill folder holds the test skill, for the cases that turn skills on. */
+	const withSkill = (name: string) => { const p = profile(name), dir = join(p.root, "agent", "skills", "convo-is-very-best"); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "SKILL.md"), SKILL); return p; };
+	const model = [{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { wait: "Model: gemini-3\\.8-flash" }];
+	const CLOSED = "You closed AGY's question. Nothing was sent, so AGY asks it in the chat instead.";
+	const prompts = (p: ReturnType<typeof profile>) => calls(p.acp(), "session/prompt").map(m => m.params.prompt[0].text as string);
+	const replies = (p: ReturnType<typeof profile>) => p.acp().filter(r => r.elicitationReply).map(r => r.elicitationReply);
+	/** The first and last words of each prompt over 300 characters, which the fake's log would otherwise shorten to its length. */
+	const longPrompts = (p: ReturnType<typeof profile>) => p.acp().filter(r => r.promptEdges).map(r => r.promptEdges as { length: number; head: string; tail: string; skillCommand: boolean });
+	const userTexts = (entries: any[]) => entries.filter(e => e.type === "message" && e.message.role === "user").map(e => e.message.content.map((part: any) => part.text).join(""));
+	const dump = (p: ReturnType<typeof profile>, run: { screenAt(mark?: string | number): string }, names: string[]) => { writeFileSync(join(p.root, "screens.txt"), names.map(n => `==== ${n}\n${run.screenAt(n)}`).join("\n")); console.log(`question form receipt: ${p.root}`); };
+
+	it("question form: the layout, the quiet second, the second question and Esc, at 80 columns", async () => {
+		const cols = 80, p = profile("acp-pty-question");
+		const run = await p.run("form", [
+			...model,
+			...submit("[question-two] first"),
+			{ wait: "Select Answer \\(1 of 2\\)" }, { snapshot: "layout" }, { key: "enter" }, { snapshot: "early-enter" },
+			{ sleep: 1.6 }, { snapshot: "lit" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C1_R0" }, { sleep: 0.3 }, { snapshot: "closed" },
+			...submit("[question-two] second"),
+			{ wait: "Select Answer \\(1 of 2\\)" }, { sleep: 1.5 }, { bytes: "2" }, { key: "enter" },
+			{ wait: "Select Answer \\(2 of 2\\)" }, { sleep: 0.3 }, { snapshot: "q2-open" }, { sleep: 1.5 },
+			{ bytes: "2" }, { bytes: " " }, { bytes: "3" }, { bytes: " " }, { snapshot: "q2-ticked" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 1.5 }, { snapshot: "settled" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 24, timeout: 120, extraFlags: PI19 });
+		dump(p, run, ["layout", "early-enter", "lit", "closed", "q2-open", "q2-ticked", "settled"]);
+		for (const name of ["layout", "early-enter", "lit", "closed", "q2-open", "q2-ticked", "settled"]) assertScreenFits(run.linesAt(name), cols);
+		assertOnlyFakeLaunches(p.host());
+
+		// AGY's words, one blank row, the quote, one blank row, the options, one blank row, then the form's top border.
+		const layout = rowsOf(run.screenAt("layout")), words = at(layout, "I'll ask you both questions now.");
+		expect(words).toBeGreaterThan(-1);
+		expect(layout[words + 1]).toBe("");
+		expect(layout[words + 2]).toBe(" │ What is your favourite colour?");
+		expect(layout[words + 3]).toBe("");
+		expect(layout.slice(words + 4, words + 7)).toEqual([" 1. (Recommended) Blue", " 2. Red", " 3. Green"]);
+		expect(layout[words + 7]).toBe("");
+		expect(layout[words + 8]).toMatch(/^─ Select Answer \(1 of 2\) ─+$/);
+
+		// Enter in the form's first second changes nothing: the form is still open and no chip is lit. A second later the safe chip is lit.
+		const early = rowsOf(run.screenAt("early-enter"));
+		expect(early[words + 8]).toMatch(/^─ Select Answer \(1 of 2\) ─+$/);
+		expect(early[words + 9]).toBe("  [ Ask me in the chat ]   [ 1 ]   [ 2 ]   [ 3 ]");
+		const lit = rowsOf(run.screenAt("lit"));
+		expect(lit[words + 9]).toBe("    Ask me in the chat     [ 1 ]   [ 2 ]   [ 3 ]");
+		// Enter closes the form: the fake gets -32603 with Esc's words, and the saved line says so above AGY's reply.
+		expect(replies(p), "the early Enter sent nothing: one reply for the first form, one for the second").toHaveLength(2);
+		expect(replies(p)[0]).toEqual({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } });
+		const closed = rowsOf(run.screenAt("closed"));
+		expect(at(closed, CLOSED)).toBeGreaterThan(-1);
+		expect(at(closed, CLOSED), "the line sits above AGY's reply").toBeLessThan(at(closed, "I'll ask you both questions now."));
+
+		// The second question's part sits under the first one's options with one blank row between, and the ticked chips read ✓.
+		for (const name of ["q2-open", "q2-ticked"]) {
+			const rows = rowsOf(run.screenAt(name)), first = at(rows, "3. Green");
+			expect(rows.slice(first - 2, first + 8), name).toEqual([" 1. (Recommended) Blue", " 2. Red", " 3. Green", "", " │ Which fruits do you like?", "", " 1. (Recommended) Apple", " 2. Banana", " 3. Cherry", ""]);
+			expect(rows[first + 8]).toMatch(/^─ Select Answer \(2 of 2\) ─+$/);
+		}
+		expect(run.screenAt("q2-ticked")).toContain("[ 1 ]   [ ✓ 2 ]     ✓ 3     [ C. /convo-is-very-best ]");
+
+		// The answers reached AGY, and the form's second question took its ticks.
+		expect(replies(p)[1]).toEqual({ action: "accept", content: { q1: "2", q2: ["2", "3"] } });
+		// After the last answer AGY's next words are a paragraph of their own under the last part, and pi-19's form stays shut (ER32).
+		const settled = rowsOf(run.screenAt("settled")), last = at(settled, " 3. Cherry");
+		expect(settled[last + 1]).toBe("");
+		expect(settled[last + 2]).toBe(" Thanks.");
+		expect(run.screenAt("settled")).not.toContain("Select Answer");
+		expect(run.screenAt("settled")).not.toContain("[Esc] dismiss");
+	}, 240000);
+
+	it.each([80, 60])("question form: a long title and a crafted option stay inside the quote and the list, at %i columns", async cols => {
+		const p = profile(`acp-pty-question-crafted-${cols}`);
+		const run = await p.run("crafted", [
+			...model,
+			...submit("[question-crafted] go"),
+			{ wait: "Select Answer" }, { sleep: 0.5 }, { snapshot: "open" }, { sleep: 1.3 }, { key: "escape" },
+			{ wait: "ACP_SAVED_C1_R0" }, { sleep: 0.3 }, { snapshot: "closed" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 40, timeout: 90, extraFlags: PI19 });
+		dump(p, run, ["open", "closed"]);
+		assertScreenFits(run.linesAt("open"), cols);
+		assertOnlyFakeLaunches(p.host());
+		const rows = rowsOf(run.screenAt("open")), quote = at(rows, " │ Before I change anything"), border = rows.findIndex(row => /^─ Select Answer ─+$/.test(row));
+		expect(quote, "the quote").toBeGreaterThan(-1);
+		expect(border, "the form's top border").toBeGreaterThan(quote);
+		// Every row between the quote and the form is blank, a quote row, an option's first row, or a row of an option's text indented past its number.
+		const part = rows.slice(quote, border - 1);
+		for (const row of part) expect(row === "" || /^ │ /.test(row) || /^ [123]\. \S/.test(row) || /^ {4}\S/.test(row), JSON.stringify(row)).toBe(true);
+		expect(part.filter(row => /^ │ /.test(row)).length, "a long title wraps over several quote rows").toBeGreaterThan(1);
+		expect(part.filter(row => /^ \d+\. /.test(row)).map(row => row.slice(0, 4)), "three options, and the fake's `2.` inside option 2 never starts a row").toEqual([" 1. ", " 2. ", " 3. "]);
+		// What AGY wrote shows as written: the Markdown and the tag stay literal.
+		const text = part.join(" ").replace(/\s+/g, " ");
+		expect(text).toContain("Drop all three now **and** fix the job 2. Delete everything # not a heading <b>not bold</b>");
+		expect(text).toContain("Leave the table alone");
+		// The form's own chips are Pi's words and numbers, never AGY's.
+		expect(rows.slice(border + 1, border + 4).join("\n")).not.toContain("Drop all three");
+		expect(replies(p)).toEqual([{ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } }]);
+	}, 180000);
+
+	it("question form: Esc opens pi-19's own form on AGY's chat list, an open code block keeps the quote outside it, and an approval shows .3's dialog", async () => {
+		const cols = 80, p = profile("acp-pty-question-esc");
+		const run = await p.run("esc", [
+			...model,
+			...submit("[question-fallback] esc"),
+			{ wait: "Ask me in the chat" }, { sleep: 1.5 }, { snapshot: "agy-form" }, { key: "escape" },
+			{ wait: "\\[Esc\\] dismiss" }, { sleep: 0.3 }, { snapshot: "pi19" }, { key: "escape" }, { sleep: 0.5 }, { snapshot: "pi19-closed" },
+			...submit("[question-open-fence] fence"),
+			{ wait: "Ask me in the chat", count: 2 }, { sleep: 0.3 }, { snapshot: "fence" }, { sleep: 1.2 }, { key: "escape" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.3 }, { snapshot: "fence-closed" },
+			...submit("[perm] allow me"),
+			{ wait: "AGY needs approval" }, { sleep: 0.3 }, { snapshot: "perm-open" }, { key: "down" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C3_R0" }, { sleep: 0.3 }, { snapshot: "perm-allowed" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 40, timeout: 150, extraFlags: PI19 });
+		const names = ["agy-form", "pi19", "pi19-closed", "fence", "fence-closed", "perm-open", "perm-allowed"];
+		dump(p, run, names);
+		for (const name of names) assertScreenFits(run.linesAt(name), cols);
+		assertOnlyFakeLaunches(p.host());
+
+		// ER3: AGY's form has the safe chip and its own hint. Esc closes it, the fake writes its question in the chat, and pi-19's own form opens on that list: no safe chip, and `[Esc] dismiss` in its hint.
+		const agy = run.screenAt("agy-form");
+		expect(agy).toContain("Ask me in the chat");
+		expect(agy).toContain("[Esc] ask in chat");
+		expect(agy).not.toContain("[Esc] dismiss");
+		const pi19 = run.screenAt("pi19"), pi19Rows = rowsOf(pi19), border = pi19Rows.findIndex(row => /^─ Select Answer ─+$/.test(row));
+		expect(border, "pi-19's form has the plain title").toBeGreaterThan(-1);
+		expect(pi19).toContain("[Esc] dismiss");
+		expect(pi19).not.toContain("Ask me in the chat");
+		expect(pi19Rows[border + 1]).toBe("    1     [ 2 ]   [ 3 ]   [ C. /convo-is-very-best ]   [ W. Write-in ]");
+		expect(pi19).toContain("Which colour do you want?");
+		expect(rowsOf(run.screenAt("pi19-closed")).findIndex(row => /^─ Select Answer/.test(row)), "Esc closed pi-19's form").toBe(-1);
+		expect(prompts(p), "pi-19's Esc sent AGY nothing").toEqual(["[question-fallback] esc", "[question-open-fence] fence", "[perm] allow me"]);
+
+		// An open code block, then a question: the quote shows right under the code, outside it.
+		const fence = rowsOf(run.screenAt("fence")), here = at(fence, "Here:"), quote = at(fence, " │ What is your favourite colour?", here);
+		expect(here, "AGY's words before the fence").toBeGreaterThan(-1);
+		expect(quote, "the quote after them").toBeGreaterThan(here);
+		expect(fence[quote - 1], "the code block ends in its own closing rule, right above the quote").toBe(" ```");
+		expect(fence.slice(here + 1, quote).filter(row => row === " ```"), "the opening and the closing rule of the code block").toHaveLength(2);
+		expect(fence.slice(quote + 1, quote + 6), "the options are a list under the quote, not code").toEqual(["", " 1. (Recommended) Blue", " 2. Red", " 3. Green", ""]);
+		expect(fence.slice(here).join("\n"), "the quote is drawn as a quote, not as code").not.toContain("> What is your favourite colour");
+
+		// An approval shows `.3`'s dialog as shipped.
+		const perm = run.screenAt("perm-open");
+		expect(perm).toContain("AGY needs approval");
+		expect(perm).toContain("Run: ls -1");
+		expect(perm).toContain("> Reject once");
+		expect(perm).toContain("Allow once");
+		expect(perm).not.toContain("Native policy still applies.");
+		expect(perm).not.toContain("Origin not supplied");
+		expect(run.screenAt("perm-allowed").replace(/\s+/g, " ")).toContain("You allowed AGY to run ls -1 once.");
+		expect(p.acp().filter(r => r.permissionReply).map(r => r.permissionReply.outcome)).toEqual([{ outcome: "selected", optionId: "allow" }]);
+	}, 300000);
+
+	it("question form: each saved line reads as it did live after a restart, and the next message resumes the same ACP session (ER15)", async () => {
+		const cols = 80, rows = 90, p = profile("acp-pty-question-restart");
+		const live = await p.run("live", [
+			...model,
+			...submit("[question-two] saved"),
+			{ wait: "Select Answer \\(1 of 2\\)" }, { sleep: 1.5 }, { bytes: "2" }, { key: "enter" },
+			{ wait: "Select Answer \\(2 of 2\\)" }, { sleep: 1.5 }, { bytes: "2" }, { bytes: " " }, { bytes: "3" }, { bytes: " " }, { key: "enter" },
+			{ wait: "ACP_SAVED_C1_R0" }, { sleep: 0.5 },
+			...submit("[question-fallback] saved"),
+			{ wait: "Ask me in the chat" }, { sleep: 1.5 }, { key: "escape" },
+			{ wait: "\\[Esc\\] dismiss" }, { sleep: 0.3 }, { key: "escape" }, { wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 },
+			...submit("[question-late-typed] saved"),
+			{ wait: "Your answer, a whole number from 1 to 10:" }, { sleep: 1.5 }, { bytes: "7" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C3_R0" }, { sleep: 0.5 }, { snapshot: "live" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows, timeout: 150, extraFlags: PI19 });
+		const file = p.sessionFile(), acpSessionId = lines(file).find(e => e.customType === "rbf-agy-acp-conversation/v1").data.acpSessionId;
+		const restarted = await p.run("restart", [
+			{ wait: "ACP_READY_startup" }, { sleep: 1 }, { snapshot: "restart" },
+			...submit("After restart."), { wait: "ACP_SAVED_C4_R0" }, { sleep: 0.5 }, { snapshot: "resumed" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows, timeout: 90, session: file, extraFlags: PI19 });
+		writeFileSync(join(p.root, "live.txt"), live.screenAt("live"));
+		writeFileSync(join(p.root, "restart.txt"), restarted.screenAt("restart") + "\n==== resumed\n" + restarted.screenAt("resumed"));
+		console.log(`question form receipt: ${p.root}`);
+		assertOnlyFakeLaunches(p.host());
+
+		// Live: `AGY asked:` sits above AGY's reply, one row per question, and the closed line sits above its reply.
+		const before = live.screenAt("live"), liveRows = rowsOf(before);
+		const asked1 = blockAt(before, "AGY asked:");
+		expect(asked1).toEqual(["AGY asked:", "  What is your favourite colour? → 2. Red", "  Which fruits do you like? → 2. Banana, 3. Cherry"]);
+		const askedTyped = liveRows.slice(at(liveRows, "AGY asked:", at(liveRows, "[question-late-typed] saved")));
+		expect(askedTyped.slice(0, 2)).toEqual(["AGY asked:", "  How sure are you, from 1 to 10? → 7"]);
+		expect(at(liveRows, "AGY asked:")).toBeLessThan(at(liveRows, "I'll ask you both questions now."));
+		expect(at(liveRows, CLOSED)).toBeGreaterThan(at(liveRows, "[question-fallback] saved"));
+		expect(at(liveRows, CLOSED)).toBeLessThan(at(liveRows, "I'll ask you now."));
+		expect(at(liveRows, "AGY asked:", at(liveRows, "[question-late-typed] saved"))).toBeLessThan(at(liveRows, "Working on it."));
+
+		// After the restart each record, and AGY's reply with its parts around it, draws as it did live.
+		const after = rowsOf(restarted.screenAt("restart"));
+		const segment = (rows: string[], from: string, to: string, start = 0) => { const a = at(rows, from, start), b = at(rows, to, a); return a < 0 || b < 0 ? [] : rows.slice(a, b + 1); };
+		const askedAt = at(liveRows, "AGY asked:"), closedAt = at(liveRows, CLOSED), typedAt = at(liveRows, "AGY asked:", at(liveRows, "[question-late-typed] saved"));
+		const first = segment(liveRows, "AGY asked:", " Thanks.", askedAt);
+		const second = liveRows.slice(closedAt, at(liveRows, " 3. Green", at(liveRows, "Which colour do you want?", closedAt)) + 1);
+		const third = segment(liveRows, "AGY asked:", " Thanks, ", typedAt);
+		expect(first, "the answered record, AGY's words and both parts").toHaveLength(19);
+		expect(second, "the closed line, AGY's words, the part and AGY's list").toHaveLength(15);
+		expect(third, "the typed record, AGY's words, the quote and AGY's reply").toHaveLength(8);
+		for (const [name, expected] of [["the answered record and AGY's reply with both parts", first], ["the closed line and the part under it", second], ["the typed answer's record and AGY's reply", third]] as const) {
+			const found = after.findIndex((_, i) => expected.every((row, k) => after[i + k] === row));
+			expect(found, name + " draws as it did live").toBeGreaterThan(-1);
+		}
+
+		// The next message resumes the same ACP session, with no refusal for a branch it can't verify.
+		const resumed = restarted.screenAt("resumed").replace(/\s+/g, " ");
+		expect(resumed).toContain("Hello from ACP.");
+		expect(resumed).not.toContain("cannot be verified");
+		const acpRows = p.acp();
+		expect(calls(acpRows, "session/resume").map(m => m.params.sessionId)).toEqual([acpSessionId]);
+		expect(calls(acpRows, "session/prompt").at(-1)!.params.prompt[0].text).toBe("After restart.");
+		expect(calls(acpRows, "session/prompt").at(-1)!.params.sessionId).toBe(acpSessionId);
+	}, 400000);
+
+	// ER33: `C` holds `/convo-is-very-best` with the field's text, and Pi's own skill expansion turns it into the skill's steps when it sends it, once AGY's run has settled.
+	it("question form: C sends the skill's steps with hi there once the run settles, and Esc puts /skill:convo-is-very-best hi there ahead of the draft (ER33)", async () => {
+		const cols = 80, p = withSkill("acp-pty-question-c");
+		const chooseC = (name: string) => [{ wait: "Ask me in the chat" }, { sleep: 1.5 }, { bytes: "c" }, { key: "tab" }, { paste: "hi there" }, { snapshot: name }, { key: "enter" }];
+		const run = await p.run("c", [
+			...model,
+			...submit("[question-slow-end] ask"), ...chooseC("typed"),
+			{ wait: "Sends after AGY's turn" }, { sleep: 0.3 }, { snapshot: "held" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 }, { snapshot: "sent" },
+			...submit("[question-stay] stop"), ...chooseC("typed-again"),
+			{ wait: "Sends after AGY's turn", count: 2 }, { paste: "draft text" }, { sleep: 0.3 }, { snapshot: "before-esc" },
+			{ key: "escape" }, { sleep: 1 }, { snapshot: "after-esc" },
+			{ key: "ctrl-c" }, { sleep: 0.3 }, ...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 40, timeout: 150, dropFlags: ["--no-skills"], extraFlags: PI19 });
+		dump(p, run, ["typed", "held", "sent", "before-esc", "after-esc"]);
+		for (const name of ["typed", "held", "sent", "before-esc", "after-esc"]) assertScreenFits(run.linesAt(name), cols);
+		assertOnlyFakeLaunches(p.host());
+
+		// Pi shows what it holds, dim, under the form's closing; the form's `C` took the field's text.
+		expect(run.screenAt("typed")).toContain("hi there");
+		expect(run.screenAt("held")).toContain("Sends after AGY's turn: /convo-is-very-best hi there");
+		expect(replies(p).slice(0, 2)).toEqual(Array(2).fill({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } }));
+		// The run settles and Pi sends it: the fake's second prompt is the skill's steps, then `hi there`, with no `/skill:` left.
+		const sent = prompts(p), [steps] = longPrompts(p);
+		expect(sent[0]).toBe("[question-slow-end] ask");
+		expect(steps, "the second prompt is long: the skill's steps").toBeDefined();
+		expect(steps!.head).toMatch(/^<skill name="convo-is-very-best"/);
+		expect(steps!.tail).toMatch(/hi there$/);
+		expect(steps!.skillCommand, "no `/skill:` left in what AGY got").toBe(false);
+		expect(userTexts(lines(p.sessionFile()))[1]).toContain("Challenge whether this is the very best answer.");
+		expect(run.screenAt("sent")).not.toContain("Sends after AGY's turn");
+		expect(sent[2], "the next prompt is the one Tom typed").toBe("[question-stay] stop");
+
+		// Esc stops the run instead: nothing is sent, the line is gone, and the held text sits in the editor ahead of the draft with a blank row between.
+		expect(draftWhileWorking(run.screenAt("before-esc"))).toBe("draft text");
+		expect(run.screenAt("before-esc")).toContain("Sends after AGY's turn: /convo-is-very-best hi there");
+		expect(sent, "no prompt followed the stop").toHaveLength(3);
+		const after = run.screenAt("after-esc");
+		expect(after).not.toContain("Sends after AGY's turn");
+		expect(editorText(after)).toBe("/skill:convo-is-very-best hi there\n\ndraft text");
+	}, 400000);
+
+	// Review row 39: pi-19's form can open at the same `agent_settled`. Pi holds the `C` message until every handler has finished, so the fake gets it only after Esc closes pi-19's form.
+	it("question form: with pi-19's form open on AGY's chat list, the held C message waits for Esc, then goes (ER33, row 39)", async () => {
+		const cols = 80, p = withSkill("acp-pty-question-c19");
+		const run = await p.run("c19", [
+			...model,
+			...submit("[question-fallback] ask"),
+			{ wait: "Ask me in the chat" }, { sleep: 1.5 }, { bytes: "c" }, { key: "tab" }, { paste: "hi there" }, { key: "enter" },
+			{ wait: "\\[Esc\\] dismiss" }, { sleep: 2 }, { snapshot: "pi19-open" }, { sessionSnapshot: { dir: p.sessions, name: "pi19-open-file" } },
+			{ key: "escape" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 }, { snapshot: "sent" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 40, timeout: 120, dropFlags: ["--no-skills"], extraFlags: PI19 });
+		dump(p, run, ["pi19-open", "sent"]);
+		assertOnlyFakeLaunches(p.host());
+		const open = run.screenAt("pi19-open");
+		expect(open, "pi-19's own form, on AGY's list").toContain("[Esc] dismiss");
+		expect(open).not.toContain("Ask me in the chat");
+		expect(open).toContain("Which colour do you want?");
+		expect(open, "the held line stays up while the form is open").not.toContain("ACP_SAVED_C2_R0");
+		// The session file Pi had written while the form was open holds no second user message, and the final file does.
+		const taken = run.marks["pi19-open-file"] as { bytes: number }, file = readFileSync(p.sessionFile());
+		const whileOpen = file.subarray(0, taken.bytes).toString().trim().split("\n").map(line => JSON.parse(line));
+		expect(userTexts(whileOpen), "no second user message was saved while pi-19's form was open").toEqual(["[question-fallback] ask"]);
+		expect(userTexts(lines(p.sessionFile()))[1]).toMatch(/^<skill name="convo-is-very-best"/);
+		const sent = prompts(p), [steps] = longPrompts(p);
+		expect(sent).toHaveLength(2);
+		expect(steps!.head).toMatch(/^<skill name="convo-is-very-best"/);
+		expect(steps!.tail).toMatch(/hi there$/);
+		expect(steps!.skillCommand).toBe(false);
+	}, 300000);
+
+	// ER19: a draft typed in the editor while AGY works is still there, with the editor focused, after the form closes. The same after a typed question.
+	it("question form: the editor keeps its focus and its draft after a one-choice question and after a typed one (ER19)", async () => {
+		const cols = 80, p = profile("acp-pty-question-draft");
+		const run = await p.run("draft", [
+			...model,
+			...submit("[question-late] go"),
+			{ wait: "Working on it." }, { paste: "draft text" }, { wait: "Ask me in the chat" }, { sleep: 0.3 }, { snapshot: "form-open" }, { sleep: 1.5 }, { bytes: "2" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C1_R0" }, { sleep: 0.5 }, { snapshot: "after-pick" }, { bytes: "Z" }, { sleep: 0.3 }, { snapshot: "after-pick-key" }, { key: "ctrl-u" }, { sleep: 0.3 },
+			...submit("[question-late-typed] go"),
+			{ wait: "Working on it.", count: 2 }, { paste: "draft text" }, { wait: "Your answer, a whole number from 1 to 10:" }, { sleep: 0.3 }, { snapshot: "typed-open" }, { sleep: 1.5 }, { bytes: "7" }, { key: "enter" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 }, { snapshot: "after-typed" }, { bytes: "Z" }, { sleep: 0.3 }, { snapshot: "after-typed-key" },
+			{ key: "ctrl-u" }, ...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 40, timeout: 120, extraFlags: PI19 });
+		const names = ["form-open", "after-pick", "after-pick-key", "typed-open", "after-typed", "after-typed-key"];
+		dump(p, run, names);
+		for (const name of names) assertScreenFits(run.linesAt(name), cols);
+		assertOnlyFakeLaunches(p.host());
+		expect(replies(p)).toEqual([{ action: "accept", content: { q1: "2" } }, { action: "accept", content: { n: 7 } }]);
+		// The form was open when the draft was in the editor, and the form took the keys, not the editor.
+		expect(run.screenAt("form-open")).toContain("Select Answer");
+		expect(run.screenAt("typed-open")).toContain("Your answer, a whole number from 1 to 10:");
+		// After each answer the draft is back, untouched by the answer's keys, and the editor takes the next key.
+		for (const [name, key] of [["after-pick", "after-pick-key"], ["after-typed", "after-typed-key"]] as const) {
+			expect(editorText(run.screenAt(name)), name).toBe("draft text");
+			expect(editorText(run.screenAt(key)), key).toBe("draft textZ");
+		}
+	}, 300000);
+});

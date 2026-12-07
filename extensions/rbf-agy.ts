@@ -100,14 +100,16 @@ import path from "node:path";
 import { VERSION, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
-import { AcpLostError, AcpOversizeRequestError, AcpReply } from "./lib/agy-acp.js";
+import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
-import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AcpApprovalQueue, approvalPresenter, extractAgyAcpQuestion, renderAgyAcpPermission, renderAgyAcpQuestion, type ApprovalPresenter } from "./lib/agy-acp-approval.js";
+import { challengeText } from "./lib/question-form.js";
+import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AcpApprovalQueue, DialogLane, approvalPresenter, extractAgyAcpQuestion, fitAgyAcpQuestionRecord, renderAgyAcpPermission, renderAgyAcpQuestion, type AgyAcpQuestionRecord, type ApprovalPresenter } from "./lib/agy-acp-approval.js";
+import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, agyAnswerContent, agyFormPresenter, askAgyQuestions, drawsSameAfter, parseAgyQuestionForm, partSeparator, questionCounts, recordAnswers, type FormPresenter } from "./lib/agy-acp-question.js";
 export const AGY_PROVENANCE = "rbf-agy-conversation/v1";
 export interface AgyRetirementSeal {
 	owner?: symbol;
@@ -374,6 +376,7 @@ export interface AgyProviderOptions {
 	trace?: ControllerTracer["record"];
 	seal?: AgyRetirementSeal;
 	presentApproval?: ApprovalPresenter;
+	presentQuestion?: FormPresenter;
 	approvalReviewTimeoutMs?: number;
 	cancelGraceMs?: number;
 	/** Test seam: how long AGY must be silent before a wake turn ends. 3 s in use. */
@@ -423,6 +426,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			getExpectedBranch(): string;
 			setExpectedBranch(fp: string): void;
 			onToolWaiting(toolCallId: string, waiting: boolean): void;
+			/** `false`, adding nothing, when AGY's own text would be dropped or the part would pass the answer cap. */
+			addQuestionPart(part: string): boolean;
 		}
 		let acpOwner: AcpOwner | undefined, acpQueue: AcpApprovalQueue | undefined, acpTurn: AcpTurnContext | undefined;
 		let acpActive: symbol | undefined, acpPiSession = "", acpAwaiting = false;
@@ -431,16 +436,19 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let acpWakeRun = false, acpWakeDeferred: AcpOwner | undefined;
 		// The owner a wake marker was sent for and whose run has not started yet: a run that finds its wake gone was the provider's own, not a stranger's marker.
 		let acpWakeMarkerOwner: AcpOwner | undefined;
-		// Approval replies not yet written to AGY (see the permission handler). A permission record is saved only once its reply has been written.
-		let acpPermissionWrites = 0;
-		const acpPermissionWaiters: Array<() => void> = [];
-		const PERMISSION_WRITE_WAIT_MS = 2000;
+		let acpReplyWrites = 0;
+		/** AGY's questions open or waiting, from their arrival to their answer: a wake doesn't end while one is, and a 9th is refused. */
+		let acpQuestionsOpen = 0;
+		const acpReplyWaiters: Array<() => void> = [];
+		const REPLY_WRITE_WAIT_MS = 2000;
 		// A wake is not sent while Pi is checking a prompt Tom typed: Pi counts itself idle through the input handlers and the auth check (agent-session.js `_preparePrompt`), so a marker sent then starts a run of its own
 		// and the prompt throws "Agent is already processing". `acpInputHold` is set by the `input` event of an idle Pi and ends when that prompt's run starts (before_agent_start) or after INPUT_HOLD_MS.
 		// `acpWakePoll` re-checks a deferred wake: Pi emits agent_settled only when a run ends, and Pi can be busy for a reason that is not a run (a compaction, a branch summary, a run that failed to start).
 		let acpInputHold: ReturnType<typeof setTimeout> | undefined, acpWakePoll: ReturnType<typeof setInterval> | undefined;
 		const INPUT_HOLD_MS = 2000, WAKE_RECHECK_MS = 250;
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
+		/** `C` on an AGY question: the message Tom sends next, held for the run's end. `completionId` is the anchor's at `C`, so a turn that wrote no completion can't release it. */
+		let acpChallenge: { text: string; owner: AcpOwner; completionId: string | null } | undefined;
 		let acpPending: { fingerprint: string; abortedFingerprint?: string; userId: string; branchFingerprint: string; dispatchId: string; tuple: Record<string, unknown>; usage: unknown; epoch: number; modelId: string; outcome: "stop" | "length" | "refusal" | "cancelled"; stopped?: boolean } | undefined;
 		let acpRefusal: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string; epoch: number; sid: string; anchor: { conversationId: string; completionId: string | null }; tuple: Record<string, unknown> } | undefined;
 		// Messages Tom typed while AGY worked, refused with nothing sent after the running turn's answer was saved: one entry per refused pair, in order, until agent_end writes their records.
@@ -664,7 +672,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			acpPiSession = a.sid;
 			// New work begins: the advisory about an earlier clean stop has done its job.
 			if (seal.stopNotice === "stopped") { seal.stopNotice = undefined; presentStop(); }
+			const lane = new DialogLane();
 			const queue = new AcpApprovalQueue({
+				lane,
 				piSessionId: a.sid,
 				acpSessionId: started.acpSessionId,
 				cwd: a.cwd,
@@ -676,20 +686,15 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			});
 			acpQueue = queue;
 			started.setRequestHandlers({
-				// The record of a reply is saved only once the reply was handed to the link; one that never reached AGY leaves no record that says it was answered.
-				// `acpPermissionWrites` counts the requests between AGY's asking and the reply's write, so a wake that Esc ends at once can wait for the records of the replies it settled (permissionWritesDone).
-				permission: params => { acpPermissionWrites++; return queue.request(params).then(r => new AcpReply(r.outcome, delivered => {
+				// Count each request in `acpReplyWrites` from AGY's asking to its reply's write, and release it with `replyWriteEnded`: `replyWritesDone` makes a wake that Esc ends at once wait for the records of the replies it settled.
+				permission: params => { acpReplyWrites++; return queue.request(params).then(r => new AcpReply(r.outcome, delivered => {
 					try {
 						if (delivered) appendAcpCustom(started, AGY_ACP_PERMISSION, r.record, r.record.inputEntryId);
 						else queue.forgetApproval(r.record.toolCallId);
 					}
-					finally { permissionWriteEnded(); }
-				}), error => { permissionWriteEnded(); throw error; }); },
-				question: params => {
-					const turn = acpTurn && acpTurn.owner === started ? acpTurn : undefined;
-					const record = extractAgyAcpQuestion(params, { piSessionId: acpPiSession, acpSessionId: started.acpSessionId, inputEntryId: turn?.userId ?? null });
-					appendAcpCustom(started, AGY_ACP_QUESTION, record, record.inputEntryId);
-				},
+					finally { replyWriteEnded(); }
+				}), error => { replyWriteEnded(); throw error; }); },
+				question: (params, id) => askQuestion(started, queue, lane, params, id),
 			});
 			started.setWakeListener(() => onAcpWake(started), () => onAcpWakeDropped(started));
 			a.started?.(started);
@@ -732,18 +737,98 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (acpWakePoll) clearInterval(acpWakePoll);
 			acpWakePoll = undefined;
 		}
-		function permissionWriteEnded() {
-			acpPermissionWrites = Math.max(0, acpPermissionWrites - 1);
-			if (acpPermissionWrites === 0) for (const done of acpPermissionWaiters.splice(0)) done();
+		/** Pi draws a `string[]` widget unstyled, so the dim line is a factory. */
+		function setChallengeWidget(c: ExtensionContext | undefined, text: string | undefined) {
+			try { c?.ui.setWidget("rbf-agy-challenge", text === undefined ? undefined : (_tui, theme) => new Text(theme.fg("dim", `Sends after AGY's turn: ${text.replace("/skill:", "/")}`), 1, 0)); } catch { /* the line is a courtesy; the held message still goes out or to the editor */ }
 		}
-		/** Resolves once every approval reply handed to AGY has been written and its record saved, or after PERMISSION_WRITE_WAIT_MS if one never is. */
-		function permissionWritesDone(): Promise<void> {
-			if (acpPermissionWrites === 0) return Promise.resolve();
+		/** Sends the held `C` once AGY's turn completed and its owner is still live. Any other end puts it in the editor ahead of Tom's text. */
+		function settleChallenge(aborted: boolean, c: ExtensionContext) {
+			const held = acpChallenge;
+			if (!held) return;
+			acpChallenge = undefined;
+			setChallengeWidget(c, undefined);
+			if (!aborted && held.owner.state !== "retired" && (acpAnchor?.completionId ?? null) !== held.completionId) {
+				pi.sendUserMessage(held.text, { expandPromptTemplates: true });
+				return;
+			}
+			try {
+				const typed = c.ui.getEditorText();
+				c.ui.setEditorText(typed ? `${held.text}\n\n${typed}` : held.text);
+			}
+			catch { /* no editor to hand it to */ }
+		}
+		async function askQuestion(started: AcpOwner, queue: AcpApprovalQueue, lane: DialogLane, params: unknown, id: unknown): Promise<AcpReply | undefined> {
+			acpReplyWrites++;
+			const stop = new AbortController();
+			let handed = false, counted = false;
+			try {
+				const turn = acpTurn && acpTurn.owner === started ? acpTurn : undefined;
+				const base = extractAgyAcpQuestion(params, { piSessionId: acpPiSession, acpSessionId: started.acpSessionId, inputEntryId: turn?.userId ?? null });
+				let names = base.questions;
+				const save = (record: Partial<AgyAcpQuestionRecord>) => appendAcpCustom(started, AGY_ACP_QUESTION, fitAgyAcpQuestionRecord({ ...base, questions: names, ...record }), base.inputEntryId);
+				const ask = (step: string, fields: Record<string, unknown> = {}) => wireLog("ask", { step, id, toolCallId: base.toolCallId, ...fields });
+				const open = options.presentQuestion ?? (ctx ? agyFormPresenter(ctx) : undefined);
+				const parsed = parseAgyQuestionForm(params);
+				// Name the questions as the form counts them, not as `extractAgyAcpQuestion` does: answers are keyed by the form's positions, and it skips a property the form names by its key.
+				if (parsed.ok) names = parsed.form.questions.map(question => question.text[0]!);
+				// No turn, or one that already stopped (Esc's cancel grace, a refused wake whose requests replay after `beginTurn`, the wake's wait for its records): nothing is shown, and the record is the stopped turn's.
+				if (!turn || !queue.addQuestionStop(stop)) { ask("stop"); return void save({ reply: "error", reason: "turn-stopped" }); }
+				if (acpQuestionsOpen >= AGY_QUESTION_LIVE) { ask("full"); return void save({ reply: "error", reason: "unsupported" }); }
+				if (!open) { ask("unsupported", { cause: "ui" }); return void save({ reply: "error", reason: "unsupported" }); }
+				if (!parsed.ok) { ask("unsupported", { cause: parsed.cause, at: parsed.at }); return void save({ reply: "error", reason: "unsupported" }); }
+				const { form } = parsed;
+				const counts = questionCounts(form);
+				let shown = 0;
+				const where = () => ({ ...(shown > 0 ? { question: shown } : {}), of: form.questions.length, ...counts });
+				acpQuestionsOpen++; counted = true;
+				try { await lane.acquire(stop.signal); }
+				catch { ask("stop", where()); return void save({ reply: "error", reason: "turn-stopped" }); }
+				let result;
+				try {
+					result = await askAgyQuestions(form, {
+						addPart: turn.addQuestionPart,
+						open: (config, signal) => { ask(shown++ === 0 ? "show" : "next", where()); return open(config, signal); },
+						// This form's own request is one of `acpQuestionsOpen`; every approval live is waiting behind it.
+						waiting: () => Math.max(0, acpQuestionsOpen - 1 + queue.liveCount),
+					}, stop.signal);
+				}
+				catch { ask("unsupported", { cause: "form" }); return void save({ reply: "error", reason: "unsupported" }); }
+				finally { lane.release(); }
+				if (result.outcome === "stopped") { ask("stop", where()); return void save({ reply: "error", reason: "turn-stopped" }); }
+				if (result.outcome === "closed") {
+					ask("close", { ...where(), ...(result.challenge ? { challenge: true } : {}) });
+					save({ reply: "error", reason: "closed" });
+					if (result.challenge) {
+						acpChallenge = { text: challengeText(result.challenge.notes), owner: started, completionId: acpAnchor?.completionId ?? null };
+						setChallengeWidget(ctx, acpChallenge.text);
+					}
+					throw new AcpRpcError(-32603, AGY_QUESTION_CLOSED);
+				}
+				const content = agyAnswerContent(form, result.answers);
+				ask("answer", where());
+				handed = true;
+				return new AcpReply({ action: "accept", content }, delivered => {
+					try { save({ reply: delivered ? "accept" : "error", reason: "answered", answers: recordAnswers(form, result.answers) }); }
+					finally { replyWriteEnded(); }
+				});
+			}
+			finally {
+				queue.removeQuestionStop(stop);
+				if (counted) acpQuestionsOpen--;
+				if (!handed) replyWriteEnded();
+			}
+		}
+		function replyWriteEnded() {
+			acpReplyWrites = Math.max(0, acpReplyWrites - 1);
+			if (acpReplyWrites === 0) for (const done of acpReplyWaiters.splice(0)) done();
+		}
+		function replyWritesDone(): Promise<void> {
+			if (acpReplyWrites === 0) return Promise.resolve();
 			return new Promise(resolve => {
 				const done = () => { clearTimeout(timer); resolve(); };
-				const timer = setTimeout(done, PERMISSION_WRITE_WAIT_MS);
+				const timer = setTimeout(done, REPLY_WRITE_WAIT_MS);
 				timer.unref?.();
-				acpPermissionWaiters.push(done);
+				acpReplyWaiters.push(done);
 			});
 		}
 		function releaseInputHold() {
@@ -996,6 +1081,23 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					userId: m.inputId,
 					getExpectedBranch: m.branchFp.get,
 					setExpectedBranch: m.branchFp.set,
+					addQuestionPart: part => {
+						if (finished || revoked || limitExceeded || !live()) return false;
+						const last = message.content.at(-1) as any;
+						const ownBlock = last?.type === "text" && !drawsSameAfter(last.text, part);
+						const text = (last?.type === "text" && !ownBlock ? partSeparator(last.text) : "") + part + "\n\n";
+						if (answerBytes + Buffer.byteLength(text) > BOUNDS.MAX_FRAME_BYTES) return false;
+						if (!ownBlock) { chunk("text", text); return true; }
+						endBlock(message.content.length - 1);
+						answerBytes += Buffer.byteLength(text);
+						const block = { type: "text", text: "" };
+						message.content.push(block as any);
+						const index = message.content.length - 1;
+						stream.push({ type: "text_start", contentIndex: index, partial: snap() });
+						block.text = text;
+						stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: snap() });
+						return true;
+					},
 					onToolWaiting: (toolCallId, waiting) => {
 						if (waiting) waitingToolIds.add(toolCallId);
 						else waitingToolIds.delete(toolCallId);
@@ -1065,25 +1167,28 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				// A refused run attaches with a signal that is already aborted, so attachWake does what Esc does: session/cancel, the holdoff, and the held requests answered for a stopped turn.
 				const runSignal = refusal !== undefined && !gone ? AbortSignal.abort() : streamOptions?.signal;
 				acpQueue?.beginTurn(marker.id, runSignal);
-				let result: AcpWakeResult;
+				let result!: AcpWakeResult, failure: { error: unknown } | undefined;
 				try {
 					// A wake the owner had given up on has nothing to attach to: it ends as a stopped wake (Decisions 2026-11-23), as Esc before the claim does. AGY gets session/cancel and the holdoff, the chat continues.
 					if (gone) { o.stopAbandonedWake(); result = { ended: "cancelled", diverged: false }; }
-					else result = await o.attachWake({ text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: runSignal, quietMs: options.wakeQuietMs ?? WAKE_QUIET_MS, busy: () => (acpQueue?.liveCount ?? 0) > 0 });
+					else result = await o.attachWake({ text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: runSignal, quietMs: options.wakeQuietMs ?? WAKE_QUIET_MS, busy: () => (acpQueue?.liveCount ?? 0) > 0 || acpQuestionsOpen > 0 });
 				}
-				catch (error) {
-					if (!(error instanceof AcpLostError)) throw error;
+				catch (error) { failure = { error }; }
+				try {
+					acpQueue?.endTurn();
+					// However the wake ended, the dialogs it closed write their replies, and their permission and question records are saved under the marker, only after the current tick. The answer, and a lost link's line,
+					// must come after them, or the chain reads a record with no open turn. The turn stays open meanwhile, so each record moves the expected branch.
+					await replyWritesDone();
+				}
+				finally {
+					if (acpTurn === turnCtx) acpTurn = undefined;
+					mapping.cleanup();
+				}
+				if (failure) {
+					if (!(failure.error instanceof AcpLostError)) throw failure.error;
 					const tail = await disclosure(o);
 					finish(incomplete(limitExceeded ? "AGY response exceeded the supported output limit. The answer is incomplete." + tail : streamOptions?.signal?.aborted ? "AGY request cancelled." + tail : ACP_COPY.lost + tail), true, !!streamOptions?.signal?.aborted);
 					return;
-				}
-				finally {
-					acpQueue?.endTurn();
-					// Esc ends a wake at once, without waiting for AGY: the replies of the dialogs it closed are written, and their permission records saved under the marker, only after the current tick. The answer
-					// must come after them, or the chain reads a permission with no open turn. The turn stays open meanwhile, so each record moves the expected branch.
-					await permissionWritesDone();
-					if (acpTurn === turnCtx) acpTurn = undefined;
-					mapping.cleanup();
 				}
 				if (finished) return;
 				if (result.diverged) {
@@ -1207,25 +1312,30 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					const turnCtx = mapping.turnCtx;
 					acpTurn = turnCtx;
 					acpQueue?.beginTurn(latestUser.id, streamOptions?.signal);
-					let result;
+					let result!: Awaited<ReturnType<typeof o.prompt>>, failure: { error: unknown } | undefined;
 					try {
 						result = await o.prompt(prompt, { text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: streamOptions?.signal, cancelGraceMs: options.cancelGraceMs ?? 3000 });
 					}
-					catch (error) {
-						if (error instanceof AcpCancelTimeoutError) {
+					catch (error) { failure = { error }; }
+					try {
+						acpQueue?.endTurn();
+						// The dialogs the end closed write their replies, and their records are saved while the turn is open, before the reply's end and the completion that follows it.
+						await replyWritesDone();
+					}
+					finally {
+						if (acpTurn === turnCtx) acpTurn = undefined;
+						mapping.cleanup();
+					}
+					if (failure) {
+						if (failure.error instanceof AcpCancelTimeoutError) {
 							const tail = await disclosure(o);
 							finish(incomplete(ACP_COPY.cancelTimeout + tail), true, false);
 							return;
 						}
-						if (!(error instanceof AcpLostError)) throw error;
+						if (!(failure.error instanceof AcpLostError)) throw failure.error;
 						const tail = await disclosure(o);
 						finish(incomplete(limitExceeded ? "AGY response exceeded the supported output limit. The answer is incomplete." + tail : streamOptions?.signal?.aborted ? "AGY request cancelled." + tail : ACP_COPY.lost + tail), true, !!streamOptions?.signal?.aborted);
 						return;
-					}
-					finally {
-						acpQueue?.endTurn();
-						if (acpTurn === turnCtx) acpTurn = undefined;
-						mapping.cleanup();
 					}
 					if (finished) return;
 					if (result.diverged) {
@@ -1386,6 +1496,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				await retireAcp();
 			ctx = c;
 			currentModel = c.model;
+			acpChallenge = undefined;
+			setChallengeWidget(c, undefined);
 			if (!seal.owner) {
 				attempted.clear();
 				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpTyped = []; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
@@ -1430,8 +1542,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			catch { /* The hold is a courtesy to Tom's prompt; without it the old race is back, nothing else changes. */ }
 		});
-		onPiEvent("agent_settled", async (_event, c) => {
+		onPiEvent("agent_settled", async (event, c) => {
 			ctx = c;
+			settleChallenge(event?.aborted === true, c);
 			acpWakeRun = false;
 			const o = acpWakeDeferred;
 			if (!o || !o.waking) { acpWakeDeferred = undefined; stopWakePoll(); return; }

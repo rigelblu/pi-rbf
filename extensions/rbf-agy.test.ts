@@ -126,6 +126,7 @@ export function harness(mode = "normal", opts: {
 	piVersion?: string;
 	trace?: (event: string, payload: any) => void;
 	presentApproval?: ApprovalPresenter;
+	presentQuestion?: FormPresenter;
 	approvalReviewTimeoutMs?: number;
 	cancelGraceMs?: number;
 	/** How long AGY must be silent before a wake turn ends. */
@@ -154,11 +155,14 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	let model: any = full(toAgyProviderModel(parseAgyCatalogue(inventory).find(m => m.id === 'gemini-3.8-flash')!));
 	const sm = { getBranch: () => entries, getEntries: () => entries, getLeafId: () => entries.at(-1)?.id ?? null, getSessionId: () => `pi-${root}`, getSessionFile: () => opts.persist === false ? undefined : join(root, 'pi.jsonl') };
 	const sent: { message: any; options: any }[] = [];
+	/** What the extension sent as Tom's next message, and the editor's text, which the extension reads and sets when it hands a held message back. */
+	const userMessages: { text: string; options: any }[] = [];
+	const editor = { text: '' };
 	const state = { busy: false };
-	const ctx: any = { mode: opts.mode ?? 'tui', hasUI: true, isIdle: () => !state.busy, cwd: opts.cwd ?? root, sessionManager: sm, model, ui: { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn() } };
+	const ctx: any = { mode: opts.mode ?? 'tui', hasUI: true, isIdle: () => !state.busy, cwd: opts.cwd ?? root, sessionManager: sm, model, ui: { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; } } };
 	const append = (value: any) => { const entry = { id: `e${++seq}`, parentId: sm.getLeafId(), ...value }; entries.push(entry); appendFileSync(sessionFile, JSON.stringify(entry) + "\n"); return entry; };
-	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); } };
-	createRbfAgy({ executable: exe, piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs })(pi);
+	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); }, sendUserMessage: (text: string, options: any) => { userMessages.push({ text, options }); } };
+	createRbfAgy({ executable: exe, piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs })(pi);
 	const emit = async (name: string, event: any = {}) => {
 		let out: any;
 		for (const fn of handlers.get(name) ?? [])
@@ -167,7 +171,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	};
 	const ready = emit('session_start');
 	const h = {
-		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state,
+		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor,
 		logs: () => {
 			try {
 				return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
@@ -351,7 +355,7 @@ describe('removed AGY accounting notices', () => {
 		await h.emit('session_start');
 		expect(accounting(h)).toEqual([]);
 		expect(h.ctx.ui.setWidget).toHaveBeenCalledWith('rbf-agy-accounting', undefined);
-		expect(h.ctx.ui.setWidget.mock.calls.every((call: any[]) => ['rbf-agy-accounting', 'rbf-agy-activity', 'rbf-agy-checking', 'rbf-agy-stop', 'rbf-agy-preview'].includes(call[0]))).toBe(true);
+		expect(h.ctx.ui.setWidget.mock.calls.every((call: any[]) => ['rbf-agy-accounting', 'rbf-agy-activity', 'rbf-agy-checking', 'rbf-agy-stop', 'rbf-agy-preview', 'rbf-agy-challenge'].includes(call[0]))).toBe(true);
 	});
 });
 const stopWidget = (h: ReturnType<typeof harness>) => h.ctx.ui.setWidget.mock.calls.filter((call: any[]) => call[0] === 'rbf-agy-stop').at(-1)?.[1];
@@ -483,7 +487,9 @@ import { pathToFileURL } from "node:url";
 import { ACP_COPY } from "./lib/agy-acp-session.js";
 import { AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, entryFingerprint, fingerprint, readSavedSession, selectAcpRecoveryAnchor } from "./lib/agy-recovery.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE } from "./lib/agy-history.js";
-import { ACP_QUESTION_LINE, ApprovalDialog, formatAgyAcpPermissionLine, type ApprovalPresenter, type ApprovalView } from "./lib/agy-acp-approval.js";
+import { AGY_QUESTION_CLOSED, agyFormConfig, parseAgyQuestionForm, recordAnswers, type FormPresenter } from "./lib/agy-acp-question.js";
+import { ACP_QUESTION_ANSWERED_LINE, ACP_QUESTION_CLOSED_LINE, ACP_QUESTION_ERROR_MESSAGE, ACP_QUESTION_LINE, ACP_QUESTION_STOPPED_LINE, ACP_QUESTION_UNDELIVERED_LINE, ApprovalDialog, formatAgyAcpPermissionLine, formatAgyAcpQuestionLines, type ApprovalPresenter, type ApprovalView } from "./lib/agy-acp-approval.js";
+import { challengeText, createAgyQuestionFormComponent } from "./lib/question-form.js";
 import { CLI_BORN_COPY, retrySafe } from "./rbf-agy.js";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { AcpRpcError } from "./lib/agy-acp.js";
@@ -494,6 +500,8 @@ import { cliLaunches } from "./test-support/agy-launch-check.js";
 type Harness = ReturnType<typeof harness>;
 const launches = (h: Harness) => h.logs().filter(x => x.args);
 const received = (h: Harness, method: string) => h.logs().filter(x => x.in?.method === method).map(x => x.in);
+/** True once the fake's `question-in-grace` turn can take a cancel. Waiting for the prompt frame instead leaves a few ms in which the fake drops the cancel. */
+const graceReady = (h: Harness) => h.logs().some(x => x.inGraceReady);
 const recordsOf = (h: Harness, type: string) => h.entries.filter(e => e.type === "custom" && e.customType === type);
 const acpRecords = (h: Harness) => h.entries.filter(e => e.type === "custom" && String(e.customType).startsWith("rbf-agy-")).map(e => e.customType);
 /** What Pi draws for a message: its text blocks, then the error message for an error or abort (Pi adds "Error: " in front of an error's). */
@@ -1831,6 +1839,8 @@ describe("pi-21.3 ACP approvals, questions, client powers, and activity", () => 
 		const choices = ["accept", "reject"] as const;
 		const presentApproval: ApprovalPresenter = async view => {
 			await new Promise(r => setTimeout(r, 10));
+			// AGY's second request is a frame of its own, so a busy machine can open the first dialog before it is queued.
+			if (seen.length === 0) await vi.waitFor(() => expect(view.pendingCount()).toBe(1), { timeout: 10000 });
 			seen.push({ command: view.command, pending: view.pendingCount() });
 			return choices[seen.length - 1];
 		};
@@ -2061,6 +2071,914 @@ process.stdin.on("end", () => process.exit(0));
 	});
 });
 
+// A21.10-6
+describe("pi-21.10 AGY question, one choice", () => {
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const MARK = "<!-- pi-question-block -->";
+	const PART = ["> What is your favourite colour\\?", "", "1. (Recommended\\) Blue", "2. Red", "3. Green", "", MARK].join("\n");
+	const renderer = (h: Harness) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		return call![1] as (entry: any, opts: { expanded: boolean }, theme: any) => { render(width: number): string[] };
+	};
+	const answered = async (result: Parameters<FormPresenter> extends [any, any] ? Awaited<ReturnType<FormPresenter>> : never) => {
+		const presentQuestion = vi.fn<FormPresenter>(async () => result);
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-one] go");
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		return { h, message, presentQuestion, reply: h.logs().find(x => x.elicitationReply)?.elicitationReply, record: recordsOf(h, AGY_ACP_QUESTION)[0] };
+	};
+
+	it("adds Pi's part to AGY's reply, opens the form on it, and sends AGY the pick's const", async () => {
+		const { h, message, presentQuestion, reply, record } = await answered({ kind: "pick", option: 2 });
+		expect(streamedText(message)).toBe(`I'll ask you now.\n\n${PART}\n\nThanks, 2.`);
+		expect(presentQuestion).toHaveBeenCalledTimes(1);
+		expect(presentQuestion.mock.calls[0][0]).toMatchObject({ title: "Select Answer", kind: "one", optionCount: 3, safeChip: true, writeIn: true });
+		expect(reply).toEqual({ action: "accept", content: { q1: "2" } });
+		expect(record.data).toMatchObject({ toolCallId: "call_q1", questions: ["What is your favourite colour?"], reply: "accept", reason: "answered", answers: { "0": { shown: "2. Red", value: { q1: "2" } } } });
+		expect(record.data.inputEntryId).toBe(h.entries.find(e => e.type === "message" && e.message.role === "user").id);
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(80).join("\n")).toBe("AGY asked:\n  What is your favourite colour? → 2. Red");
+	});
+
+	it("sends the write-in on its own key and shows it as your own text", async () => {
+		const { reply, record, h } = await answered({ kind: "other", text: "kiwi" });
+		expect(reply).toEqual({ action: "accept", content: { q1_other: "kiwi" } });
+		expect(record.data.answers).toEqual({ "0": { shown: 'your own: "kiwi"', value: { q1_other: "kiwi" } } });
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(80).join("\n")).toBe('AGY asked:\n  What is your favourite colour? → your own: "kiwi"');
+	});
+
+	it("answers -32603 with Q25's text when Tom asks in the chat, and saves the closed line", async () => {
+		const { h, message, reply, record } = await answered({ kind: "chat" });
+		expect(reply).toEqual({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } });
+		expect(streamedText(message)).toContain(PART);
+		expect(record.data).toMatchObject({ reply: "error", reason: "closed" });
+		expect(record.data.answers).toBeUndefined();
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(200).join("\n")).toBe("You closed AGY's question. Nothing was sent, so AGY asks it in the chat instead.");
+	});
+
+	it("never sends decline or cancel", async () => {
+		for (const result of [{ kind: "pick", option: 1 }, { kind: "chat" }, undefined] as const) {
+			const { reply } = await answered(result as any);
+			expect(JSON.stringify(reply)).not.toMatch(/decline|"cancel"/);
+		}
+	});
+
+	it("saves the stopped line and answers -32603 when the form gives no answer", async () => {
+		const { h, reply, record } = await answered(undefined);
+		expect(reply).toEqual({ error: { code: -32603, message: "Pi could not show the question" } });
+		expect(record.data).toMatchObject({ reply: "error", reason: "turn-stopped" });
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(200).join("\n")).toBe("The turn stopped before you answered AGY's question.");
+	});
+
+	it("names each question in the record by the form's own order, so an untitled field in front keeps its own answer", async () => {
+		const picks = [{ kind: "pick", option: 1 }, { kind: "pick", option: 2 }] as const;
+		let asked = 0;
+		const h = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => picks[asked++]) });
+		const { message } = await run(h, "[question-untitled] go");
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual({ action: "accept", content: { size: "r", colour: "b" } });
+		expect(record.data.questions).toEqual(["size", "Colour?"]);
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(80).join("\n")).toBe("AGY asked:\n  size → 1. Red\n  Colour? → 2. Blue");
+	});
+
+	it("drops every shown and keeps every value when the answered record would pass 192 KiB, so the saved line still reads", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 })) });
+		const { message } = await run(h, "[question-large] go");
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(Object.keys(h.logs().find(x => x.elicitationReply)?.elicitationReply.content)).toHaveLength(64);
+		expect(record.data).toMatchObject({ reply: "accept", reason: "answered" });
+		expect(record.data.answers["63"]).toEqual({ value: { q63: "1" } });
+		const rows = renderer(h)(record, { expanded: false }, plainTheme).render(10000);
+		expect(rows).toHaveLength(65);
+		expect(rows.slice(1).every((row: string) => row.endsWith("→ (too long to show)"))).toBe(true);
+	});
+
+	describe("two questions, the second of several choices", () => {
+		const PART2 = ["> Which fruits do you like\\?", "", "1. (Recommended\\) Apple", "2. Banana", "3. Cherry", "", MARK].join("\n");
+		const asked = async (results: Awaited<ReturnType<FormPresenter>>[]) => {
+			let at = 0;
+			const presentQuestion = vi.fn<FormPresenter>(async () => results[at++]);
+			const h = harness("normal", { acp: "", presentQuestion });
+			const { message } = await run(h, "[question-two] go");
+			await h.persist(message);
+			await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+			return { h, message, presentQuestion, reply: h.logs().find(x => x.elicitationReply)?.elicitationReply, record: recordsOf(h, AGY_ACP_QUESTION)[0] };
+		};
+
+		it("sends AGY q1 as its const and q2 as the array of the ticked consts, in AGY's order", async () => {
+			const { message, presentQuestion, reply, record, h } = await asked([{ kind: "pick", option: 2 }, { kind: "many", options: [2, 3] }]);
+			expect(reply).toEqual({ action: "accept", content: { q1: "2", q2: ["2", "3"] } });
+			expect(streamedText(message)).toBe(`I'll ask you both questions now.\n\n${PART}\n\n${PART2}\n\nThanks.`);
+			expect(presentQuestion.mock.calls.map((call) => call[0])).toMatchObject([
+				{ title: "Select Answer (1 of 2)", kind: "one", optionCount: 3, safeChip: true, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
+				{ title: "Select Answer (2 of 2)", kind: "many", optionCount: 3, safeChip: false, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
+			]);
+			expect(record.data).toMatchObject({
+				toolCallId: "call_q2",
+				questions: ["What is your favourite colour?", "Which fruits do you like?"],
+				reply: "accept",
+				reason: "answered",
+				answers: { "0": { shown: "2. Red", value: { q1: "2" } }, "1": { shown: "2. Banana, 3. Cherry", value: { q2: ["2", "3"] } } },
+			});
+			expect(renderer(h)(record, { expanded: false }, plainTheme).render(80).join("\n")).toBe("AGY asked:\n  What is your favourite colour? → 2. Red\n  Which fruits do you like? → 2. Banana, 3. Cherry");
+		});
+
+		it("sends one tick as an array of one, and own text beside the ticks on q2_other, shown after the picks", async () => {
+			const { reply, record } = await asked([{ kind: "pick", option: 1 }, { kind: "many", options: [3], other: "kiwi" }]);
+			expect(reply).toEqual({ action: "accept", content: { q1: "1", q2: ["3"], q2_other: "kiwi" } });
+			expect(record.data.answers["1"]).toEqual({ shown: '3. Cherry, your own: "kiwi"', value: { q2: ["3"], q2_other: "kiwi" } });
+		});
+
+		it("sends own text alone on q2_other with no q2, never an empty array", async () => {
+			const { reply, record, h } = await asked([{ kind: "pick", option: 1 }, { kind: "many", options: [], other: "kiwi" }]);
+			expect(reply).toEqual({ action: "accept", content: { q1: "1", q2_other: "kiwi" } });
+			expect(record.data.answers["1"]).toEqual({ shown: 'your own: "kiwi"', value: { q2_other: "kiwi" } });
+			expect(renderer(h)(record, { expanded: false }, plainTheme).render(80).join("\n")).toBe('AGY asked:\n  What is your favourite colour? → 1. (Recommended) Blue\n  Which fruits do you like? → your own: "kiwi"');
+		});
+
+		it("sends the first question's pick with its note on both its keys, beside the second question's ticks", async () => {
+			const { reply, record } = await asked([{ kind: "pick", option: 2, other: "calmer" }, { kind: "many", options: [1] }]);
+			expect(reply).toEqual({ action: "accept", content: { q1: "2", q1_other: "calmer", q2: ["1"] } });
+			expect(record.data.answers["0"]).toEqual({ shown: '2. Red, your own: "calmer"', value: { q1: "2", q1_other: "calmer" } });
+		});
+
+		it("answers -32603 and saves the closed line when Tom asks the second question in the chat, after answering the first", async () => {
+			const { message, reply, record } = await asked([{ kind: "pick", option: 1 }, { kind: "chat" }]);
+			expect(reply).toEqual({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } });
+			expect(streamedText(message)).toContain(PART2);
+			expect(record.data).toMatchObject({ reply: "error", reason: "closed" });
+			expect(record.data.answers).toBeUndefined();
+		});
+	});
+
+	// A21.10-14
+	describe("question part: joined to AGY's reply, or standing alone", () => {
+		const OPEN_COMMENT = "Shall I keep it?\n\n1. Yes, keep it\n2. No, delete it\n\n<!--";
+		const pick = () => vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const textBlocks = (message: any) => message.content.filter((c: any) => c.type === "text").map((c: any) => c.text);
+		/** Draw through Pi 1.6.1's component, not one `Markdown` over the joined text: `updateContent` (assistant-message.js) draws each content block as a Markdown of its own. */
+		const drawnOnPi161 = async (message: any): Promise<string> => {
+			const root = process.env.PI161_CODING_AGENT;
+			if (!root) throw new Error("PI161_CODING_AGENT is not set: run through rerun-checks.sh, which names the installed @earendil-works/pi-coding-agent 1.6.1");
+			const { AssistantMessageComponent } = await import(pathToFileURL(join(root, "dist/modes/interactive/components/assistant-message.js")).href);
+			const identity = (text: string) => text;
+			const theme = { heading: identity, link: identity, linkUrl: identity, code: identity, codeBlock: identity, codeBlockBorder: identity, quote: identity, quoteBorder: identity, hr: identity, listBullet: identity, bold: identity, italic: identity, strikethrough: identity, underline: identity };
+			const component = new AssistantMessageComponent({ ...message, content: message.content.map((c: any) => ({ ...c })) }, false, theme, "Thinking...", 1, []);
+			return component.render(80).map((row: string) => row.replace(/\x1b\[[0-9;:]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "").trimEnd()).join("\n");
+		};
+
+		it("merges after plain text into the same text block", async () => {
+			const { message } = await run(harness("normal", { acp: "", presentQuestion: pick() }), "[question-one] go");
+			expect(textBlocks(message)).toEqual([`I'll ask you now.\n\n${PART}\n\nThanks, 1.`]);
+		});
+
+		it.each([
+			["question-open-comment", OPEN_COMMENT],
+			["question-open-fence", "Here:\n\n```"],
+		])("starts a text block of its own after AGY's open text in %s, and Pi 1.6.1 draws the quote and the options from it", async (scenario, open) => {
+			const { events, message } = await run(harness("normal", { acp: "", presentQuestion: pick() }), `[${scenario}] go`);
+			expect(textBlocks(message)).toEqual([open, `${PART}\n\nThanks.`]);
+			const kinds = events.filter(e => e.type.startsWith("text_")).map(e => `${e.type}:${e.contentIndex}`);
+			expect(kinds.slice(0, 5)).toEqual(["text_start:0", "text_delta:0", "text_end:0", "text_start:1", "text_delta:1"]);
+			expect(events.find(e => e.type === "text_end" && e.contentIndex === 0).content).toBe(open);
+			const drawn = await drawnOnPi161(message);
+			expect(drawn).toContain(" │ What is your favourite colour?");
+			expect(drawn).toContain(" 1. (Recommended) Blue");
+			expect(drawn).toContain(" 3. Green");
+		});
+
+		it("draws none of Pi's part on Pi 1.6.1 when it merges after an open comment, which is why it must not", async () => {
+			const merged = { content: [{ type: "text", text: `${OPEN_COMMENT}\n\n${PART}\n\nThanks.` }] };
+			const drawn = await drawnOnPi161({ role: "assistant", stopReason: "stop", ...merged });
+			expect(drawn).not.toContain("What is your favourite colour");
+		});
+
+		it("starts a text block when there is no text yet, or thinking last", async () => {
+			const { message } = await run(harness("normal", { acp: "", presentQuestion: pick() }), "[question-after-thought] go");
+			expect(message.content.map((c: any) => c.type)).toEqual(["thinking", "text"]);
+			expect(textBlocks(message)).toEqual([`${PART}\n\nThanks.`]);
+		});
+
+		it("adds nothing, opens no form and saves the stopped line when the part would pass the 1 MiB answer cap", async () => {
+			const presentQuestion = pick();
+			const h = harness("normal", { acp: "", presentQuestion });
+			const { message } = await run(h, "[question-at-cap] go");
+			await h.persist(message);
+			expect(message.stopReason).toBe("stop");
+			expect(textBlocks(message)).toEqual(["x".repeat(1048544) + "Thanks."]);
+			expect(presentQuestion).not.toHaveBeenCalled();
+			expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual({ error: { code: -32603, message: "Pi could not show the question" } });
+			await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+			expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ reply: "error", reason: "turn-stopped" });
+		});
+
+		it("adds nothing and opens no form once the reply has passed the cap, and the turn ends with the output-limit error", async () => {
+			const presentQuestion = pick();
+			const h = harness("normal", { acp: "", presentQuestion });
+			const { message } = await run(h, "[question-over-cap] go");
+			expect(message.stopReason).toBe("error");
+			expect(message.errorMessage).toContain("exceeded the supported output limit");
+			expect(streamedText(message)).not.toContain(MARK);
+			expect(presentQuestion).not.toHaveBeenCalled();
+			expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual({ error: { code: -32603, message: "Pi could not show the question" } });
+		});
+	});
+});
+
+// A21.10-6, A21.10-7, A21.10-11: a question lives inside one turn, and one dialog shows at a time
+describe("pi-21.10 AGY question, the turn ends with the form open", () => {
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const MARK = "<!-- pi-question-block -->";
+	const ERROR = { error: { code: -32603, message: "Pi could not show the question" } };
+	const STOPPED_LINE = "The turn stopped before you answered AGY's question.";
+	const renderer = (h: Harness) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		return call![1] as (entry: any, opts: { expanded: boolean }, theme: any) => { render(width: number): string[] };
+	};
+	/** A presenter that opens and waits for the turn's end, as the real one does, and closes a moment after the abort, as a form taking its widget down does: only a turn that waits for the records puts them before the reply's end. */
+	const holding = () => vi.fn<FormPresenter>((_config, signal) => new Promise(resolve => signal.addEventListener("abort", () => setTimeout(() => resolve(undefined), 40), { once: true })));
+	const opened = (presenter: ReturnType<typeof holding>, times = 1) => vi.waitFor(() => expect(presenter).toHaveBeenCalledTimes(times), { timeout: 10000 });
+	const reply = (h: Harness, key = "elicitationReply") => h.logs().find(x => x[key])?.[key];
+	const nth = (h: Harness, n: number, key = "elicitationReply") => h.logs().find(x => x.nth === n && x[key])?.[key];
+	const userEntry = (h: Harness) => h.entries.find(e => e.type === "message" && e.message.role === "user");
+	const answerEntry = (h: Harness) => h.entries.find(e => e.type === "message" && e.message.role === "assistant");
+	const release = (h: Harness) => writeFileSync(join(h.root, "release"), "go");
+	const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+	it("closes the form on Esc and saves the stopped line before the answer, and AGY gets -32603", async () => {
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const controller = new AbortController();
+		const pending = run(h, "[question-hold] go", { signal: controller.signal });
+		await opened(presentQuestion);
+		controller.abort();
+		const { message } = await pending;
+		expect(message.stopReason).toBe("aborted");
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(record?.data, "saved before the reply ended").toMatchObject({ toolCallId: "call_open", reply: "error", reason: "turn-stopped", inputEntryId: userEntry(h).id });
+		expect(presentQuestion.mock.calls[0][1].aborted).toBe(true);
+		await h.persist(message);
+		expect(h.entries.indexOf(record)).toBeLessThan(h.entries.indexOf(answerEntry(h)));
+		expect(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!.data.outcome).toBe("cancelled");
+		await vi.waitFor(() => expect(reply(h)).toEqual(ERROR));
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(200).join("\n")).toBe(STOPPED_LINE);
+	});
+
+	it("closes the form when AGY's prompt ends under it, saves the stopped line before the reply ends, and the chat carries on and resumes after a restart", async () => {
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const pending = run(h, "[question-end] go");
+		await opened(presentQuestion);
+		release(h);
+		const { message } = await pending;
+		expect(message.stopReason).toBe("stop");
+		expect(recordsOf(h, AGY_ACP_QUESTION), "saved before the reply ended").toHaveLength(1);
+		expect(presentQuestion.mock.calls[0][1].aborted).toBe(true);
+		await h.persist(message);
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(record.data).toMatchObject({ reply: "error", reason: "turn-stopped", inputEntryId: userEntry(h).id });
+		expect(h.entries.indexOf(record)).toBeLessThan(h.entries.indexOf(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!));
+		await vi.waitFor(() => expect(reply(h)).toEqual(ERROR));
+		expect((await finishedTurn(h, "Still here")).message.stopReason).toBe("stop");
+		await h.close();
+		const reopened = harness("normal", { root: h.root, acp: "" });
+		await reopened.ready;
+		expect((await finishedTurn(reopened, "After restart")).message.stopReason).toBe("stop");
+		expect(received(reopened, "session/resume")).toHaveLength(1);
+	});
+
+	it("closes the form when the link is lost, saves the stopped line before the reply ends, writes no completion, and reads the turn as unknown after a restart", async () => {
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const pending = run(h, "[question-link-lost] go");
+		await opened(presentQuestion);
+		release(h);
+		const { message } = await pending;
+		expect(message.stopReason).toBe("error");
+		expect(recordsOf(h, AGY_ACP_QUESTION), "saved before the reply ended").toHaveLength(1);
+		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ reason: "turn-stopped", inputEntryId: userEntry(h).id });
+		await h.persist(message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toEqual([]);
+		await h.close();
+		const reopened = harness("normal", { root: h.root, acp: "" });
+		await reopened.ready;
+		expect(shown((await run(reopened, "After restart")).message)).toBe(RECOVERY_COPY.unknown);
+	});
+
+	it("closes the form when Pi retires AGY's session under it, and the reply ends at once", async () => {
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const pending = run(h, "[question-hold] go");
+		await opened(presentQuestion);
+		await h.close();
+		await pending;
+		expect(presentQuestion.mock.calls[0][1].aborted).toBe(true);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toEqual([]);
+	});
+
+	it("refuses a question that arrives in Esc's cancel grace at once: no form, -32603, and the stopped line", async () => {
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "cancel-timeout", presentQuestion, cancelGraceMs: 5000 });
+		const controller = new AbortController();
+		const pending = run(h, "[question-in-grace] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(graceReady(h)).toBe(true), { timeout: 10000 });
+		controller.abort();
+		const { message } = await pending;
+		expect(message.stopReason).toBe("aborted");
+		expect(presentQuestion).not.toHaveBeenCalled();
+		expect(reply(h, "graceReply")).toEqual(ERROR);
+		await h.persist(message);
+		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ toolCallId: "call_grace", reply: "error", reason: "turn-stopped", inputEntryId: userEntry(h).id });
+		expect(streamedText(message)).not.toContain(MARK);
+	});
+
+	it("stops, and never answers, a form whose pick lands in the tick Esc stops the turn", async () => {
+		const controller = new AbortController();
+		const presentQuestion = vi.fn<FormPresenter>(() => ({ then(resolve: (result: unknown) => void) { resolve({ kind: "pick", option: 1 }); controller.abort(); } }) as unknown as Promise<undefined>);
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-hold] go", { signal: controller.signal });
+		expect(message.stopReason).toBe("aborted");
+		await vi.waitFor(() => expect(reply(h)).toEqual(ERROR));
+		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ reply: "error", reason: "turn-stopped" });
+	});
+
+	it("shows a question and an approval that arrive together one after the other, in the order they came, never both", async () => {
+		let active = 0, most = 0;
+		const order: string[] = [];
+		const shownFor = async (name: string) => { order.push(name); most = Math.max(most, ++active); await pause(40); active--; };
+		const presentQuestion = vi.fn<FormPresenter>(async () => { await shownFor("question"); return { kind: "pick", option: 1 }; });
+		const presentApproval = vi.fn<ApprovalPresenter>(async () => { await shownFor("approval"); return "accept"; });
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const { message } = await run(h, "[question-and-perm] go");
+		expect(streamedText(message)).toContain("Both answered.");
+		expect(order).toEqual(["question", "question", "approval"]);
+		expect(most).toBe(1);
+		expect(nth(h, 1)).toEqual({ action: "accept", content: { q1: "1" } });
+		expect(nth(h, 2)).toEqual({ action: "accept", content: { q1: "1" } });
+		expect(reply(h, "permissionReply")).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+	});
+
+	it("shows two approvals and a question that arrive after them in the order they came, the question last", async () => {
+		const order: string[] = [];
+		const presentQuestion = vi.fn<FormPresenter>(async () => { order.push("question"); await pause(30); return { kind: "pick", option: 1 }; });
+		const presentApproval = vi.fn<ApprovalPresenter>(async view => { order.push(view.toolCallId); await pause(30); return "accept"; });
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const { message } = await run(h, "[perm-perm-question] go");
+		expect(streamedText(message)).toContain("Three answered.");
+		expect(order).toEqual(["call_ppq_1", "call_ppq_2", "question"]);
+	});
+
+	it("counts every AGY dialog waiting on the open form's line, questions and approvals alike, and no more when they are answered", async () => {
+		const presentQuestion = holding();
+		const presentApproval = vi.fn<ApprovalPresenter>(async () => "accept");
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const controller = new AbortController();
+		const pending = run(h, "[question-and-perm] go", { signal: controller.signal });
+		await opened(presentQuestion);
+		const config = presentQuestion.mock.calls[0][0];
+		await vi.waitFor(() => expect(config.waiting?.(), "one question and one approval wait").toBe(2), { timeout: 10000 });
+		controller.abort();
+		await pending;
+		expect(config.waiting?.(), "everything is closed").toBe(0);
+	});
+
+	it("frees a question and an approval waiting for the screen at once on Esc, even while the open form ignores its abort for 3 seconds", async () => {
+		const presentQuestion = vi.fn<FormPresenter>(() => new Promise(resolve => setTimeout(() => resolve(undefined), 3000)));
+		const presentApproval = vi.fn<ApprovalPresenter>(async () => "accept");
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const controller = new AbortController();
+		const pending = run(h, "[question-and-perm] go", { signal: controller.signal });
+		await opened(presentQuestion);
+		await vi.waitFor(() => expect(presentQuestion.mock.calls[0][0].waiting?.(), "the second question and the approval wait for the screen").toBe(2), { timeout: 10000 });
+		controller.abort();
+		await vi.waitFor(() => expect(nth(h, 2)).toEqual(ERROR), { timeout: 1500 });
+		await vi.waitFor(() => expect(reply(h, "permissionReply")).toEqual({ outcome: { outcome: "cancelled" } }), { timeout: 1500 });
+		expect(presentApproval).not.toHaveBeenCalled();
+		await pending;
+	});
+
+	it("releases the screen on Esc: the waiting question and approval close without opening, each with its record", async () => {
+		const presentQuestion = holding();
+		const presentApproval = vi.fn<ApprovalPresenter>(async () => "accept");
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const controller = new AbortController();
+		const pending = run(h, "[question-and-perm] go", { signal: controller.signal });
+		await opened(presentQuestion);
+		await vi.waitFor(() => expect(presentQuestion.mock.calls[0][0].waiting?.(), "the second question and the approval wait for the screen").toBe(2), { timeout: 10000 });
+		expect(presentApproval, "the approval waits behind the questions").not.toHaveBeenCalled();
+		controller.abort();
+		const { message } = await pending;
+		await h.persist(message);
+		expect(presentQuestion).toHaveBeenCalledTimes(1);
+		expect(presentApproval).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(reply(h, "permissionReply")).toEqual({ outcome: { outcome: "cancelled" } }));
+		expect(recordsOf(h, AGY_ACP_PERMISSION)[0].data).toMatchObject({ reply: "cancelled", reason: "turn-stopped" });
+		expect(recordsOf(h, AGY_ACP_QUESTION).map(record => record.data)).toMatchObject([{ reason: "turn-stopped" }, { reason: "turn-stopped" }]);
+		await vi.waitFor(() => expect([nth(h, 1), nth(h, 2)]).toEqual([ERROR, ERROR]));
+	});
+});
+
+describe("pi-21.10 AGY question cap", () => {
+	const ERROR = { error: { code: -32603, message: "Pi could not show the question" } };
+	const holding = () => vi.fn<FormPresenter>((_config, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+	const nth = (h: Harness, n: number, key = "elicitationReply") => h.logs().find(x => x.nth === n && x[key])?.[key];
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const lineOf = (h: Harness, record: any) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		return call![1](record, { expanded: false }, plainTheme).render(200).join("\n");
+	};
+	let wire: WireLogRun;
+	afterEach(() => wire?.stop());
+
+	it("answers a 9th question -32603 at once with .3's line, while 8 are open or waiting, and opens one form at a time", async () => {
+		wire = startWireLog();
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const controller = new AbortController();
+		const pending = run(h, "[question-nine] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(nth(h, 9)).toEqual(ERROR), { timeout: 10000 });
+		expect(presentQuestion, "the other eight wait their turn").toHaveBeenCalledTimes(1);
+		for (let n = 1; n <= 8; n++) expect(nth(h, n), `question ${n} is still waiting`).toBeUndefined();
+		const [refused] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(refused.data).toMatchObject({ toolCallId: "call_nine_9", reply: "error", reason: "unsupported" });
+		expect(lineOf(h, refused)).toBe(ACP_QUESTION_LINE);
+		expect(wire.lines().filter(x => x.ev === "ask" && x.step === "full")).toEqual([expect.objectContaining({ id: "q9", toolCallId: "call_nine_9" })]);
+		controller.abort();
+		await pending;
+		await vi.waitFor(() => expect([1, 2, 3, 4, 5, 6, 7, 8].map(n => nth(h, n))).toEqual(Array(8).fill(ERROR)));
+		expect(recordsOf(h, AGY_ACP_QUESTION).map(record => record.data.reason).sort()).toEqual(["turn-stopped", ...Array(7).fill("turn-stopped"), "unsupported"].sort());
+	});
+
+	it("refuses the 9th question with eight approvals live as well, and leaves every approval queued, none rejected", async () => {
+		const presentApproval = vi.fn<ApprovalPresenter>((_view, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval });
+		const controller = new AbortController();
+		const pending = run(h, "[question-nine-perms] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(nth(h, 9)).toEqual(ERROR), { timeout: 10000 });
+		expect(presentApproval).toHaveBeenCalledTimes(1);
+		expect(presentQuestion, "the approvals hold the screen first").not.toHaveBeenCalled();
+		expect(h.logs().filter(x => x.permissionReply), "no approval was settled").toEqual([]);
+		controller.abort();
+		await pending;
+		await vi.waitFor(() => expect(h.logs().filter(x => x.permissionReply)).toHaveLength(8));
+		for (const x of h.logs().filter(x => x.permissionReply)) expect(x.permissionReply).toEqual({ outcome: { outcome: "cancelled" } });
+	});
+
+	it("counts the waiting dialogs behind the open form: seven questions behind the first of eight", async () => {
+		const presentQuestion = holding();
+		const h = harness("normal", { acp: "", presentQuestion });
+		const controller = new AbortController();
+		const pending = run(h, "[question-nine] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(presentQuestion).toHaveBeenCalledTimes(1), { timeout: 10000 });
+		await vi.waitFor(() => expect(presentQuestion.mock.calls[0][0].waiting?.()).toBe(7));
+		controller.abort();
+		await pending;
+	});
+
+	it("counts a question out when it is answered: ten asked one after the other all open, in one chat", async () => {
+		wire = startWireLog();
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-ten] go");
+		expect(streamedText(message)).toContain("Ten answered.");
+		expect(presentQuestion).toHaveBeenCalledTimes(10);
+		expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => nth(h, n))).toEqual(Array(10).fill({ action: "accept", content: { q1: "1" } }));
+		expect(wire.lines().filter(x => x.ev === "ask" && x.step === "full")).toEqual([]);
+	});
+});
+
+// A21.10-2, A21.10-6: every typed field and yes/no, through to AGY's reply and the saved line
+describe("pi-21.10 AGY question, typed fields and yes/no", () => {
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const props = (properties: unknown) => ({ requestedSchema: { type: "object", properties } });
+	const renderer = (h: Harness) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		return call![1] as (entry: any, opts: { expanded: boolean }, theme: any) => { render(width: number): string[] };
+	};
+	type Result = Awaited<ReturnType<FormPresenter>>;
+	let wire: WireLogRun;
+	afterEach(() => wire?.stop());
+	const TYPED: Result[] = [
+		{ kind: "typed", text: "Tuesday" }, { kind: "typed", text: "tom@example.com" }, { kind: "typed", text: "7" }, { kind: "typed", text: "2.5" },
+		{ kind: "pick", option: 1 }, { kind: "typed", text: "2026-12-06" }, { kind: "typed", text: "2026-12-06T14:30:00Z" }, { kind: "typed", text: "https://example.com/x" },
+	];
+	const askTyped = async (results: Result[] = TYPED) => {
+		let at = 0;
+		const presentQuestion = vi.fn<FormPresenter>(async () => results[at++]);
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-typed] go");
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		return { h, message, presentQuestion, reply: h.logs().find(x => x.elicitationReply)?.elicitationReply, record: recordsOf(h, AGY_ACP_QUESTION)[0] };
+	};
+
+	it("sends AGY a string, a JSON number for an integer and a decimal, and a boolean for yes/no, each under its own key", async () => {
+		const { reply } = await askTyped();
+		expect(reply).toEqual({ action: "accept", content: { name: "Tuesday", email: "tom@example.com", age: 7, price: 2.5, ok: true, when: "2026-12-06", at: "2026-12-06T14:30:00Z", site: "https://example.com/x" } });
+		expect(typeof (reply as any).content.age).toBe("number");
+		expect(typeof (reply as any).content.price).toBe("number");
+		expect(typeof (reply as any).content.ok).toBe("boolean");
+	});
+
+	it("sends false for No", async () => {
+		const { reply } = await askTyped(TYPED.map((result, i) => (i === 4 ? { kind: "pick", option: 2 } : result)) as Result[]);
+		expect((reply as any).content.ok).toBe(false);
+	});
+
+	it("opens each form with its label, its retry label and a check, and yes/no as a choice with two options and its safe chip", async () => {
+		const { presentQuestion } = await askTyped();
+		const configs = presentQuestion.mock.calls.map(call => call[0]);
+		expect(configs.map(config => [config.kind, config.optionCount, config.safeChip, config.writeIn, config.fieldLabel, config.retryLabel])).toEqual([
+			["typed", 0, false, false, "Your answer:", "Try again, type an answer:"],
+			["typed", 0, false, false, "Your answer, an email address:", "Try again, an email address:"],
+			["typed", 0, false, false, "Your answer, a whole number from 1 to 10:", "Try again, a whole number from 1 to 10:"],
+			["typed", 0, false, false, "Your answer, a number:", "Try again, a number:"],
+			["one", 2, true, false, undefined, undefined],
+			["typed", 0, false, false, "Your answer, a date, YYYY-MM-DD:", "Try again, a date, YYYY-MM-DD:"],
+			["typed", 0, false, false, "Your answer, a date and time, like 2026-12-06T14:30:00Z:", "Try again, a date and time, like 2026-12-06T14:30:00Z:"],
+			["typed", 0, false, false, "Your answer, a link, 5 to 40 characters:", "Try again, a link, 5 to 40 characters:"],
+		]);
+		expect(configs.map(config => config.title)).toEqual(Array.from({ length: 8 }, (_, i) => `Select Answer (${i + 1} of 8)`));
+		expect(configs[2].check!("11")).toBe(false);
+		expect(configs[2].check!("7")).toBe(true);
+	});
+
+	it("adds Pi's part for each question: a quote alone for a typed one, and Yes and No listed for yes/no", async () => {
+		const { message } = await askTyped();
+		const text = streamedText(message);
+		expect(text).toContain(["> Your name\\?", "", "<!-- pi-question-block -->"].join("\n"));
+		expect(text).toContain(["> Delete the build folder\\?", ">", "> It holds 2\\.1 GB\\.", "", "1. Yes", "2. No", "", "<!-- pi-question-block -->"].join("\n"));
+	});
+
+	it("saves each answer as shown in the line and as sent in the value, a number as a number and yes/no as a boolean", async () => {
+		const { h, record } = await askTyped();
+		expect(record.data).toMatchObject({ reply: "accept", reason: "answered", questions: ["Your name?", "Your email?", "Your age?", "The price?", "Delete the build folder?", "The day?", "The time?", "The site?"] });
+		expect(record.data.answers).toEqual({
+			"0": { shown: '"Tuesday"', value: { name: "Tuesday" } },
+			"1": { shown: '"tom@example.com"', value: { email: "tom@example.com" } },
+			"2": { shown: "7", value: { age: 7 } },
+			"3": { shown: "2.5", value: { price: 2.5 } },
+			"4": { shown: "1. Yes", value: { ok: true } },
+			"5": { shown: '"2026-12-06"', value: { when: "2026-12-06" } },
+			"6": { shown: '"2026-12-06T14:30:00Z"', value: { at: "2026-12-06T14:30:00Z" } },
+			"7": { shown: '"https://example.com/x"', value: { site: "https://example.com/x" } },
+		});
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(200).join("\n")).toBe([
+			"AGY asked:",
+			'  Your name? → "Tuesday"',
+			'  Your email? → "tom@example.com"',
+			"  Your age? → 7",
+			"  The price? → 2.5",
+			"  Delete the build folder? → 1. Yes",
+			'  The day? → "2026-12-06"',
+			'  The time? → "2026-12-06T14:30:00Z"',
+			'  The site? → "https://example.com/x"',
+		].join("\n"));
+	});
+
+	it("saves No as 2. No with the value false", async () => {
+		const { record } = await askTyped(TYPED.map((result, i) => (i === 4 ? { kind: "pick", option: 2 } : result)) as Result[]);
+		expect((record.data.answers as any)["4"]).toEqual({ shown: "2. No", value: { ok: false } });
+	});
+
+	it("cuts a long typed answer to 2048 bytes in the record and the line only, and sends AGY all of it", async () => {
+		const long = "x".repeat(5000);
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "typed", text: long }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		writeFileSync(join(h.root, "elicit.json"), JSON.stringify(props({ note: { type: "string", title: "Note?" } })));
+		const { message } = await run(h, "[question-file] go");
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual({ action: "accept", content: { note: long } });
+		const answer = (recordsOf(h, AGY_ACP_QUESTION)[0].data.answers as any)["0"];
+		expect(Buffer.byteLength(answer.value.note)).toBeLessThanOrEqual(2048);
+		expect(answer.value.note.endsWith("…")).toBe(true);
+		expect(Buffer.byteLength(answer.shown)).toBeLessThanOrEqual(2048);
+		expect(answer.shown.endsWith('…"')).toBe(true);
+	});
+
+	it("closes on Esc in a typed field as on any question: -32603 and closed, with nothing sent", async () => {
+		const { reply, record } = await askTyped([{ kind: "chat" }]);
+		expect(reply).toEqual({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } });
+		expect(record.data).toMatchObject({ reply: "error", reason: "closed" });
+		expect(record.data.answers).toBeUndefined();
+	});
+
+	it("counts every type in the wire log, and none of what was typed", async () => {
+		wire = startWireLog();
+		await askTyped();
+		const asks = wire.lines().filter(x => x.ev === "ask");
+		const counts = { one: 0, many: 0, text: 5, number: 2, yesno: 1 };
+		expect(asks[0]).toMatchObject({ step: "show", question: 1, of: 8, ...counts });
+		expect(asks.at(-1)).toMatchObject({ step: "answer", of: 8, ...counts });
+		const text = readFileSync(wire.file, "utf8");
+		for (const word of ["Tuesday", "tom@example.com", "2026-12-06", "example.com"]) expect(text, word).not.toContain(word);
+	});
+});
+
+// ER16's last sentence and A21.10-14: an answer that never reached AGY, and a part that lands in a block of its own
+describe("pi-21.10 AGY question, an answer that can't be written, and a part past an open fence", () => {
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const renderer = (h: Harness) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		return call![1] as (entry: any, opts: { expanded: boolean }, theme: any) => { render(width: number): string[] };
+	};
+
+	it("saves an answer whose reply can't be written as error and answered, and says under its own header that it didn't reach AGY", async () => {
+		let h!: Harness;
+		const presentQuestion = vi.fn<FormPresenter>(async () => {
+			await vi.waitFor(() => expect(h.logs().some(x => x.deaf)).toBe(true), { timeout: 10000 });
+			return { kind: "pick", option: 2 };
+		});
+		h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-deaf] go");
+		await h.persist(message);
+		expect(message.stopReason).toBe("error");
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_QUESTION)).toHaveLength(1));
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(record.data).toMatchObject({ toolCallId: "call_deaf", reply: "error", reason: "answered", answers: { "0": { shown: "2. Red", value: { q1: "2" } } } });
+		expect(renderer(h)(record, { expanded: false }, plainTheme).render(200).join("\n")).toBe("AGY asked, but your answer didn't reach AGY:\n  What is your favourite colour? → 2. Red");
+	}, 30000);
+
+	it("counts a part that starts a block of its own against the answer cap, so AGY's next 90 bytes are over it", async () => {
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-fence-cap] go");
+		await h.persist(message);
+		expect(presentQuestion, "the part itself fitted, and the form opened").toHaveBeenCalledTimes(1);
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("exceeded the supported output limit");
+	});
+
+	it("lays Pi's part out in a block of its own after the open fence", async () => {
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		const { message } = await run(h, "[question-fence-cap] go");
+		const parts = (message.content as any[]).filter(block => block.type === "text").map(block => block.text as string);
+		expect(parts.some(text => text.includes("<!-- pi-question-block -->")), "Pi's part is in a block of its own").toBe(true);
+		expect(parts.at(-1)!.startsWith("> Colour")).toBe(false);
+	});
+});
+
+describe("pi-21.10 AGY question, a form Pi can't show", () => {
+	const ERROR = { error: { code: -32603, message: "Pi could not show the question" } };
+	const plainTheme = { fg: (_role: string, text: string) => text } as any;
+	const props = (properties: unknown) => ({ requestedSchema: { type: "object", properties } });
+	const colour = (extra: Record<string, unknown> = {}) => ({ type: "string", title: "Colour?", oneOf: [{ const: "a", title: "Red" }, { const: "b", title: "Blue" }], ...extra });
+	let wire: WireLogRun;
+	afterEach(() => wire?.stop());
+	const cases: [string, Record<string, unknown>, string, number?][] = [
+		["a url mode", { mode: "url" }, "mode"],
+		["a schema that isn't an object", { requestedSchema: { type: "array" } }, "schema"],
+		["no questions", props({}), "empty"],
+		["65 questions", props(Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`q${i}`, colour()]))), "count"],
+		["an empty option list", props({ a: colour({ oneOf: [] }) }), "options", 1],
+		["a field of a type outside the set", props({ a: colour(), b: { type: "object", title: "Why?" } }), "type", 2],
+		["a password field", props({ a: { type: "string", title: "Secret?", format: "password" } }), "format", 1],
+		["a uuid field", props({ a: colour(), b: { type: "string", title: "Id?", format: "uuid" } }), "format", 2],
+		["a number with a minimum over its maximum", props({ a: { type: "number", title: "N?", minimum: 5, maximum: 1 } }), "bounds", 1],
+		["an integer with a minimum above every safe integer", props({ a: { type: "integer", title: "N?", minimum: 1e20 } }), "bounds", 1],
+		["a text with a minLength over its maxLength", props({ a: { type: "string", title: "T?", minLength: 5, maxLength: 1 } }), "bounds", 1],
+		["a yes/no question that lists values", props({ a: { type: "boolean", title: "OK?", enum: [true] } }), "type", 1],
+		["a field with no title or label", props({ "": { type: "string", oneOf: [{ const: "a", title: "A" }] } }), "title", 1],
+		["a several-choice question with minItems", props({ a: { type: "array", title: "T", minItems: 1, items: { anyOf: [{ const: "a", title: "A" }] } } }), "bounds", 1],
+	];
+
+	it.each(cases)("opens no form for %s: no part in AGY's reply, -32603, .3's line, and the rule it broke in the log", async (_name, body, cause, at) => {
+		wire = startWireLog();
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		writeFileSync(join(h.root, "elicit.json"), JSON.stringify(body));
+		const { message } = await run(h, "[question-file] go");
+		await h.persist(message);
+		expect(presentQuestion).not.toHaveBeenCalled();
+		expect(streamedText(message), "no part of Pi's in the reply").toBe("Asked in chat.");
+		expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual(ERROR);
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(record.data).toMatchObject({ toolCallId: "call_file", reply: "error", reason: "unsupported" });
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_QUESTION);
+		expect(call![1](record, { expanded: false }, plainTheme).render(200).join("\n")).toBe(ACP_QUESTION_LINE);
+		expect(wire.lines().filter(x => x.ev === "ask")).toEqual([{ t: expect.any(Number), ev: "ask", step: "unsupported", id: "2", toolCallId: "call_file", cause, ...(at !== undefined ? { at } : {}) }]);
+	});
+
+	it("refuses a form whose step throws as unsupported with the cause form, answers -32603, and passes the screen on to the next question", async () => {
+		wire = startWireLog();
+		let calls = 0;
+		const presentQuestion = vi.fn<FormPresenter>(async () => (++calls === 1 ? { kind: "many", options: [1] } : { kind: "pick", option: 1 }) as Awaited<ReturnType<FormPresenter>>);
+		const h = harness("normal", { acp: "", presentQuestion, presentApproval: vi.fn<ApprovalPresenter>(async () => "accept") });
+		const { message } = await run(h, "[question-and-perm] go");
+		await h.persist(message);
+		expect(streamedText(message)).toContain("Both answered.");
+		const reply = (n: number) => h.logs().find(x => x.nth === n && x.elicitationReply)?.elicitationReply;
+		expect(reply(1)).toEqual(ERROR);
+		expect(reply(2), "the second question opened, so the lane was released").toEqual({ action: "accept", content: { q1: "1" } });
+		expect(recordsOf(h, AGY_ACP_QUESTION).map(record => record.data.reason)).toEqual(["unsupported", "answered"]);
+		expect(wire.lines().filter(x => x.ev === "ask" && x.step === "unsupported")).toEqual([{ t: expect.any(Number), ev: "ask", step: "unsupported", id: "2", toolCallId: "call_qp", cause: "form" }]);
+	});
+
+	it("says it has no screen to draw on as the cause, with no place", async () => {
+		wire = startWireLog();
+		const h = harness("normal", { acp: "" });
+		const { message } = await run(h, "[question-one] go");
+		await h.persist(message);
+		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ reply: "error", reason: "unsupported" });
+		expect(wire.lines().filter(x => x.ev === "ask")).toEqual([{ t: expect.any(Number), ev: "ask", step: "unsupported", id: "2", toolCallId: "call_q1", cause: "ui" }]);
+	});
+});
+
+// A21.10-11: the log traces a question without a word of it
+describe("pi-21.10 AGY question, the wire log", () => {
+	let wire: WireLogRun;
+	afterEach(() => wire?.stop());
+	const asks = () => wire.lines().filter(x => x.ev === "ask").map(({ t: _t, ev: _ev, ...rest }) => rest);
+	const counts = { one: 1, many: 1, text: 0, number: 0, yesno: 0 };
+
+	it("logs show, next and answer with the request id, the tool call id, the place and a count per question type, and never a title, a key or an answer", async () => {
+		wire = startWireLog();
+		const answers: Awaited<ReturnType<FormPresenter>>[] = [{ kind: "pick", option: 2 }, { kind: "many", options: [2], other: "kiwi" }];
+		let at = 0;
+		const h = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => answers[at++]) });
+		const { message } = await run(h, "[question-two] go");
+		await h.persist(message);
+		expect(asks()).toEqual([
+			{ step: "show", id: "2", toolCallId: "call_q2", question: 1, of: 2, ...counts },
+			{ step: "next", id: "2", toolCallId: "call_q2", question: 2, of: 2, ...counts },
+			{ step: "answer", id: "2", toolCallId: "call_q2", question: 2, of: 2, ...counts },
+		]);
+		const text = readFileSync(wire.file, "utf8");
+		for (const word of ["favourite colour", "Banana", "kiwi", "Cherry", "q2_other"]) expect(text, word).not.toContain(word);
+	});
+
+	it("logs close on the chat answer with the place it was open at, and stop when the turn ends under the form, with the same counts", async () => {
+		wire = startWireLog();
+		const closed = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "chat" })) });
+		await run(closed, "[question-two] go");
+		expect(asks()).toEqual([
+			{ step: "show", id: "2", toolCallId: "call_q2", question: 1, of: 2, ...counts },
+			{ step: "close", id: "2", toolCallId: "call_q2", question: 1, of: 2, ...counts },
+		]);
+		wire.stop();
+		wire = startWireLog();
+		const hold = vi.fn<FormPresenter>((_config, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+		const h = harness("normal", { acp: "", presentQuestion: hold });
+		const controller = new AbortController();
+		const pending = run(h, "[question-hold] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(hold).toHaveBeenCalledTimes(1));
+		controller.abort();
+		await pending;
+		await vi.waitFor(() => expect(asks().map(x => x.step)).toEqual(["show", "stop"]));
+		expect(asks()[1]).toEqual({ step: "stop", id: "2", toolCallId: "call_open", question: 1, of: 1, one: 1, many: 0, text: 0, number: 0, yesno: 0 });
+	});
+
+	it("logs close with challenge: true when Tom picks the canned chip, and none of what he typed", async () => {
+		wire = startWireLog();
+		const h = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "challenge", notes: "hi there" })) });
+		await run(h, "[question-one] go");
+		expect(asks()).toEqual([
+			{ step: "show", id: "2", toolCallId: "call_q1", question: 1, of: 1, one: 1, many: 0, text: 0, number: 0, yesno: 0 },
+			{ step: "close", id: "2", toolCallId: "call_q1", question: 1, of: 1, one: 1, many: 0, text: 0, number: 0, yesno: 0, challenge: true },
+		]);
+		expect(readFileSync(wire.file, "utf8")).not.toContain("hi there");
+	});
+
+	it("logs a stop with nothing more when the question arrives with no turn running, or after the turn stopped, before the form is parsed", async () => {
+		wire = startWireLog();
+		const h = harness("normal", { acp: "cancel-timeout", presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 })), cancelGraceMs: 5000 });
+		const controller = new AbortController();
+		const pending = run(h, "[question-in-grace] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(graceReady(h)).toBe(true), { timeout: 10000 });
+		controller.abort();
+		await pending;
+		expect(asks()).toEqual([{ step: "stop", id: "2", toolCallId: "call_grace" }]);
+	});
+});
+
+// A21.10-6, ER33: `C` on AGY's question holds /convo-is-very-best as Tom's next message
+describe("pi-21.10 AGY question, C holds /convo-is-very-best for the run's end", () => {
+	const SKILL = "/skill:convo-is-very-best";
+	const challenge = (notes?: string) => vi.fn<FormPresenter>(async () => ({ kind: "challenge", ...(notes !== undefined ? { notes } : {}) }));
+	const widgetCalls = (h: Harness) => (h.ctx.ui.setWidget as ReturnType<typeof vi.fn>).mock.calls.filter((call: any[]) => call[0] === "rbf-agy-challenge").map((call: any[]) => call[1]);
+	/** The widget as Pi draws it: a factory, with the dim role marked, or nothing. */
+	const drawn = (value: any) => value === undefined ? undefined : value({}, { fg: (role: string, text: string) => `<${role}>${text}</${role}>` }).render(200).join("\n").trim();
+	const line = (h: Harness) => drawn(widgetCalls(h).at(-1));
+	const plain = (h: Harness) => widgetCalls(h).at(-1)({}, { fg: (_role: string, text: string) => text }).render(200).join("\n").trim();
+	const settled = (h: Harness, aborted = false) => h.emit("agent_settled", { aborted });
+	const ran = async (h: Harness, text: string) => { const out = await run(h, text); await h.persist(out.message); return out; };
+
+	it("holds C with its note, draws it dim until agent_settled, then sends the skill text expanded with no deliverAs and clears the widget", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi there") });
+		await ran(h, "[question-one] go");
+		expect(h.logs().find(x => x.elicitationReply)?.elicitationReply).toEqual({ error: { code: -32603, message: "The user closed the question without answering. Ask it in the chat." } });
+		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ reply: "error", reason: "closed" });
+		expect(line(h)).toContain("<dim>Sends after AGY's turn: /convo-is-very-best hi there</dim>");
+		expect(plain(h)).toBe("Sends after AGY's turn: /convo-is-very-best hi there");
+		expect(h.userMessages, "nothing goes before the run settles").toEqual([]);
+		await settled(h);
+		expect(h.userMessages).toEqual([{ text: `${SKILL} hi there`, options: { expandPromptTemplates: true } }]);
+		expect(widgetCalls(h).at(-1), "the widget is cleared").toBeUndefined();
+		expect(h.editor.text).toBe("");
+	});
+
+	it("holds C with no note as the bare skill command, and draws the short name", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge() });
+		await ran(h, "[question-one] go");
+		expect(line(h)).toContain("<dim>Sends after AGY's turn: /convo-is-very-best</dim>");
+		await settled(h);
+		expect(h.userMessages).toEqual([{ text: SKILL, options: { expandPromptTemplates: true } }]);
+	});
+
+	it("puts the text in the editor and sends nothing when the fake drops its link, and clears the widget", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		const out = await run(h, "[question-then-drop] go");
+		expect(out.message.stopReason).toBe("error");
+		await h.persist(out.message);
+		await settled(h);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe(`${SKILL} hi`);
+		expect(widgetCalls(h).at(-1)).toBeUndefined();
+	});
+
+	it("puts the text ahead of what Tom already typed, with a blank line between, when Esc stops the run, though the cancelled turn wrote its completion", async () => {
+		const controller = new AbortController();
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		h.editor.text = "my draft";
+		const pending = run(h, "[question-hold] go", { signal: controller.signal });
+		await vi.waitFor(() => expect(line(h)).toContain("/convo-is-very-best hi"), { timeout: 10000 });
+		controller.abort();
+		const { message } = await pending;
+		await h.persist(message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!.data.outcome, "the completion moved on, so only the aborted flag holds the send back").toBe("cancelled");
+		await settled(h, true);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe(`${SKILL} hi\n\nmy draft`);
+		expect(widgetCalls(h).at(-1)).toBeUndefined();
+	});
+
+	it("puts the text in the editor when the turn wrote no completion before agent_settled", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		await run(h, "[question-one] go"); // answer not saved yet: agent_end hasn't run
+		await settled(h);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe(`${SKILL} hi`);
+	});
+
+	it("puts the text in the editor when a later turn wrote no completion, though an earlier turn's completion stands", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		await ran(h, "[question-one] first");
+		await settled(h);
+		expect(h.userMessages).toHaveLength(1);
+		await run(h, "[question-one] second"); // saved nothing yet: agent_end hasn't run
+		await settled(h);
+		expect(h.userMessages, "only the first turn's C was sent").toHaveLength(1);
+		expect(h.editor.text).toBe(`${SKILL} hi`);
+	});
+
+	it("puts the text in the editor when Tom leaves AGY before the run settles, though the completion moved on", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		await ran(h, "[question-one] go");
+		await h.select({ ...h.ctx.model, id: "other", provider: "openai" });
+		await settled(h);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe(`${SKILL} hi`);
+	});
+
+	it("replaces C with a later C in the same turn: the widget and the send carry the second note", async () => {
+		let calls = 0;
+		const presentQuestion = vi.fn<FormPresenter>(async () => (++calls === 1 ? { kind: "challenge", notes: "first" } : calls === 2 ? { kind: "challenge", notes: "second" } : { kind: "pick", option: 1 }));
+		const h = harness("normal", { acp: "", presentQuestion });
+		await ran(h, "[question-ten] go");
+		expect(line(h)).toContain("/convo-is-very-best second");
+		expect(widgetCalls(h).map(drawn).filter(Boolean).map(text => /\/convo-is-very-best (\w+)/.exec(text!)![1])).toEqual(["first", "second"]);
+		await settled(h);
+		expect(h.userMessages).toEqual([{ text: `${SKILL} second`, options: { expandPromptTemplates: true } }]);
+	});
+
+	it("drops a held C when the session starts again, with its widget, so a settle after it sends nothing", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
+		await ran(h, "[question-one] go");
+		await h.emit("session_start");
+		expect(widgetCalls(h).at(-1)).toBeUndefined();
+		await settled(h);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe("");
+	});
+
+	it("sends nothing at agent_settled when no C was held", async () => {
+		const h = harness("normal", { acp: "", presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 })) });
+		await ran(h, "[question-one] go");
+		await settled(h);
+		expect(h.userMessages).toEqual([]);
+		expect(h.editor.text).toBe("");
+		expect(widgetCalls(h).filter(value => value !== undefined), "no line was ever drawn").toEqual([]);
+	});
+
+});
+
 describe("pi-21.3 ACP error copies", () => {
 	// Pi retries an error whose text matches its retry patterns and then appends a context_edit entry that breaks resume.
 	const copies = (): string[] => [
@@ -2083,8 +3001,46 @@ describe("pi-21.3 ACP error copies", () => {
 	];
 	const asMessage = (text: string) => ({ role: "assistant", stopReason: "error", errorMessage: text, content: [{ type: "text", text }] }) as any;
 
+	// `.10`'s own words (ER18): what AGY is told, the saved lines, the held `C` line, and every row each kind of form draws, labels, retry lines and hints included.
+	const questionCopies = (): string[] => {
+		const withProps = (properties: unknown) => ({ mode: "form", requestedSchema: { type: "object", properties } });
+		const colour = { type: "string", title: "Colour?", oneOf: [{ const: "a", title: "Red" }, { const: "b", title: "Blue" }] };
+		const form = parseAgyQuestionForm(withProps({
+			one: colour, many: { type: "array", title: "Fruit?", items: { anyOf: [{ const: "a", title: "Apple" }] } }, one_other: { type: "string" },
+			whole: { type: "integer", title: "N?", minimum: 1, maximum: 10 }, num: { type: "number", title: "M?" }, plain: { type: "string", title: "T?" },
+			mail: { type: "string", title: "E?", format: "email" }, link: { type: "string", title: "L?", format: "uri" }, day: { type: "string", title: "D?", format: "date" },
+			time: { type: "string", title: "D?", format: "date-time" }, long: { type: "string", title: "S?", minLength: 3, maxLength: 9 }, ok: { type: "boolean", title: "OK?" },
+		}));
+		if (!form.ok) throw new Error("form");
+		const rows: string[] = [];
+		const theme: any = { fg: (_: string, text: string) => text, bold: (text: string) => text };
+		for (let i = 0; i < form.form.questions.length; i++) {
+			const config = agyFormConfig(form.form, i, () => 2);
+			rows.push(config.title, ...[config.fieldLabel, config.retryLabel].filter((text): text is string => text !== undefined));
+			for (const width of [80, 40]) {
+				// A fresh form for each run of keys: Enter on the safe chip ends a form, and one that has ended draws nothing.
+				for (const keys of [[], ["\r"], ["\t"], ["\t", "x"], ["\t", "x", "\r"], ["2"], ["c"], ["w"], ["2", " "], ["x", "\r"], ["x", "\r", "x"]]) {
+					const comp = createAgyQuestionFormComponent({ ...config, keyDelayMs: 0 }, { mode: "fullscreen", requestRender() { } } as any, theme, () => { });
+					for (const key of keys) comp.handleInput(key);
+					rows.push(...comp.render(width).map(row => row.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean));
+					comp.dispose();
+				}
+			}
+		}
+		const small = parseAgyQuestionForm(withProps({ one: colour, one_other: { type: "string" }, many: { type: "array", title: "Fruit?", items: { anyOf: [{ const: "a", title: "Apple" }] } }, ok: { type: "boolean", title: "OK?" }, n: { type: "integer", title: "N?" }, t: { type: "string", title: "T?" } }));
+		if (!small.ok) throw new Error("small");
+		const answers = recordAnswers(small.form, [{ kind: "one", value: "a", other: "kiwi" }, { kind: "many", values: ["a"] }, { kind: "yesno", yes: false }, { kind: "number", number: 7 }, { kind: "text", text: "Tuesday" }]);
+		const record = { piSessionId: "p", inputEntryId: "u", acpSessionId: "a", toolCallId: "t", questions: small.form.questions.map(question => question.text[0]!), reason: "answered" as const, answers };
+		for (const reply of ["accept", "error"] as const) rows.push(...formatAgyAcpQuestionLines({ ...record, reply }));
+		return [
+			AGY_QUESTION_CLOSED, ACP_QUESTION_ERROR_MESSAGE, ACP_QUESTION_CLOSED_LINE, ACP_QUESTION_STOPPED_LINE, ACP_QUESTION_ANSWERED_LINE, ACP_QUESTION_UNDELIVERED_LINE,
+			`Sends after AGY's turn: /convo-is-very-best hi there`, "1 more AGY request waiting", "2 more AGY requests waiting", challengeText("hi there"),
+			...new Set(rows),
+		];
+	};
+
 	it("matches none of Pi's retryable-error patterns in the Pi package this workspace builds against", () => {
-		for (const text of copies()) expect(isRetryableAssistantError(asMessage(text)), text).toBe(false);
+		for (const text of [...copies(), ...questionCopies()]) expect(isRetryableAssistantError(asMessage(text)), text).toBe(false);
 	});
 
 	// The daily Pi's retry.js, found through the `pi` shim on PATH. It fails, not skips, when Pi cannot be found: a silent pass would say nothing about the installed Pi's longer pattern list.
@@ -2094,7 +3050,12 @@ describe("pi-21.3 ACP error copies", () => {
 		const version = JSON.parse(readFileSync(join(dirname(dirname(dirname(found!))), "package.json"), "utf8")).version as string;
 		expect(versionAtLeast(parseVersion(version)!, [1, 5, 0]), `installed Pi ${version}: the list the check is for starts at 1.5.0`).toBe(true);
 		const { isRetryableAssistantError: installed } = await import(pathToFileURL(found!).href);
-		for (const text of copies()) expect(installed(asMessage(text)), text).toBe(false);
+		for (const text of [...copies(), ...questionCopies()]) expect(installed(asMessage(text)), text).toBe(false);
+	});
+
+	it("covers every kind of form's words: the labels, the retry lines and the hints are in the list", () => {
+		const copy = questionCopies().join("\n");
+		for (const word of ["Try again: tick at least one with Space", "Try again, a whole number from 1 to 10:", "Try again, type an answer:", "Try again, an email address:", "[Enter] answer · [Esc] ask in chat", "[Tab/↑ top] choices", "[Esc] clear", "Ask me in the chat", "AGY asked, but your answer didn't reach AGY:"]) expect(copy, word).toContain(word);
 	});
 
 	it("uses the brief's wording for the lines it names, character for character", () => {
@@ -2356,6 +3317,16 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(h.logs().find(x => x.wakeElicitationReply)?.wakeElicitationReply).toEqual({ error: { code: -32603, message: "Pi could not show the question" } });
 		expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ inputEntryId: marker.id });
 		expect(streamedText(message)).toBe("Asked in chat.");
+	});
+
+	it("saves a woken question's record under the marker before the wake's turn ends, when Esc ends the wake in the tick the form answers", async () => {
+		const controller = new AbortController();
+		const presentQuestion: FormPresenter = () => ({ then(resolve: (result: { kind: "pick"; option: number }) => void) { resolve({ kind: "pick", option: 1 }); controller.abort(); } }) as unknown as Promise<{ kind: "pick"; option: number }>;
+		const h = wakeHarness("", { presentQuestion });
+		await afterTurn(h, "wake-question");
+		const { marker } = await wakeTurn(h, 0, controller.signal);
+		const [record] = recordsOf(h, AGY_ACP_QUESTION);
+		expect(record?.data).toMatchObject({ inputEntryId: marker.id });
 	});
 
 	it("stops on Esc: session/cancel goes to AGY, the turn is saved as aborted, and the chat carries on", async () => {
@@ -2876,5 +3847,129 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		const out = await finished(h, "plain question");
 		expect(out.message.stopReason).toBe("stop");
 		expect(prompts(h)).toEqual(["plain question"]);
+	});
+
+	// A21.10-6: a question in a wake lives inside the wake's turn
+	describe("AGY question in a wake", () => {
+		const ERROR = { error: { code: -32603, message: "Pi could not show the question" } };
+		/** Closes a moment after the abort, as a form taking its widget down does, so the records are only before the wake's answer if the wake waits for them. */
+		const holding = () => vi.fn<FormPresenter>((_config, signal) => new Promise(resolve => signal.addEventListener("abort", () => setTimeout(() => resolve(undefined), 40), { once: true })));
+		const wakeReply = (h: Harness) => h.logs().find(x => x.wakeElicitationReply)?.wakeElicitationReply;
+		const questionLine = (h: Harness, record: any) => registeredRenderer(h, AGY_ACP_QUESTION)(record, { expanded: false }, plainTheme).render(200).join("\n");
+
+		it("keeps the wake open for a question Tom answers after 10 seconds, past the 3-second quiet time, and AGY's follow-up text lands in the same wake turn", async () => {
+			const presentQuestion = vi.fn<FormPresenter>(async () => { await pause(10000); return { kind: "pick", option: 1 }; });
+			const h = wakeHarness("", { presentQuestion, wakeQuietMs: 3000 });
+			await afterTurn(h, "wake-question");
+			const { marker, message, events } = await wakeTurn(h);
+			expect(presentQuestion).toHaveBeenCalledTimes(1);
+			expect(message.stopReason).toBe("stop");
+			expect(wakeReply(h)).toEqual({ action: "accept", content: { q0: "0" } });
+			expect(h.sent, "one wake turn, not a second one for the text after the answer").toHaveLength(1);
+			expect(streamedText(message)).toContain("Which colors do you like");
+			expect(streamedText(message).endsWith("Asked in chat.")).toBe(true);
+			expect(events.at(-1)?.type).toBe("done");
+			const [record] = recordsOf(h, AGY_ACP_QUESTION);
+			expect(record.data).toMatchObject({ inputEntryId: marker.id, reply: "accept", reason: "answered" });
+			const answer = await endTurn(h, message);
+			expect(h.entries.indexOf(record), "the question's record, before the wake's answer").toBeLessThan(h.entries.indexOf(answer));
+			expect(h.entries.indexOf(answer)).toBeLessThan(h.entries.indexOf(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!));
+			await h.close();
+			const reopened = harness("normal", { root: h.root, acp: "" });
+			await reopened.ready;
+			expect((await finished(reopened, "After restart")).message.stopReason).toBe("stop");
+			expect(received(reopened, "session/resume"), "the same session, resumed once").toHaveLength(1);
+		}, 60000);
+
+		it("closes a woken question's form when Esc ends the wake: saved under the marker as stopped, and AGY gets -32603", async () => {
+			const presentQuestion = holding();
+			const h = wakeHarness("", { presentQuestion });
+			await afterTurn(h, "wake-question");
+			const controller = new AbortController();
+			const turn = wakeTurn(h, 0, controller.signal);
+			await vi.waitFor(() => expect(presentQuestion).toHaveBeenCalledTimes(1), { timeout: 15000 });
+			controller.abort();
+			const { message, marker } = await turn;
+			expect(message.stopReason).toBe("aborted");
+			expect(presentQuestion.mock.calls[0][1].aborted).toBe(true);
+			const [record] = recordsOf(h, AGY_ACP_QUESTION);
+			expect(record?.data, "saved before the wake's turn ended").toMatchObject({ inputEntryId: marker.id, reply: "error", reason: "turn-stopped" });
+			await vi.waitFor(() => expect(wakeReply(h)).toEqual(ERROR), { timeout: 5000 });
+			const answer = await endTurn(h, message);
+			expect(h.entries.indexOf(record)).toBeLessThan(h.entries.indexOf(answer));
+			expect(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!.data).toMatchObject({ outcome: "cancelled" });
+		});
+
+		it("closes a woken question's form when the link is lost, saves the stopped line under the marker before the reply ends, writes no completion for the wake, and reads the turn as unknown after a restart", async () => {
+			const presentQuestion = holding();
+			const h = wakeHarness("", { presentQuestion });
+			await afterTurn(h, "wake-question-link-lost");
+			const turn = wakeTurn(h);
+			await vi.waitFor(() => expect(presentQuestion).toHaveBeenCalledTimes(1), { timeout: 15000 });
+			writeFileSync(join(h.root, "release"), "go");
+			const { message, marker } = await turn;
+			expect(message.stopReason).toBe("error");
+			expect(presentQuestion.mock.calls[0][1].aborted).toBe(true);
+			expect(recordsOf(h, AGY_ACP_QUESTION).map(record => record.data), "saved before the reply ended").toMatchObject([{ inputEntryId: marker.id, reply: "error", reason: "turn-stopped" }]);
+			await h.persist(message);
+			expect(recordsOf(h, AGY_ACP_COMPLETION), "only the first turn's").toHaveLength(1);
+			await h.close();
+			const reopened = harness("normal", { root: h.root, acp: "" });
+			await reopened.ready;
+			expect(shown((await run(reopened, "After restart")).message)).toBe(RECOVERY_COPY.unknown);
+		});
+
+		it("stops a question that AGY asks within a second after Esc stopped its wake: no form, -32603 at once, no marker to save it under, and no new wake", async () => {
+			const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+			const h = wakeHarness("", { presentQuestion, wakeQuietMs: 1500 });
+			await afterTurn(h, "wake-cancel-question");
+			const controller = new AbortController();
+			const turn = wakeTurn(h, 0, controller.signal);
+			await vi.waitFor(() => expect(h.logs().filter(x => x.out?.params?.update?.sessionUpdate === "agent_message_chunk").length).toBeGreaterThan(3), { timeout: 15000 });
+			controller.abort();
+			const { message } = await turn;
+			await h.persist(message);
+			await vi.waitFor(() => expect(h.logs().find(x => x.lateElicitationReply)?.lateElicitationReply).toEqual(ERROR), { timeout: 10000 });
+			expect(presentQuestion).not.toHaveBeenCalled();
+			const [record] = recordsOf(h, AGY_ACP_QUESTION);
+			expect(record.data).toMatchObject({ toolCallId: "call_late", inputEntryId: null, reply: "error", reason: "turn-stopped" });
+			expect(questionLine(h, record)).toBe("The turn stopped before you answered AGY's question.");
+			await pause(300);
+			expect(h.sent, "the question started no new wake").toHaveLength(1);
+			expect((await finished(h, "Still here")).message.stopReason).toBe("stop");
+			await h.close();
+			const reopened = harness("normal", { root: h.root, acp: "" });
+			await reopened.ready;
+			expect((await finished(reopened, "After restart")).message.stopReason).toBe("stop");
+		});
+
+		it("stops a question AGY held for a wake that Esc cancelled before its run: no form, saved under the marker as stopped, -32603, and the record before the answer", async () => {
+			const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+			const h = wakeHarness("", { presentQuestion });
+			await afterTurn(h, "question-between");
+			await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 10000 });
+			const controller = new AbortController();
+			controller.abort();
+			const { message, marker } = await wakeTurn(h, 0, controller.signal);
+			expect(message.stopReason).toBe("aborted");
+			expect(presentQuestion, "no form opens in a stopped turn").not.toHaveBeenCalled();
+			const [record] = recordsOf(h, AGY_ACP_QUESTION);
+			expect(record?.data, "saved before the wake's answer").toMatchObject({ toolCallId: "call_between_q", inputEntryId: marker.id, reply: "error", reason: "turn-stopped" });
+			await vi.waitFor(() => expect(h.logs().find(x => x.betweenElicitationReply)?.betweenElicitationReply).toEqual(ERROR), { timeout: 5000 });
+			const answer = await endTurn(h, message);
+			expect(h.entries.indexOf(record)).toBeLessThan(h.entries.indexOf(answer));
+			expect(recordsOf(h, AGY_ACP_COMPLETION).at(-1)!.data).toMatchObject({ outcome: "cancelled", assistantId: answer.id });
+		});
+
+		it("shows a question AGY asked between turns inside the wake's turn, under the marker, and keeps the wake open for it", async () => {
+			const presentQuestion = vi.fn<FormPresenter>(async () => { await pause(600); return { kind: "pick", option: 2 }; });
+			const h = wakeHarness("", { presentQuestion });
+			await afterTurn(h, "question-between");
+			const { marker, message } = await wakeTurn(h);
+			expect(message.stopReason).toBe("stop");
+			expect(presentQuestion).toHaveBeenCalledTimes(1);
+			expect(h.logs().find(x => x.betweenElicitationReply)?.betweenElicitationReply).toEqual({ action: "accept", content: { q1: "2" } });
+			expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ inputEntryId: marker.id, reply: "accept", reason: "answered" });
+		});
 	});
 });
