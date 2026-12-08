@@ -358,8 +358,8 @@ Local Pi extension providing an inline, non-modal selector at the prompt line fo
 - Additional Notes Input: Embedded `Add notes to selection:` field allows typing extra instructions or modifications to append to the chosen option before submitting.
 - Write-in Option: Press `w` or `W` while the chips are focused to select the final `W. Write-in` chip and focus its required answer field. The old generated number does not select Write-in. Once the field has focus, `w` and `W` type normally. Long answers wrap word-wise inside the pane (like Pi's own editor), with a constant one-column cursor reservation, an inverse cursor that covers the whole grapheme at the insertion point, and chips/hints that clip at the right edge — the submitted text is always byte-exact.
 - Terminal Paste: Pasting into the write-in or notes field (from chips or field focus) inserts clipboard text at the cursor, preserves internal blank lines, and removes terminal control characters before rendering or submission.
-- Canned Reply: Quick chip `[ C. /convo-is-very-best ]` (or pressing `c` / `C`) immediately selects `/skill:convo-is-very-best` (with optional notes).
-- Accidental ESC Recovery: If dismissed with `Esc`, the options are cached. Typing `/answer-question`, or pressing `Ctrl+Q`, re-opens the selector instantly.
+- Canned Reply: Quick chip `[ C. /convo-is-very-best ]` (or pressing `c` / `C`) sends `/skill:convo-is-very-best`, with any notes after a space, and Pi expands the skill, so the model works through `/convo-is-very-best`'s steps with your note after them.
+- Accidental ESC Recovery: If dismissed with `Esc`, the options are cached. Typing `/answer-question`, or pressing `Ctrl+Q`, re-opens the selector instantly. Once AGY asks a question in the form (`rbf-agy`), they no longer reopen the list from before it.
 - Keyboard Navigation & Controls:
   - Chip focus (`options`):
     - `1`–`9`: Select matching numbered answer
@@ -386,10 +386,11 @@ Local Pi extension providing an inline, non-modal selector at the prompt line fo
       - *Terminal Shift+Enter Caveat:* In terminals without extended keyboard protocols (like Kitty keyboard protocol or CSI u), `Shift+Enter` is reported identically to bare `Enter` (`\r`), triggering submission. Use `Ctrl+J` in these terminals to insert newlines reliably.
     - Field-focused hints wrap at word boundaries and show separate `[Shift+Enter] / [Ctrl+J]` keys; Enter and Escape actions remain complete in narrow panes.
 - Mouse selection (fullscreen): click anywhere inside a numbered, C or W chip, including its brackets/padding. Clicks select without sending; Enter submits. Numbered/C clicks focus choices; W focuses the retained answer field. Notes, cursor, undo and kill/yank history survive switching. Dragging, modified/right/middle clicks, gaps and stale targets do not activate.
-- Narrow panes: complete chips wrap in numbered → C → W order from 20 columns, with stable selected footprints. C compacts to `C` only when its full label cannot fit a row; W likewise. Allow enough pane height for the wrapped form. Below 20 columns output fits and keyboard operation remains available; mouse reachability is not promised.
+- Narrow panes: complete chips wrap in numbered → C → W order from 20 columns, with stable selected footprints. When the chips need two rows and the numbers fit on one, `C` starts the second row. The hint wraps between key groups, so each key stays beside its action. C compacts to `C` only when its full label cannot fit a row; W likewise. Allow enough pane height for the wrapped form. Below 20 columns output fits and keyboard operation remains available; mouse reachability is not promised.
 - Terminal modes: `--tui-mode fullscreen` enables native mouse routing and the Click hint. `--tui-mode regular` keeps keyboard operation and terminal selection without a Click hint. Normal prompt clicking remains owned by `rbf-click-cursor` after form dismissal.
 - Dual Tool Registration: Exposes both `question` and `ask_question` tools accepting string options or structured `{ label, description }` objects.
-- Text Detection Heuristic: Automatically activates the selector on `agent_settled` when assistant messages end with numbered options following `Recommendation:`, `User Need Framing:`, preceding `?`, or containing `← recommended` / `(recommended)` tags. Regular tutorial lists are never misidentified.
+- Text Detection Heuristic: Automatically activates the selector on `agent_settled` when assistant messages end with numbered options following `Recommendation:`, `User Need Framing:`, preceding `?`, or containing `← recommended` / `(recommended)` tags. Regular tutorial lists are never misidentified. A list Pi added for AGY's question (marked `<!-- pi-question-block -->`) is skipped, since AGY's question already had its form.
+- Shared form: the form itself lives in `extensions/lib/question-form.ts`, which AGY's questions (`rbf-agy`) use too.
 
 ## 🟠⋯ Setup & Verification
 - Activation recipe: always on; no configuration flag needed.
@@ -397,9 +398,9 @@ Local Pi extension providing an inline, non-modal selector at the prompt line fo
   2. Ask a question with options (or invoke `question` tool).
   3. Press `W` to focus Write-in, or press `1` then `Tab` for optional notes.
   4. Edit text with editor keys (`Ctrl+A`, `Ctrl+E`, `Ctrl+U`, `Ctrl+K`, `Ctrl+Y`, `Ctrl+-`), insert newlines with `Ctrl+J`, navigate visual rows with `↑`/`↓`, and submit with `Enter`.
-- Candidate checks: `npm test -- extensions/rbf-question-form.test.ts --testTimeout 30000` and `npm run typecheck`. Tests include cell/payload/gesture cases and the native fullscreen dispatcher/custom-UI restoration. Real terminal/font/theme comfort still requires the documented human checks before delivery.
-- Global installation (after separately authorized verification/delivery): `cp ./extensions/rbf-question-form.ts ~/.pi/agent/extensions/rbf-question-form.ts`
-- Removal: `rm -f ~/.pi/agent/extensions/rbf-question-form.ts`
+- Candidate checks: `npm test -- extensions/rbf-question-form.test.ts extensions/lib/question-form.test.ts --testTimeout 30000` and `npm run typecheck`. Tests include cell/payload/gesture cases and the native fullscreen dispatcher/custom-UI restoration. Real terminal/font/theme comfort still requires the documented human checks before delivery.
+- Global installation (after separately authorized verification/delivery): `mkdir -p ~/.pi/agent/extensions/lib && cp ./extensions/rbf-question-form.ts ~/.pi/agent/extensions/rbf-question-form.ts && cp ./extensions/lib/question-form.ts ~/.pi/agent/extensions/lib/question-form.ts`
+- Removal: `rm -f ~/.pi/agent/extensions/rbf-question-form.ts`. Keep `lib/question-form.ts` while `rbf-agy` is installed, because AGY's questions use it too; delete it once `rbf-agy` is gone as well.
 
 ---
 
@@ -832,15 +833,17 @@ Local Pi provider extension that lets you use Google Antigravity (AGY) as the `a
 
 Pi sends AGY only the text you type. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
 
-The implementation consists of eight files:
+The implementation consists of ten files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
 - `extensions/lib/agy-acp.ts` — the JSON-RPC client over the child's stdin and stdout: frames, size limits, requests and notifications
 - `extensions/lib/agy-acp-session.ts` — the AGY session owner: open or resume a session, set and confirm model and effort, send one prompt, cancel, wake-ups, the stop sequence, and the user-facing messages
-- `extensions/lib/agy-acp-approval.ts` — the approval queue and dialog, AGY's questions, and the saved approval lines
+- `extensions/lib/agy-acp-approval.ts` — the approval queue and dialog, the one dialog lane AGY's approvals and questions share, and the saved approval and question lines
+- `extensions/lib/agy-acp-question.ts` — AGY's questions: reads AGY's form into questions, shows each at the end of AGY's reply, opens the question form on it, and builds the answer AGY gets
+- `extensions/lib/question-form.ts` — the question form itself, shared with `rbf-question-form` (pi-19), which needs this file too
 - `extensions/lib/agy-history.ts` — bounded capture, validation and drawing of AGY's saved command steps
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
 - `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, and the sanitizer that cleans every piece of AGY text before it is drawn or saved
-- `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command or its output
+- `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command or its output
 
 ## 🟠⋯ Capabilities & Behavior
 
@@ -864,7 +867,13 @@ The implementation consists of eight files:
 - **Tools run inside AGY**, not as Pi tool calls. A live line above the editor shows the command AGY is on and whether it is starting, running, or waiting for your approval.
 - **Approval dialog:** when AGY asks to run a command, Pi shows the whole command, its folder and any other parameter AGY sends with it (for example `IsDaemon: false`), paged when long, with `Reject once` focused and `Allow once` next to it. It leaves out AGY's own summary (`toolSummary`) and wait time (`WaitMsBeforeAsync`). Only Pi's own lines (`Run:`, `In:` and one line per parameter) start at the left edge: every row that continues one of AGY's values starts with 2 spaces, so AGY's text can't pose as one of them. A command over about 21,800 characters is rejected with `AGY sent a request Pi can't show safely, so Pi rejected it.`, since AGY sends it three times inside a request's 64 KiB. Esc rejects that one request and the turn continues. There is no "always allow". A request nobody answers is rejected after 15 minutes. Commands and file writes ask, and AGY reads files without asking. When AGY asks to run a command outside its own sandbox, the dialog is headed `AGY needs approval to run outside its sandbox` in place of `AGY needs approval`.
 - **Saved approval lines:** each answer is saved and shown again after a reload, for example `You allowed AGY to run ls -1 once.` or `You rejected AGY's request to run ls -1.` A request to run outside AGY's sandbox says so, for example `You allowed AGY to run touch out.txt once, outside its sandbox.`
-- **Questions:** AGY's own questions get an error reply, so AGY asks them in the chat: `AGY asked a question Pi can't show yet, so AGY asks it in the chat instead.`
+- **Questions:** when AGY asks you something, Pi adds the question to the end of AGY's reply and opens the question form under it, titled `Select Answer`, the same form Codex's questions get. Numbers pick an option, Tab adds a note to it, `W` writes in your own answer, Space ticks options on a several-choice question, and Enter answers. A text, number, yes/no, email, link or date question is typed in the form's field, and the field names the format it wants. AGY carries on with your answer in the same turn.
+  - **Stray keys can't answer:** the form takes no key until a second has passed with none pressed, so typing in the editor when it opens never answers AGY. A one-choice or yes/no question opens on an `Ask me in the chat` chip.
+  - **Esc, or `Ask me in the chat`, means "ask me in the chat":** nothing you picked is sent, and the saved line reads `You closed AGY's question. Nothing was sent, so AGY asks it in the chat instead.`
+  - **`C. /convo-is-very-best`** on a choice question does what Esc does, then sends `/convo-is-very-best`, with any text in the field, as your next message once AGY's run settles, so AGY re-checks its recommendation. The dim line `Sends after AGY's turn: …` shows it until then. Stopping the run puts it in the editor instead.
+  - **A question Pi can't show** (a link to open, a rule Pi can't check such as a pattern, more than 64 questions in one form, or a 9th question while 8 are open or waiting) goes to the chat with `AGY asked a question Pi can't show yet, so AGY asks it in the chat instead.` A question asked when the turn has stopped closes with `The turn stopped before you answered AGY's question.`
+  - **One dialog at a time:** approvals and questions take turns, in the order AGY asked, and the open form says how many wait behind it.
+  - **Saved:** each answer is saved and shown again after a reload, under `AGY asked:`.
 - **A message typed while AGY works** is refused: `AGY is busy. Your message was not sent. Wait for the current request to finish.` It stays in the Up-arrow history, and the turn goes on. Esc stops the turn.
 - **AGY's own commands:** a message that starts with an AGY command such as `/goal` is refused with nothing sent; reword it so it doesn't start with the command. Pi's own commands, `/compact` included, are handled by Pi.
 - **Text only:** an image is refused with `AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.`
@@ -909,40 +918,40 @@ The implementation consists of eight files:
 - **Stop notice:** after a verified clean stop, the widget and the line under an error read `AGY stopped, along with its subagents and background tasks.` When Pi can't verify the stop, it warns `AGY stop could not be verified. Commands it started may still be running.`
 
 ## 🟠⋯ Setup & Verification
-- Compile target is Pi 0.85.1; runtime target is Pi 1.6.0 TUI. The provider refuses to run on Pi older than 1.4.0.
-- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.6.0 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file and were run on 1.6.0.
+- Compile target is Pi 0.85.1; runtime target is Pi 1.6.1 TUI. The provider refuses to run on Pi older than 1.4.0.
+- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.6.1 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0 and 1.6.1 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file and were run on 1.6.1.
 - To run them from the repo root, give the tests an empty folder to work in first (they refuse to run without it), and put Pi's own `pi` on PATH: `rbf-agy.test.ts` fails without it, because it checks the error copies against the installed Pi's retry patterns. The actual-Pi file names the `pi` it starts at its top:
   ```sh
   export PI214_TEST_ROOT="$(mktemp -d)" PI_TELEMETRY=0 PATH="$HOME/Library/pnpm/bin:$PATH"
   ./node_modules/.bin/tsc --noEmit
-  ./node_modules/.bin/vitest run extensions/rbf-agy*.test.ts extensions/lib/agy-*.test.ts --exclude "**/rb-drive/**"
+  ./node_modules/.bin/vitest run extensions/rbf-agy*.test.ts extensions/lib/agy-*.test.ts extensions/lib/question-form.test.ts --exclude "**/rb-drive/**"
   ```
 
 ## 🟠⋯ Installation & Rollback
 
 ### 🟣⋯ Global Installation
-Install from the checkout this README came with. All eight files must match each other.
+Install from the checkout this README came with. All ten files must match each other.
 
 1. Finish or stop any active AGY turn in Pi, so no AGY child process is running.
 2. Back up any installed copies in `~/.pi/agent/extensions/`. `cp -n` never overwrites a backup, so a second install keeps the first backup:
    ```bash
    EXT=~/.pi/agent/extensions
    mkdir -p "$EXT/lib"
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
    ```
-3. Copy the eight files into place and check each one:
+3. Copy the ten files into place and check each one:
    ```bash
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
    ```
    Run it from the repo root, in the same shell as step 2. Every line must start with `ok`.
 4. Fully restart Pi.
 
 ### 🟣⋯ Rollback
-1. Remove the eight files. This restores nothing from the `.bak` files:
+1. Remove nine of the ten files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
    ```bash
    EXT=~/.pi/agent/extensions
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts; do command rm -f "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
    ```
 2. Fully restart Pi. Your saved messages stay readable. This puts Pi back to having no AGY provider, so nothing can send a message into a chat that started on ACP.
 
