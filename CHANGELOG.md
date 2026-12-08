@@ -6,6 +6,26 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.3 (2026-12-08)
+## 🟠⋯ Added for End Users
+- 2026-12-08 - feat | answer AGY's questions inside Pi, in the chat's question form: pick one or several of its options, write in your own, or answer text, number and yes/no fields; Esc hands the question back to the chat, and `C` has AGY re-check its recommendation (#pi-21.10)
+- 2026-12-08 - feat | type in the editor while AGY works without answering its question by accident: the form takes no key until a second has passed with none pressed, and a one-choice or yes/no question opens on `Ask me in the chat` (#pi-21.10)
+
+## 🟠⋯ Fixed for End Users
+- 2026-12-08 - fix | have the agent run `/convo-is-very-best` when you pick `C` in the question form, with your note after its steps; before, it got only the command's name (#pi-21.10, #pi-64)
+
+## 🟠⋯ Improved for End Users
+- 2026-12-08 - improve | keep each key beside its action in the question form's hint on a narrow pane, and tell your terminal Pi is waiting on you while the form is open (#pi-21.10)
+
+## 🟠⋯ 🚨 Breaking Changes
+- 2026-12-08 - change | the question form now needs `lib/question-form.ts` beside `rbf-question-form.ts`: install both, and keep the shared file while `rbf-agy` is installed (#pi-21.10)
+
+## 🟠⋯ Added for Builders
+- 2026-12-08 - feat (technical) | with `RBF_AGY_WIRE_LOG=1`, the wire log records each step of AGY's questions as `ask` events, with ids and counts only, never a question or an answer (#pi-21.10)
+- 2026-12-08 - improve (technical) | run the AGY storage check and actual-Pi cases on Pi 1.6.1 (#pi-21.10)
+
+---
+
 # 🔵⋯ v0.33.2 (2026-11-26)
 ## 🟠⋯ Added for End Users
 - 2026-11-26 - feat | change AGY's model or effort between turns and keep the same AGY conversation: AGY now runs through its ACP server, `agy acp`, and Pi confirms the model and effort AGY took before it sends (#pi-21.3)
