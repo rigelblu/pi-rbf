@@ -21,7 +21,8 @@ module.exports = function run(cfg) {
 	const waiters = new Map();
 	const wakes = { current: null }; // the wake scenario running after a turn, so a session/cancel can stop it
 	const wakeGo = require("node:path").join(require("node:path").dirname(cfg.release), "wake-go");
-	const ask = (id, method, params) => new Promise(resolve => { waiters.set(id, resolve); send({ jsonrpc: "2.0", id, method, params }); });
+	// A question is also logged by its tool call id, as a plain line a test can wait for: a screen's text repeats whenever Pi redraws it, and the log doesn't.
+	const ask = (id, method, params) => new Promise(resolve => { waiters.set(id, resolve); if (method === "elicitation/create") record({ questionAsked: params.toolCallId }); send({ jsonrpc: "2.0", id, method, params }); });
 	// One one-choice question, and one permission request for a command, as the scenarios below that hold several requests at once send them.
 	const oneQuestion = (sid, toolCallId) => ({
 		sessionId: sid, toolCallId, mode: "form", message: "The agent has a question.",

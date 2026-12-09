@@ -22,7 +22,7 @@ export interface NormalizedOption {
 
 export interface QuestionChip {
 	key: string;
-	type: "option" | "write-in" | "canned" | "chat";
+	type: "option" | "write-in" | "canned";
 	label: string;
 	fullText?: string;
 	cannedCommand?: string;
@@ -342,7 +342,7 @@ interface ChipTarget {
 
 function chipLabel(chip: QuestionChip, width: number): string {
 	if (visibleWidth(chip.label) + 4 <= width - 2 || chip.type === "option") return chip.label;
-	return chip.type === "chat" ? "Chat" : chip.key.toUpperCase();
+	return chip.key.toUpperCase();
 }
 
 /** `firstRow` is the screen row of the first chip row: below the top border, and any notice. */
@@ -825,7 +825,6 @@ export interface FormBehavior<R> {
 	/** What Enter ends the form with, or `undefined` to leave it open (it may move the focus first). */
 	enter(state: QuestionFormState): R | undefined;
 	dismiss: R;
-	beforeField?(state: QuestionFormState): void;
 	/** Space, or a click, on the lit chip. Returns whether it changed anything. */
 	tick?(state: QuestionFormState): boolean;
 	/** The form has no chips: the field is focused from the start and keeps the focus, so Tab, ↑ and Esc never move it to the chips. */
@@ -954,7 +953,6 @@ function createFormComponent<R>(
 
 	function openField(): void {
 		if (!behavior.view.field(state)) return;
-		behavior.beforeField?.(state);
 		state.focus = "notes";
 	}
 
@@ -1624,8 +1622,6 @@ export interface AgyFormConfig {
 	/** A yes/no question is `one` with two options. A `typed` question has no chips: its field is focused from the start. */
 	kind: "one" | "many" | "typed";
 	optionCount: number;
-	/** The form opens on a chip of Pi's own, `Ask me in the chat`, so a stray Enter answers nothing. A several-choice question has none. */
-	safeChip: boolean;
 	writeIn: boolean;
 	/** A typed question's field label, and the one that replaces it once `check` has refused a value. Each ends in its colon: the form adds the space before the text. */
 	fieldLabel?: string;
@@ -1655,8 +1651,7 @@ const TRY_AGAIN_MANY = "Try again: tick at least one with Space";
 function agyChips(config: AgyFormConfig): QuestionChip[] {
 	if (config.kind === "typed") return [];
 	const numbered = Array.from({ length: config.optionCount }, (_, i): NormalizedOption => ({ index: i, label: String(i + 1), fullText: String(i + 1) }));
-	const chips = buildChips(numbered).filter((chip) => config.writeIn || chip.type !== "write-in");
-	return config.safeChip ? [{ key: "", type: "chat", label: "Ask me in the chat" }, ...chips] : chips;
+	return buildChips(numbered).filter((chip) => config.writeIn || chip.type !== "write-in");
 }
 
 function agyView(config: AgyFormConfig, tryAgain: () => boolean, retry: () => boolean): FormView {
@@ -1669,8 +1664,6 @@ function agyView(config: AgyFormConfig, tryAgain: () => boolean, retry: () => bo
 		switch (type) {
 			case "write-in":
 				return { label: "Write in your answer: ", placeholder: "(required, press Tab or ↓ to type)", required: true, notes: false };
-			case "chat":
-				return { label: "Write in your answer: ", placeholder: "(press W, Tab or ↓ to type)", required: false, notes: false };
 			default:
 				return { label: "Add notes to selection: ", placeholder: "(optional, press Tab or ↓ to type)", required: false, notes: true };
 		}
@@ -1716,9 +1709,6 @@ export function createAgyQuestionFormComponent(
 		dismiss: { kind: "chat" },
 		keyDelayMs: config.keyDelayMs,
 		maxFieldBytes: config.maxFieldBytes,
-		beforeField(state) {
-			if (state.chips[state.selectedChipIndex]?.type === "chat") state.selectedChipIndex = state.chips.findIndex((chip) => chip.type === "write-in");
-		},
 		tick: config.kind === "many" ? (state) => {
 			const chip = state.chips[state.selectedChipIndex];
 			if (chip?.type !== "option") return false;
@@ -1735,7 +1725,6 @@ export function createAgyQuestionFormComponent(
 				return retry ? undefined : { kind: "typed", text };
 			}
 			const chip = state.chips[state.selectedChipIndex];
-			if (chip.type === "chat") return { kind: "chat" };
 			if (chip.type === "canned") return { kind: "challenge", ...(text ? { notes: text } : {}) };
 			if (config.kind === "many") {
 				if (chip.type === "write-in" && state.focus === "options" && !text) {

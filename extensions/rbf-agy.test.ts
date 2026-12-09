@@ -2093,7 +2093,7 @@ describe("pi-21.10 AGY question, one choice", () => {
 		const { h, message, presentQuestion, reply, record } = await answered({ kind: "pick", option: 2 });
 		expect(streamedText(message)).toBe(`I'll ask you now.\n\n${PART}\n\nThanks, 2.`);
 		expect(presentQuestion).toHaveBeenCalledTimes(1);
-		expect(presentQuestion.mock.calls[0][0]).toMatchObject({ title: "Select Answer", kind: "one", optionCount: 3, safeChip: true, writeIn: true });
+		expect(presentQuestion.mock.calls[0][0]).toMatchObject({ title: "Select Answer", kind: "one", optionCount: 3, writeIn: true });
 		expect(reply).toEqual({ action: "accept", content: { q1: "2" } });
 		expect(record.data).toMatchObject({ toolCallId: "call_q1", questions: ["What is your favourite colour?"], reply: "accept", reason: "answered", answers: { "0": { shown: "2. Red", value: { q1: "2" } } } });
 		expect(record.data.inputEntryId).toBe(h.entries.find(e => e.type === "message" && e.message.role === "user").id);
@@ -2174,8 +2174,8 @@ describe("pi-21.10 AGY question, one choice", () => {
 			expect(reply).toEqual({ action: "accept", content: { q1: "2", q2: ["2", "3"] } });
 			expect(streamedText(message)).toBe(`I'll ask you both questions now.\n\n${PART}\n\n${PART2}\n\nThanks.`);
 			expect(presentQuestion.mock.calls.map((call) => call[0])).toMatchObject([
-				{ title: "Select Answer (1 of 2)", kind: "one", optionCount: 3, safeChip: true, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
-				{ title: "Select Answer (2 of 2)", kind: "many", optionCount: 3, safeChip: false, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
+				{ title: "Select Answer (1 of 2)", kind: "one", optionCount: 3, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
+				{ title: "Select Answer (2 of 2)", kind: "many", optionCount: 3, writeIn: true, maxFieldBytes: 16384, keyDelayMs: 1000 },
 			]);
 			expect(record.data).toMatchObject({
 				toolCallId: "call_q2",
@@ -2590,18 +2590,18 @@ describe("pi-21.10 AGY question, typed fields and yes/no", () => {
 		expect((reply as any).content.ok).toBe(false);
 	});
 
-	it("opens each form with its label, its retry label and a check, and yes/no as a choice with two options and its safe chip", async () => {
+	it("opens each form with its label, its retry label and a check, and yes/no as a choice with two options", async () => {
 		const { presentQuestion } = await askTyped();
 		const configs = presentQuestion.mock.calls.map(call => call[0]);
-		expect(configs.map(config => [config.kind, config.optionCount, config.safeChip, config.writeIn, config.fieldLabel, config.retryLabel])).toEqual([
-			["typed", 0, false, false, "Your answer:", "Try again, type an answer:"],
-			["typed", 0, false, false, "Your answer, an email address:", "Try again, an email address:"],
-			["typed", 0, false, false, "Your answer, a whole number from 1 to 10:", "Try again, a whole number from 1 to 10:"],
-			["typed", 0, false, false, "Your answer, a number:", "Try again, a number:"],
-			["one", 2, true, false, undefined, undefined],
-			["typed", 0, false, false, "Your answer, a date, YYYY-MM-DD:", "Try again, a date, YYYY-MM-DD:"],
-			["typed", 0, false, false, "Your answer, a date and time, like 2026-12-06T14:30:00Z:", "Try again, a date and time, like 2026-12-06T14:30:00Z:"],
-			["typed", 0, false, false, "Your answer, a link, 5 to 40 characters:", "Try again, a link, 5 to 40 characters:"],
+		expect(configs.map(config => [config.kind, config.optionCount, config.writeIn, config.fieldLabel, config.retryLabel])).toEqual([
+			["typed", 0, false, "Your answer:", "Try again, type an answer:"],
+			["typed", 0, false, "Your answer, an email address:", "Try again, an email address:"],
+			["typed", 0, false, "Your answer, a whole number from 1 to 10:", "Try again, a whole number from 1 to 10:"],
+			["typed", 0, false, "Your answer, a number:", "Try again, a number:"],
+			["one", 2, false, undefined, undefined],
+			["typed", 0, false, "Your answer, a date, YYYY-MM-DD:", "Try again, a date, YYYY-MM-DD:"],
+			["typed", 0, false, "Your answer, a date and time, like 2026-12-06T14:30:00Z:", "Try again, a date and time, like 2026-12-06T14:30:00Z:"],
+			["typed", 0, false, "Your answer, a link, 5 to 40 characters:", "Try again, a link, 5 to 40 characters:"],
 		]);
 		expect(configs.map(config => config.title)).toEqual(Array.from({ length: 8 }, (_, i) => `Select Answer (${i + 1} of 8)`));
 		expect(configs[2].check!("11")).toBe(false);
@@ -3018,7 +3018,7 @@ describe("pi-21.3 ACP error copies", () => {
 			const config = agyFormConfig(form.form, i, () => 2);
 			rows.push(config.title, ...[config.fieldLabel, config.retryLabel].filter((text): text is string => text !== undefined));
 			for (const width of [80, 40]) {
-				// A fresh form for each run of keys: Enter on the safe chip ends a form, and one that has ended draws nothing.
+				// A fresh form for each run of keys: Enter on a lit chip ends a form, and one that has ended draws nothing.
 				for (const keys of [[], ["\r"], ["\t"], ["\t", "x"], ["\t", "x", "\r"], ["2"], ["c"], ["w"], ["2", " "], ["x", "\r"], ["x", "\r", "x"]]) {
 					const comp = createAgyQuestionFormComponent({ ...config, keyDelayMs: 0 }, { mode: "fullscreen", requestRender() { } } as any, theme, () => { });
 					for (const key of keys) comp.handleInput(key);
@@ -3055,7 +3055,7 @@ describe("pi-21.3 ACP error copies", () => {
 
 	it("covers every kind of form's words: the labels, the retry lines and the hints are in the list", () => {
 		const copy = questionCopies().join("\n");
-		for (const word of ["Try again: tick at least one with Space", "Try again, a whole number from 1 to 10:", "Try again, type an answer:", "Try again, an email address:", "[Enter] answer · [Esc] ask in chat", "[Tab/↑ top] choices", "[Esc] clear", "Ask me in the chat", "AGY asked, but your answer didn't reach AGY:"]) expect(copy, word).toContain(word);
+		for (const word of ["Try again: tick at least one with Space", "Try again, a whole number from 1 to 10:", "Try again, type an answer:", "Try again, an email address:", "[Enter] answer · [Esc] ask in chat", "[Tab/↑ top] choices", "[Esc] clear", "Add notes to selection:", "[Tab/↓] notes", "AGY asked, but your answer didn't reach AGY:"]) expect(copy, word).toContain(word);
 	});
 
 	it("uses the brief's wording for the lines it names, character for character", () => {

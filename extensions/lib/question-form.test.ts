@@ -18,8 +18,8 @@ import {
 const theme: any = { fg: (_: string, text: string) => text, bold: (text: string) => text };
 const plain = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
 
-const oneChoice = (over: Partial<AgyFormConfig> = {}): AgyFormConfig => ({ title: "Select Answer (1 of 2)", kind: "one", optionCount: 3, safeChip: true, writeIn: true, maxFieldBytes: AGY_FIELD_MAX_BYTES, keyDelayMs: 0, ...over });
-const manyChoices = (over: Partial<AgyFormConfig> = {}): AgyFormConfig => oneChoice({ title: "Select Answer (2 of 2)", kind: "many", safeChip: false, ...over });
+const oneChoice = (over: Partial<AgyFormConfig> = {}): AgyFormConfig => ({ title: "Select Answer (1 of 2)", kind: "one", optionCount: 3, writeIn: true, maxFieldBytes: AGY_FIELD_MAX_BYTES, keyDelayMs: 0, ...over });
+const manyChoices = (over: Partial<AgyFormConfig> = {}): AgyFormConfig => oneChoice({ title: "Select Answer (2 of 2)", kind: "many", ...over });
 
 function agyForm(config: AgyFormConfig = oneChoice(), mode = "regular") {
 	const done = vi.fn<(result: AgyFormResult) => void>();
@@ -35,41 +35,39 @@ function agyForm(config: AgyFormConfig = oneChoice(), mode = "regular") {
 
 describe("AGY mode: layout", () => {
 	// Cell for cell the form's rows in `rb-drive/projects/v0.x/06_plan-execute/screen-designs/pi-21.10/renders-text` (renders 01 and 05).
-	it("draws render 01 at 80 columns: the chat chip, two chip rows, the field and the hint wrapped between groups", () => {
+	it("draws the one-choice form at 80 columns: chip 1 lit, all chips on one row, the notes field and a hint with Esc at its end", () => {
 		expect(agyForm().text(80)).toBe([
 			"─ Select Answer (1 of 2) ───────────────────────────────────────────────────────",
-			"    Ask me in the chat     [ 1 ]   [ 2 ]   [ 3 ]",
-			"  [ C. /convo-is-very-best ]   [ W. Write-in ]",
+			"    1     [ 2 ]   [ 3 ]   [ C. /convo-is-very-best ]   [ W. Write-in ]",
 			"",
-			"  Write in your answer: (press W, Tab or ↓ to type)",
+			"  Add notes to selection: (optional, press Tab or ↓ to type)",
 			"",
-			"  [1-3, C, W / ←→] select · [Tab/↓] write in · [Enter] answer",
-			"  [Esc] ask in chat",
+			"  [1-3, C, W / ←→] select · [Tab/↓] notes · [Enter] answer · [Esc] ask in chat",
 			"────────────────────────────────────────────────────────────────────────────────",
 		].join("\n"));
 	});
 
-	it("draws render 01 at 40 columns: the chips wrap as pi-19's do and the hint breaks only between groups", () => {
+	it("draws the one-choice form at 40 columns: the chips wrap as pi-19's do and the hint breaks only between groups", () => {
 		expect(agyForm().text(40)).toBe([
 			"─ Select Answer (1 of 2) ───────────────",
-			"    Ask me in the chat     [ 1 ]   [ 2 ]",
-			"  [ 3 ]   [ C. /convo-is-very-best ]",
+			"    1     [ 2 ]   [ 3 ]",
+			"  [ C. /convo-is-very-best ]",
 			"  [ W. Write-in ]",
 			"",
-			"  Write in your answer: (press W, Tab",
-			"  or ↓ to type)",
+			"  Add notes to selection: (optional,",
+			"  press Tab or ↓ to type)",
 			"",
 			"  [1-3, C, W / ←→] select",
-			"  [Tab/↓] write in · [Enter] answer",
+			"  [Tab/↓] notes · [Enter] answer",
 			"  [Esc] ask in chat",
 			"────────────────────────────────────────",
 		].join("\n"));
 	});
 
-	it("draws the yes/no form of render 05: no write-in chip, no field, a shorter hint", () => {
+	it("draws the yes/no form: chip 1 lit, no write-in chip, no field, a shorter hint", () => {
 		expect(agyForm(oneChoice({ title: "Select Answer", optionCount: 2, writeIn: false })).text(80)).toBe([
 			"─ Select Answer ────────────────────────────────────────────────────────────────",
-			"    Ask me in the chat     [ 1 ]   [ 2 ]   [ C. /convo-is-very-best ]",
+			"    1     [ 2 ]   [ C. /convo-is-very-best ]",
 			"",
 			"  [1-2, C / ←→] select · [Enter] answer · [Esc] ask in chat",
 			"────────────────────────────────────────────────────────────────────────────────",
@@ -87,7 +85,7 @@ describe("AGY mode: layout", () => {
 	});
 
 	it("adds Click / to the hint when the mouse is on, as pi-19's form does", () => {
-		expect(agyForm(oneChoice(), "fullscreen").text(80)).toContain("[Click / 1-3, C, W / ←→] select · [Tab/↓] write in");
+		expect(agyForm(oneChoice(), "fullscreen").text(80)).toContain("[Click / 1-3, C, W / ←→] select · [Tab/↓] notes");
 	});
 
 	it("keeps every row inside the width at 80, 40 and 20 columns", () => {
@@ -104,11 +102,11 @@ describe("AGY mode: layout", () => {
 // ─── AGY mode: its keys ──────────────────────────────────────────────────────
 
 describe("AGY mode: keys", () => {
-	it("opens with Ask me in the chat lit, so a stray Enter answers nothing AGY offered", () => {
+	it("opens with chip 1 lit, as pi-19's form does, so Enter picks option 1", () => {
 		const form = agyForm();
-		expect(form.rows(80)[1]).toMatch(/^ {4}Ask me in the chat {5}\[ 1 \]/);
+		expect(form.rows(80)[1]).toMatch(/^ {4}1 {5}\[ 2 \]/);
 		form.press("\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "chat" }]]);
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
 	});
 
 	it("returns the number picked, counted from 1, with Enter", () => {
@@ -117,9 +115,17 @@ describe("AGY mode: keys", () => {
 		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 2 }]]);
 	});
 
-	it("lights W from the chat chip with Tab, and returns the typed text as the answer", () => {
+	it("keeps chip 1 lit when Tab opens the field, and returns the typed text as option 1's note", () => {
 		const form = agyForm();
 		form.press("\t");
+		form.type("kiwi");
+		form.press("\r");
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1, other: "kiwi" }]]);
+	});
+
+	it("lights W with its key, and returns the typed text as the answer with no pick", () => {
+		const form = agyForm();
+		form.press("w");
 		form.type("kiwi");
 		form.press("\r");
 		expect(form.done.mock.calls).toEqual([[{ kind: "other", text: "kiwi" }]]);
@@ -192,22 +198,19 @@ describe("AGY mode: keys", () => {
 		expect(form.done.mock.calls).toEqual([[{ kind: "chat" }]]);
 	});
 
-	it("moves the lit chip with the arrow keys across the chat chip and C", () => {
+	it("moves the lit chip with the arrow keys, and stops at the first chip", () => {
 		const form = agyForm();
 		form.press("\x1b[C", "\x1b[C", "\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 2 }]]);
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 3 }]]);
+		const first = agyForm();
+		first.press("\x1b[D", "\r");
+		expect(first.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
 	});
 
 	it("has no write-in chip, no Tab target, and ignores W when the question offers no write-in", () => {
 		const form = agyForm(oneChoice({ optionCount: 2, writeIn: false }));
 		form.press("w", "\t");
 		form.type("x");
-		form.press("\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "chat" }]]);
-	});
-
-	it("takes a choice shape with no safe chip as pi-19's form does: the first number is lit", () => {
-		const form = agyForm(oneChoice({ safeChip: false }));
 		form.press("\r");
 		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
 	});
@@ -262,7 +265,7 @@ describe("AGY mode: several choices", () => {
 		].join("\n"));
 	});
 
-	it("has no Ask me in the chat chip, so chip 1 is lit when it opens and Enter on it answers nothing", () => {
+	it("opens on chip 1, and Enter on it answers nothing", () => {
 		const form = agyForm(manyChoices());
 		expect(form.text(80)).not.toContain("Ask me in the chat");
 		expect(form.rows(80)[1]).toMatch(/^ {4}1 {5}\[ 2 \]/);
@@ -473,15 +476,14 @@ describe("AGY mode: keys and shapes that change nothing", () => {
 		expect(many.done.mock.calls).toEqual([[{ kind: "many", options: [1] }]]);
 	});
 
-	it("shows Chat for Ask me in the chat on a pane too narrow for its label, and the label from 24 columns", () => {
+	it("shows C and W by their letters on a pane too narrow for their labels, and the labels from 28 and 17 columns", () => {
 		const text = (width: number) => agyForm().rows(width).join("\n");
-		expect(text(80)).toContain("Ask me in the chat");
-		expect(text(24)).toContain("Ask me in the chat");
-		for (const width of [23, 20]) {
-			expect(text(width), String(width)).toContain("Chat");
-			expect(text(width), String(width)).not.toContain("Ask me");
-		}
-		expect(agyForm().rows(20)[1].trim().startsWith("Chat")).toBe(true);
+		expect(text(28)).toContain("[ C. /convo-is-very-best ]");
+		expect(text(27)).toContain("[ C ]");
+		expect(text(27)).not.toContain("convo-is-very-best");
+		expect(text(17)).toContain("[ W. Write-in ]");
+		expect(text(16)).toContain("[ W ]");
+		expect(text(16)).not.toContain("Write-in ]");
 	});
 });
 
@@ -490,7 +492,7 @@ describe("AGY mode: keys and shapes that change nothing", () => {
 describe("AGY mode: a typed question", () => {
 	const wholeNumber = (text: string) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 10;
 	const typedConfig = (over: Partial<AgyFormConfig> = {}): AgyFormConfig => ({
-		title: "Select Answer", kind: "typed", optionCount: 0, safeChip: false, writeIn: false,
+		title: "Select Answer", kind: "typed", optionCount: 0, writeIn: false,
 		fieldLabel: "Your answer, a whole number from 1 to 10:", retryLabel: "Try again, a whole number from 1 to 10:", check: wholeNumber,
 		maxFieldBytes: AGY_FIELD_MAX_BYTES, keyDelayMs: 0, ...over,
 	});
@@ -684,7 +686,7 @@ describe("AGY mode: the quiet second", () => {
 	afterEach(() => { vi.useRealTimers(); });
 	const quiet = (over: Partial<AgyFormConfig> = {}) => oneChoice({ keyDelayMs: 1000, ...over });
 	const chipsRow = (form: ReturnType<typeof agyForm>) => form.rows(80)[1];
-	const CHIPS = ["[ Ask me in the chat ]", "[ 1 ]", "[ 2 ]", "[ 3 ]", "[ C. /convo-is-very-best ]", "[ W. Write-in ]"];
+	const CHIPS = ["[ 1 ]", "[ 2 ]", "[ 3 ]", "[ C. /convo-is-very-best ]", "[ W. Write-in ]"];
 	const event = (p: { x: number; y: number; width: number; height: number }, type: string, button = "left") => ({ ...p, type, button, screenX: p.x, screenY: p.y, shift: false, alt: false, ctrl: false }) as any;
 	const at = (form: ReturnType<typeof agyForm>, label: string) => {
 		const lines = form.rows(80);
@@ -701,10 +703,10 @@ describe("AGY mode: the quiet second", () => {
 		const unarmed = form.text(80);
 		for (const chip of CHIPS) expect(unarmed).toContain(chip);
 		vi.advanceTimersByTime(1000);
-		expect(form.text(80)).toBe(unarmed.replace("  [ Ask me in the chat ]   [ 1 ]", "    Ask me in the chat     [ 1 ]"));
+		expect(form.text(80)).toBe(unarmed.replace("  [ 1 ]   [ 2 ]", "    1     [ 2 ]"));
 	});
 
-	it("drops 2 and Enter before 1000 ms pass, each restarting the second, then lights Ask me in the chat and redraws", () => {
+	it("drops 2 and Enter before 1000 ms pass, each restarting the second, then lights chip 1 and redraws, and Enter picks option 1", () => {
 		const form = agyForm(quiet());
 		vi.advanceTimersByTime(999);
 		form.press("2");
@@ -712,15 +714,31 @@ describe("AGY mode: the quiet second", () => {
 		form.press("\r");
 		vi.advanceTimersByTime(999);
 		expect(form.done).not.toHaveBeenCalled();
-		expect(chipsRow(form)).toContain("[ Ask me in the chat ]");
+		expect(chipsRow(form)).toContain("[ 1 ]");
 		expect(chipsRow(form)).toContain("[ 2 ]");
 		form.tui.requestRender.mockClear();
 		vi.advanceTimersByTime(1);
 		expect(form.tui.requestRender).toHaveBeenCalledTimes(1);
-		expect(chipsRow(form)).not.toContain("[ Ask me in the chat ]");
-		expect(chipsRow(form)).toContain("Ask me in the chat");
+		expect(chipsRow(form)).not.toContain("[ 1 ]");
+		expect(chipsRow(form)).toMatch(/^ {4}1 {5}\[ 2 \]/);
 		form.press("\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "chat" }]]);
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
+	});
+
+	it("takes Enter after the second as a pick of option 1 on a single-choice question, and the Enter inside it as nothing", () => {
+		const form = agyForm(quiet());
+		form.press("\r");
+		expect(form.done).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(999);
+		form.press("\r");
+		expect(form.done).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1000);
+		form.press("\r");
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
+		const yesNo = agyForm(quiet({ optionCount: 2, writeIn: false }));
+		vi.advanceTimersByTime(1000);
+		yesNo.press("\r");
+		expect(yesNo.done.mock.calls, "a yes/no question opens on its first option too").toEqual([[{ kind: "pick", option: 1 }]]);
 	});
 
 	it("takes 2 then Enter as a pick once the second has passed", () => {
@@ -730,13 +748,13 @@ describe("AGY mode: the quiet second", () => {
 		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 2 }]]);
 	});
 
-	it("takes Tab, kiwi, Enter from Ask me in the chat as a write-in once the second has passed", () => {
+	it("takes Tab, kiwi, Enter from chip 1 as option 1's note once the second has passed", () => {
 		const form = agyForm(quiet());
 		vi.advanceTimersByTime(1000);
 		form.press("\t");
 		form.type("kiwi");
 		form.press("\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "other", text: "kiwi" }]]);
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1, other: "kiwi" }]]);
 	});
 
 	it("drops a typed sentence whole when each key comes inside the second, whatever the keys would have meant", () => {
@@ -744,14 +762,14 @@ describe("AGY mode: the quiet second", () => {
 		for (const key of "c w 2 h l\t\r\x1b") { form.press(key); vi.advanceTimersByTime(200); }
 		expect(form.done).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(799);
-		expect(chipsRow(form)).toContain("[ Ask me in the chat ]");
+		expect(chipsRow(form)).toContain("[ 1 ]");
 		vi.advanceTimersByTime(1);
-		expect(chipsRow(form)).not.toContain("[ Ask me in the chat ]");
+		expect(chipsRow(form)).not.toContain("[ 1 ]");
 		form.press("\r");
-		expect(form.done.mock.calls).toEqual([[{ kind: "chat" }]]);
+		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 1 }]]);
 	});
 
-	it("arms a several-choice question with its first chip lit, and has no safe chip", () => {
+	it("arms a several-choice question with its first chip lit", () => {
 		const form = agyForm(manyChoices({ keyDelayMs: 1000 }));
 		expect(chipsRow(form)).toContain("[ 1 ]");
 		expect(form.text(80)).not.toContain("Ask me in the chat");
@@ -789,9 +807,9 @@ describe("AGY mode: the quiet second", () => {
 			vi.advanceTimersByTime(600);
 			expect(form.comp.handleMouse!(event(at(form, "[ 2 ]"), "move", "none"))).toBeUndefined();
 			vi.advanceTimersByTime(399);
-			expect(chipsRow(form)).toContain("[ Ask me in the chat ]");
+			expect(chipsRow(form)).toContain("[ 1 ]");
 			vi.advanceTimersByTime(1);
-			expect(chipsRow(form)).not.toContain("[ Ask me in the chat ]");
+			expect(chipsRow(form)).not.toContain("[ 1 ]");
 		});
 
 		it("restarts the second for a wheel turn, and leaves the turn to Pi", () => {
@@ -799,9 +817,9 @@ describe("AGY mode: the quiet second", () => {
 			vi.advanceTimersByTime(600);
 			expect(form.comp.handleMouse!({ ...event(at(form, "[ 2 ]"), "wheel", "none"), wheelDelta: 3 })).toBeUndefined();
 			vi.advanceTimersByTime(999);
-			expect(chipsRow(form)).toContain("[ Ask me in the chat ]");
+			expect(chipsRow(form)).toContain("[ 1 ]");
 			vi.advanceTimersByTime(1);
-			expect(chipsRow(form)).not.toContain("[ Ask me in the chat ]");
+			expect(chipsRow(form)).not.toContain("[ 1 ]");
 		});
 	});
 
@@ -817,7 +835,7 @@ describe("AGY mode: the quiet second", () => {
 	it("takes keys at once, with no timer and chip lit in its first render, when keyDelayMs is 0", () => {
 		const form = agyForm(oneChoice({ keyDelayMs: 0 }));
 		expect(vi.getTimerCount()).toBe(0);
-		expect(chipsRow(form)).not.toContain("[ Ask me in the chat ]");
+		expect(chipsRow(form)).not.toContain("[ 1 ]");
 		form.press("2", "\r");
 		expect(form.done.mock.calls).toEqual([[{ kind: "pick", option: 2 }]]);
 	});
