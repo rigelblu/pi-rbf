@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.4 (2026-12-08)
+## 🟠⋯ Improved for End Users
+- 2026-12-08 - improve | answer AGY's one-choice and yes/no questions with one fewer key: the form opens on option 1, as Codex's does, without the `Ask me in the chat` chip. Esc still hands the question to the chat, and the quiet second still keeps your typing from answering (#pi-21.10)
+
+## 🟠⋯ Changed for Builders
+- 2026-12-08 - builders | tested on Pi 1.8.0: the type check and the AGY and question-form tests pass on it. The test-only storage check still allows only Pi 1.6.0 and 1.6.1, and stops on 1.8.0 until its recipe is revalidated (#pi-21.10)
+
+---
+
 # 🔵⋯ v0.33.3 (2026-12-08)
 ## 🟠⋯ Added for End Users
 - 2026-12-08 - feat | answer AGY's questions inside Pi, in the chat's question form: pick one or several of its options, write in your own, or answer text, number and yes/no fields; Esc hands the question back to the chat, and `C` has AGY re-check its recommendation (#pi-21.10)
