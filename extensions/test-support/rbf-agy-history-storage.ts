@@ -14,8 +14,8 @@ const target = readFileSync(executable, "utf8").split("# cmd-shim-target=")[1]?.
 if (!target) throw new Error("Cannot resolve current Pi package");
 const packageRoot = dirname(dirname(dirname(realpathSync(target))));
 const runtime = await import(pathToFileURL(join(packageRoot, "dist/core/session-manager.js")).href);
-// Pi 1.5.0, 1.6.0 and 1.6.1 drop an entry whose write failed (changelog #11460; session-manager.js _appendEntry).
-if (!["1.6.0", "1.6.1"].includes(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version)) throw new Error("Revalidate actual-host recipe for this new Pi version");
+// Pi 1.5.0, 1.6.0 and 1.6.1 drop an entry whose write failed (changelog #11460; session-manager.js _appendEntry); 1.8.0 rethrows the error, and the checks below still hold.
+if (!["1.6.0", "1.6.1", "1.8.0"].includes(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version)) throw new Error("Revalidate actual-host recipe for this new Pi version");
 const sm = runtime.SessionManager.create(root, root), inputEntryId = sm.appendMessage({ role: "user", content: "Inspect previously reported work", timestamp: Date.now() });
 const activity = (toolCallId: string, extra: Partial<AgyAcpActivityInput> = {}): AgyAcpActivityInput => ({ piSessionId: sm.getSessionId(), inputEntryId, acpSessionId: "storage-acp", toolCallId, name: "run_command", kind: "execute", title: "printf hello", state: "completed", command: "printf hello", ...extra });
 const guard: AgyHistoryGuard<AgyAcpActivityObservation> = { assertCurrent() {}, entries: () => sm.getBranch(), leafId: () => sm.getLeafId(), fingerprint: entries => JSON.stringify(entries), expectedFingerprint: JSON.stringify(sm.getBranch()), append: (type, data) => sm.appendCustomEntry(type, data) };

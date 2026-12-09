@@ -919,7 +919,7 @@ The implementation consists of ten files:
 
 ## 🟠⋯ Setup & Verification
 - Compile target is Pi 0.85.1; runtime target is Pi 1.6.1 TUI, and v0.33.4's tests also pass on Pi 1.8.0. The provider refuses to run on Pi older than 1.4.0.
-- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.6.1 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0 and 1.6.1 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file and were run on 1.6.1, and for v0.33.4 on 1.8.0.
+- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.6.1 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0, 1.6.1 and 1.8.0 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file and were run on 1.6.1, and for v0.33.4 on 1.8.0.
 - To run them from the repo root, give the tests an empty folder to work in first (they refuse to run without it), and put Pi's own `pi` on PATH: `rbf-agy.test.ts` fails without it, because it checks the error copies against the installed Pi's retry patterns. The actual-Pi file names the `pi` it starts at its top:
   ```sh
   export PI214_TEST_ROOT="$(mktemp -d)" PI_TELEMETRY=0 PATH="$HOME/Library/pnpm/bin:$PATH"
