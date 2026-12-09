@@ -341,14 +341,14 @@ export function agyFormConfig(form: AgyQuestionForm, index: number, waiting?: ()
 	switch (question.kind) {
 		case "one":
 		case "many":
-			return { ...common, kind: question.kind, optionCount: question.options.length, safeChip: question.kind === "one", writeIn: question.otherKey !== undefined };
+			return { ...common, kind: question.kind, optionCount: question.options.length, writeIn: question.otherKey !== undefined };
 		case "yesno":
-			return { ...common, kind: "one", optionCount: 2, safeChip: true, writeIn: false };
+			return { ...common, kind: "one", optionCount: 2, writeIn: false };
 		default: {
 			const { phrase, check } = typedField(question);
 			// A field that's empty after trimming always fails, whatever the schema says.
 			return {
-				...common, kind: "typed", optionCount: 0, safeChip: false, writeIn: false,
+				...common, kind: "typed", optionCount: 0, writeIn: false,
 				fieldLabel: phrase ? `Your answer, ${phrase}:` : "Your answer:",
 				retryLabel: phrase ? `Try again, ${phrase}:` : "Try again, type an answer:",
 				check: (text) => text !== "" && check(text),

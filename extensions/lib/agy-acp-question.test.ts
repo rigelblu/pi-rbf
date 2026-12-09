@@ -342,12 +342,12 @@ describe("agyFormConfig on a typed question", () => {
 	const typed = (prop: Record<string, unknown>) => agyFormConfig(formOf(withProps({ a: { title: "T?", ...prop } })), 0);
 	const check = (prop: Record<string, unknown>) => typed(prop).check!;
 
-	it("opens a typed form with no options, no safe chip, no write-in and its own labels", () => {
-		expect(typed({ type: "string" })).toMatchObject({ kind: "typed", optionCount: 0, safeChip: false, writeIn: false, fieldLabel: "Your answer:", retryLabel: "Try again, type an answer:", keyDelayMs: 1000 });
+	it("opens a typed form with no options, no write-in and its own labels", () => {
+		expect(typed({ type: "string" })).toMatchObject({ kind: "typed", optionCount: 0, writeIn: false, fieldLabel: "Your answer:", retryLabel: "Try again, type an answer:", keyDelayMs: 1000 });
 	});
 
-	it("opens a yes/no question as a choice of two with the safe chip and no write-in", () => {
-		expect(typed({ type: "boolean" })).toMatchObject({ kind: "one", optionCount: 2, safeChip: true, writeIn: false });
+	it("opens a yes/no question as a choice of two with no write-in", () => {
+		expect(typed({ type: "boolean" })).toMatchObject({ kind: "one", optionCount: 2, writeIn: false });
 		expect(typed({ type: "boolean" }).check).toBeUndefined();
 	});
 
@@ -792,14 +792,14 @@ describe("agyFormConfig", () => {
 		expect(agyFormConfig(two, 1).title).toBe("Select Answer (2 of 2)");
 	});
 
-	it("opens a choice on the safe chip, offers the write-in only with a <key>_other, and counts the options", () => {
-		expect(agyFormConfig(formOf(CAPTURED), 0)).toMatchObject({ kind: "one", optionCount: 3, safeChip: true, writeIn: true });
-		expect(agyFormConfig(formOf(withProps({ a: colour() })), 0)).toMatchObject({ safeChip: true, writeIn: false });
+	it("opens a choice, offers the write-in only with a <key>_other, and counts the options", () => {
+		expect(agyFormConfig(formOf(CAPTURED), 0)).toMatchObject({ kind: "one", optionCount: 3, writeIn: true });
+		expect(agyFormConfig(formOf(withProps({ a: colour() })), 0)).toMatchObject({ kind: "one", writeIn: false });
 	});
 
-	it("opens several choices with no safe chip, and counts their options", () => {
-		expect(agyFormConfig(formOf(CAPTURED_TWO), 1)).toMatchObject({ title: "Select Answer (2 of 2)", kind: "many", optionCount: 3, safeChip: false, writeIn: true });
-		expect(agyFormConfig(formOf(withProps({ a: FRUITS })), 0)).toMatchObject({ kind: "many", safeChip: false, writeIn: false });
+	it("opens several choices, and counts their options", () => {
+		expect(agyFormConfig(formOf(CAPTURED_TWO), 1)).toMatchObject({ title: "Select Answer (2 of 2)", kind: "many", optionCount: 3, writeIn: true });
+		expect(agyFormConfig(formOf(withProps({ a: FRUITS })), 0)).toMatchObject({ kind: "many", writeIn: false });
 	});
 
 	it("gives every question of a form the one-second quiet second", () => {
@@ -953,14 +953,14 @@ describe("agyFormPresenter", () => {
 				await vi.advanceTimersByTimeAsync(0);
 				expect(components, `question ${index + 1} opened`).toHaveLength(index + 1);
 				const component = components[index];
-				expect(chipsRow(component), `question ${index + 1} has no chip lit`).toContain("[ Ask me in the chat ]");
+				expect(chipsRow(component), `question ${index + 1} has no chip lit`).toContain("[ 1 ]");
 				component.handleInput("\r");
 				component.handleInput(answer);
 				await vi.advanceTimersByTimeAsync(999);
-				expect(chipsRow(component), `question ${index + 1} still has no chip lit`).toContain("[ Ask me in the chat ]");
+				expect(chipsRow(component), `question ${index + 1} still has no chip lit`).toContain("[ 1 ]");
 				expect(components, "nothing answered").toHaveLength(index + 1);
 				await vi.advanceTimersByTimeAsync(1);
-				expect(chipsRow(component)).not.toContain("[ Ask me in the chat ]");
+				expect(chipsRow(component)).not.toContain("[ 1 ]");
 				component.handleInput(answer);
 				component.handleInput("\r");
 			}
