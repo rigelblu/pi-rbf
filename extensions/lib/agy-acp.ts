@@ -7,7 +7,8 @@ import { wireLog, wireLogOn } from "./agy-wire-log.js";
 export const ACP_BOUNDS = {
 	/** AGY sends each tool output twice (`rawOutput.output` and the text content), so one ~1 MB output is a ~2 MB frame. Same ceiling as the CLI route's 1 MiB per output. */
 	MAX_FRAME_BYTES: 2 * 1024 * 1024,
-	MAX_OUTBOUND_BYTES: 4 * 1024 * 1024,
+	/** 42 MiB: AGY takes 30 MiB of images per message, which is 40 MiB as base64, plus the largest escaped text (#pi-21.13, grill Q2). */
+	MAX_OUTBOUND_BYTES: 42 * 1024 * 1024,
 	REQUEST_TIMEOUT_MS: 30_000,
 	MAX_INBOUND_REQUESTS: 32,
 } as const;

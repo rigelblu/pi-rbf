@@ -75,6 +75,8 @@ export interface AcpOwnerRequestHandlers {
 	/** An `AcpReply` goes out as it is, and so does an `AcpRpcError` it throws. `undefined`, or any other throw, answers `Pi could not show the question`. */
 	question?(params: any, id: RpcId): AcpReply | undefined | void | Promise<AcpReply | undefined | void>;
 }
+export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
+const promptBlocks = (input: string | readonly AcpPromptBlock[]): readonly AcpPromptBlock[] => typeof input === "string" ? [{ type: "text", text: input }] : input;
 export interface AcpPromptResult { stopReason: string; /** AGY changed model or thinking level during this turn, and no call of Pi's explains it. */ diverged: boolean; usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number } | undefined }
 export type AcpState = "idle" | "prompting" | "waking" | "ineligible" | "retired";
 /** How a wake turn ended: AGY went quiet, or Pi cancelled it (Esc). */
@@ -519,8 +521,8 @@ export class AcpOwner {
 	}
 
 	/** Checks that the `session/prompt` frame fits under the outbound byte cap before dispatch evidence is written. */
-	checkPromptSize(text: string, maxOutboundBytes?: number): void {
-		this.client.checkOutboundSize("session/prompt", { sessionId: this.acpSessionId, prompt: [{ type: "text", text }] }, maxOutboundBytes);
+	checkPromptSize(input: string | readonly AcpPromptBlock[], maxOutboundBytes?: number): void {
+		this.client.checkOutboundSize("session/prompt", { sessionId: this.acpSessionId, prompt: promptBlocks(input) }, maxOutboundBytes);
 	}
 
 	/** Sends `session/cancel` for the running turn if one is in flight. */
@@ -529,7 +531,7 @@ export class AcpOwner {
 	}
 
 	/** Sends one `session/prompt`. Resolves with AGY's own result; rejects on connection loss or cancel grace timeout (the outcome is then unknown). */
-	async prompt(text: string, handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
+	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
 		if (this._state !== "idle") throw new AcpLostError("not idle");
 		this._state = "prompting";
 		this.turnOpen = true;
@@ -541,7 +543,7 @@ export class AcpOwner {
 		let cancelTimer: ReturnType<typeof setTimeout> | undefined;
 		let onAbort: (() => void) | undefined;
 		try {
-			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: [{ type: "text", text }] }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes });
+			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: promptBlocks(input) }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes });
 			const result = await new Promise<any>((resolve, reject) => {
 				let settled = false;
 				const done = (fn: () => void) => {
