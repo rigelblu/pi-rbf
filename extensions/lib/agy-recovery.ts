@@ -49,10 +49,11 @@ export function historyFingerprint(entries: readonly any[]): string { return bra
 const mismatch = (): never => { throw new RecoveryError("mismatch"); };
 const isString = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const digest = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
-function textOnly(e: any): boolean {
-	const content = e?.message?.content;
-	return typeof content === "string" || (Array.isArray(content) && content.every((c: any) => c?.type === "text" && typeof c.text === "string"));
+/** What a user message that was sent to AGY may hold: text and image blocks. `userPrompt` (rbf-agy.ts) refuses anything else before sending, so a saved chain holding another block was never sent. */
+export function isSendableContent(content: unknown): boolean {
+	return typeof content === "string" || (Array.isArray(content) && content.every((c: any) => (c?.type === "text" && typeof c.text === "string") || (c?.type === "image" && typeof c.mimeType === "string" && typeof c.data === "string")));
 }
+const sentContent = (e: any) => isSendableContent(e?.message?.content);
 
 // Read raw bytes, not Pi's forgiving loader. Parent-before-child also rules out
 // cycles. Sync and readback acknowledge these bytes only, never an earlier write.
@@ -159,10 +160,10 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 		policyHash = d.policyHash;
 		return true;
 	};
-	// A message that was sent is text; one that was refused (an image, say) may hold anything.
+	// A message that was sent holds text and images; one that was refused (audio, say) may hold anything.
 	const tail = (start: number, end: number, userId: string, assistantId?: string, anyContent = false) => {
 		const messages = entries.slice(start, end).filter(e => isChatMessage(e) && !refused.has(e.id));
-		if (messages.length !== (assistantId ? 2 : 1) || messages[0]?.id !== userId || messages[0]?.message?.role !== "user" || !(anyContent || textOnly(messages[0]))) return mismatch();
+		if (messages.length !== (assistantId ? 2 : 1) || messages[0]?.id !== userId || messages[0]?.message?.role !== "user" || !(anyContent || sentContent(messages[0]))) return mismatch();
 		if (assistantId && (messages[1]?.id !== assistantId || messages[1]?.message?.role !== "assistant" || !acpContent(messages[1]))) return mismatch();
 	};
 	for (let i = ci + 1; i < entries.length; i++) {
@@ -185,7 +186,7 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 			if (!tuple(d) || !isString(d.model) || !(d.effort === null || isString(d.effort)) || !isString(d.userId) || !digest(d.userFingerprint) || !digest(d.prefixHash) || d.prefixHash !== prefixes[i]) return mismatch();
 			if (d.previousCompletionId !== (completion?.id ?? null)) return mismatch();
 			const u = entries.slice(0, i).find(x => x.id === d.userId);
-			if (!u || u.type !== "message" || u.message?.role !== "user" || !textOnly(u) || entries.slice(0, i).reverse().find(isChatMessage)?.id !== u.id || d.userFingerprint !== entryFingerprint(u)) return mismatch();
+			if (!u || u.type !== "message" || u.message?.role !== "user" || !sentContent(u) || entries.slice(0, i).reverse().find(isChatMessage)?.id !== u.id || d.userFingerprint !== entryFingerprint(u)) return mismatch();
 			tail(windowStart, i, u.id);
 			intent = { entry: e, index: i, input: d.userId, wake: false };
 			activity = 0;
