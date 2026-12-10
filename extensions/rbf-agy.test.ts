@@ -494,7 +494,7 @@ import { CLI_BORN_COPY, retrySafe } from "./rbf-agy.js";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { AcpRpcError } from "./lib/agy-acp.js";
 import { startWireLog, type WireLogRun } from "./test-support/agy-wire-log-env.js";
-import { jpegBytes, pngBytes, sha256 } from "./test-support/agy-test-images.js";
+import { base64Of, jpegBytes, pngBytes, sha256 } from "./test-support/agy-test-images.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
 
 // Every ACP test runs createRbfAgy({ executable }) against test-support/agy-acp-fake.cjs. Nothing here starts real AGY.
@@ -2987,6 +2987,9 @@ describe("pi-21.3 ACP error copies", () => {
 		...Object.values(AGY_COPY), ...Object.values(RECOVERY_COPY),
 		ACP_COPY.wakeGone, ACP_COPY.wakeRefused, ACP_COPY.unsupported, ACP_COPY.notConfirmed, ACP_COPY.changeCancelled, ACP_COPY.changeCancelledLost, ACP_COPY.diverged, ACP_COPY.listMissing("goal"), ACP_COPY.agyCommand("goal"), ACP_COPY.startup, ACP_COPY.signIn, ACP_COPY.cancelTimeout, ACP_COPY.question, ACP_COPY.lost, ACP_COPY.lostBeforeSend,
 		ACP_COPY.unsupportedStop("max_tokens"), ACP_COPY.unsupportedStop("max_turn_requests"), ACP_COPY.policyKeys(["toolPermission"]),
+		ACP_COPY.imageTooLarge("25.0"), ACP_COPY.imagesTooLarge("36.0"),
+		// A size of 500.5 MB holds a number Pi's retry check takes for an HTTP status, so the provider writes it through retrySafe, which must leave nothing for the check to find.
+		retrySafe(([size]) => ACP_COPY.imageTooLarge(size!), ["500.5"]),
 		"AGY refused this request.",
 		"AGY response exceeded the supported output limit. The answer is incomplete.", "AGY request cancelled.", "AGY request cancelled before input. Your message was not sent.",
 		"AGY could not verify session provenance. Your message was not sent. Use /new.",
@@ -4006,6 +4009,35 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(prompts).toHaveLength(2);
 		expect(prompts[1].params.prompt).toEqual([{ type: "text", text: "and what colour was it?" }]);
 		expect(JSON.stringify(prompts[1])).not.toContain('"image"');
+	});
+
+	const MIB = 1024 * 1024;
+	const bigImages = (...sizes: number[]) => sizes.map(bytes => ({ type: "image", mimeType: "image/png", data: base64Of(bytes) }));
+	const TOTAL_LINE = (mb: string) => `AGY takes up to 30 MB of images per message, and this one has ${mb} MB. Your message was not sent. Send fewer or smaller images.`;
+	const EACH_LINE = (mb: string) => `AGY takes images up to 20 MB, and the largest here is ${mb} MB. Your message was not sent. Send a smaller image, or turn on Auto-resize images in /settings.`;
+
+	it.each([
+		["nine images of 4 MiB (36 MiB)", Array(9).fill(4 * MIB), TOTAL_LINE("36.0")],
+		["15 MiB and 15 MiB plus one byte", [15 * MIB, 15 * MIB + 1], TOTAL_LINE("30.1")],
+		["25 MiB and 22 MiB: the per-image line shows, though the total is over too", [25 * MIB, 22 * MIB], EACH_LINE("25.0")],
+		["one image of 20 MiB plus one byte, which reads 20.1", [20 * MIB + 1], EACH_LINE("20.1")],
+	])("A21.13-5: %s is refused before anything is started or written, and the chat continues", async (_name, sizes, line) => {
+		const h = harness("normal", { acp: "" }), refused = await run(h, "ignored", {}, { content: [{ type: "text", text: "look" }, ...bigImages(...sizes)] });
+		expect(shown(refused.message)).toBe(line);
+		expect(h.logs()).toEqual([]); // no AGY process was started: no launch, no initialize, no session/new
+		expect(recordsOf(h, AGY_ACP_DISPATCH)).toEqual([]);
+		await h.persist(refused.message);
+		const next = await run(h, "A plain message");
+		expect(next.message.stopReason).toBe("stop");
+		expect(received(h, "session/prompt").map(m => m.params.prompt)).toEqual([[{ type: "text", text: "A plain message" }]]);
+	});
+
+	it("A21.13-5: a message of exactly 30 MiB of images and 256 KiB of text reaches AGY whole, in one frame", async () => {
+		const text = "t".repeat(256 * 1024), h = harness("normal", { acp: "" }), out = await run(h, text, {}, { content: [{ type: "text", text }, ...bigImages(15 * MIB, 15 * MIB)] });
+		expect(out.message.stopReason).toBe("stop");
+		const [prompt] = received(h, "session/prompt");
+		expect(prompt.params.prompt.map((b: any) => b.type)).toEqual(["text", "image", "image"]);
+		expect(prompt.params.prompt.slice(1).map((b: any) => b.dataLength)).toEqual([20 * MIB, 20 * MIB]);
 	});
 
 	it("A21.13-12: the old image refusal is gone, and a block that is neither text nor image is still refused", async () => {

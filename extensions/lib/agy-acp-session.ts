@@ -16,6 +16,9 @@ export const ACP_COPY = {
 	lost: "AGY could not confirm this turn. The task outcome is unknown. No automatic retry was sent.",
 	listMissing: (name: string) => `AGY's command list didn't arrive, so Pi can't check /${name}. Your message was not sent. Send it again.`,
 	agyCommand: (name: string) => `AGY would run /${name} as its own command. Pi doesn't send AGY commands yet. Your message was not sent.`,
+	/** AGY's own limits (1.5.28: 20 MiB per image and 30 MiB of images per message, counted on decoded bytes); `size` is MiB, one decimal, rounded up (grill Q3, Q9, Q15). */
+	imageTooLarge: (size: string) => `AGY takes images up to 20 MB, and the largest here is ${size} MB. Your message was not sent. Send a smaller image, or turn on Auto-resize images in /settings.`,
+	imagesTooLarge: (size: string) => `AGY takes up to 30 MB of images per message, and this one has ${size} MB. Your message was not sent. Send fewer or smaller images.`,
 	policyKeys: (keys: string[]) => `AGY over ACP can't apply these settings: ${keys.join(", ")}. Your message was not sent. Remove them from the file, or start Pi without --agy-settings.`,
 	/** The CLI route's copy: the table says a failed start reads the same on both routes. */
 	startup: "AGY could not start. Your message was not sent. Check native AGY, then use /new and send a new task.",

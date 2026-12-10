@@ -398,6 +398,16 @@ function userPrompt(message: any): AgyPrompt {
 	const blocks: any[] = message.content;
 	return { text: blocks.filter(c => c.type === "text").map(c => c.text).join("\n"), images: blocks.filter(c => c.type === "image").map(c => ({ mimeType: c.mimeType, data: c.data })) };
 }
+const MIB = 1024 * 1024;
+const decodedBytes = (data: string) => Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+/** AGY's "MB" is MiB. Rounds up to one decimal (20 MiB plus one byte reads 20.1), in whole tenths so no float rounding decides it. */
+const megabytes = (bytes: number) => { const tenths = Math.ceil(bytes * 10 / MIB); return `${Math.floor(tenths / 10)}.${tenths % 10}`; };
+/** AGY 1.5.28 refuses a message over 20 MiB for one image or 30 MiB for all with -32602; refusing here first sends nothing. Per image before the total, so a message over both gets the per-image hint (grill Q15). */
+function checkImageLimits(images: AgyPrompt["images"]): void {
+	const sizes = images.map(image => decodedBytes(image.data)), largest = sizes.reduce((a, b) => Math.max(a, b), 0), total = sizes.reduce((a, b) => a + b, 0);
+	if (largest > 20 * MIB) throw new Error(retrySafe(([size]) => ACP_COPY.imageTooLarge(size!), [megabytes(largest)]));
+	if (total > 30 * MIB) throw new Error(retrySafe(([size]) => ACP_COPY.imagesTooLarge(size!), [megabytes(total)]));
+}
 const samePrompt = (a: AgyPrompt, b: AgyPrompt) => a.text === b.text && a.images.length === b.images.length && a.images.every((x, i) => x.mimeType === b.images[i]!.mimeType && x.data === b.images[i]!.data);
 export function createRbfAgy(options: AgyProviderOptions = {}) {
 	return (pi: ExtensionAPI) => {
@@ -1265,6 +1275,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						throw new Error(AGY_COPY.branch);
 					if (!prompt.text.trim() || Buffer.byteLength(prompt.text) > BOUNDS.MAX_PROMPT_BYTES)
 						throw new Error("AGY needs nonempty text of at most 256 KiB. Your message was not sent.");
+					checkImageLimits(prompt.images);
 					const cwd = realpathSync(ctx!.cwd), sid = sm.getSessionId();
 					let expectedBranch = acpBranchFingerprint(entries);
 					const checkBranch = () => {
