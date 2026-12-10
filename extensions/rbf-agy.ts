@@ -21,6 +21,7 @@ export const AGY_COPY = {
 	branch: "AGY context for this branch cannot be verified. Your message was not sent. Use /new and send a new task.",
 	policy: "AGY session settings changed. Your message was not sent. Use /new to load the settings for a new conversation.",
 	busy: "AGY is busy. Your message was not sent. Wait for the current request to finish.",
+	textAndImagesOnly: "AGY takes text and images only. Your message was not sent.",
 	cold: "AGY starts with new context. Earlier Pi messages are not transferred.",
 	stopUnknown: "AGY stop could not be verified. Commands it started may still be running.",
 } as const;
@@ -103,8 +104,8 @@ import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
-import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
-import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
+import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, isSendableContent, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
+import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
@@ -385,15 +386,19 @@ export interface AgyProviderOptions {
 	/** Test seam: how long a wake waits for Pi's turn before the owner gives it up. 15 s in use. */
 	wakeAttachMs?: number;
 }
-function userText(message: any): string {
+interface AgyPrompt { text: string; images: { mimeType: string; data: string }[] }
+/** A user message as AGY gets it: its text blocks joined, and each image exactly as Pi saved it, in order. */
+function userPrompt(message: any): AgyPrompt {
 	if (message?.role !== "user")
 		throw new Error("AGY needs one new user message. Your message was not sent.");
 	if (typeof message.content === "string")
-		return message.content;
-	if (!Array.isArray(message.content) || message.content.some((c: any) => c?.type !== "text" || typeof c.text !== "string"))
-		throw new Error("AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.");
-	return message.content.map((c: any) => c.text).join("\n");
+		return { text: message.content, images: [] };
+	if (!isSendableContent(message.content))
+		throw new Error(AGY_COPY.textAndImagesOnly);
+	const blocks: any[] = message.content;
+	return { text: blocks.filter(c => c.type === "text").map(c => c.text).join("\n"), images: blocks.filter(c => c.type === "image").map(c => ({ mimeType: c.mimeType, data: c.data })) };
 }
+const samePrompt = (a: AgyPrompt, b: AgyPrompt) => a.text === b.text && a.images.length === b.images.length && a.images.every((x, i) => x.mimeType === b.images[i]!.mimeType && x.data === b.images[i]!.data);
 export function createRbfAgy(options: AgyProviderOptions = {}) {
 	return (pi: ExtensionAPI) => {
 		pi.registerEntryRenderer(AGY_ACP_ACTIVITY, (entry, options, theme) => renderAgyAcpActivity(entry.data, options.expanded, theme, typeof (options as any)?.keyHint === "function" ? (options as any).keyHint("app.tools.expand", "to expand") : undefined));
@@ -1255,10 +1260,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					used = acpOwner;
 					// On Pi 1.6.0 the saved order is the system message, then the user's (agent-session.js saves a changed system prompt first), but the context can also end with a system
 					// message: agent.continue() declares a tool change after the last message (pi-agent-core agent-loop.js declareToolChanges). The text to send is the last user message.
-					const prompt = userText([...context.messages].reverse().find(m => m.role === "user"));
-					if (userText(latestUser.message) !== prompt)
+					const prompt = userPrompt([...context.messages].reverse().find(m => m.role === "user"));
+					if (!samePrompt(userPrompt(latestUser.message), prompt))
 						throw new Error(AGY_COPY.branch);
-					if (!prompt.trim() || Buffer.byteLength(prompt) > BOUNDS.MAX_PROMPT_BYTES)
+					if (!prompt.text.trim() || Buffer.byteLength(prompt.text) > BOUNDS.MAX_PROMPT_BYTES)
 						throw new Error("AGY needs nonempty text of at most 256 KiB. Your message was not sent.");
 					const cwd = realpathSync(ctx!.cwd), sid = sm.getSessionId();
 					let expectedBranch = acpBranchFingerprint(entries);
@@ -1276,7 +1281,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					revokeAcpPublication = revokeAnswer;
 					streamOptions?.signal?.addEventListener("abort", onAbort, { once: true });
 					setChecking(true);
-					const first = /^\/(\S+)/.exec(prompt)?.[1];
+					const first = /^\/(\S+)/.exec(prompt.text)?.[1];
 					const { owner: o, acked } = await acquireAcpOwner({
 						cwd, sid, entries, saved, newUserId: latestUser.id, wanted, live, verify: checkBranch,
 						started: child => { used = child; createdOwner = true; },
@@ -1296,7 +1301,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					if (acpSelectionGeneration !== selectionAtStart) throw new Error(ACP_COPY.changeCancelled);
 					checkBranch();
 					checkPolicy();
-					try { o.checkPromptSize(prompt); }
+					const blocks: AcpPromptBlock[] = [{ type: "text", text: prompt.text }, ...prompt.images.map(image => ({ type: "image" as const, ...image }))];
+					try { o.checkPromptSize(blocks); }
 					catch (e) {
 						if (e instanceof AcpOversizeRequestError) throw new Error("AGY needs nonempty text of at most 256 KiB. Your message was not sent.");
 						throw e;
@@ -1315,7 +1321,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					acpQueue?.beginTurn(latestUser.id, streamOptions?.signal);
 					let result!: Awaited<ReturnType<typeof o.prompt>>, failure: { error: unknown } | undefined;
 					try {
-						result = await o.prompt(prompt, { text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: streamOptions?.signal, cancelGraceMs: options.cancelGraceMs ?? 3000 });
+						result = await o.prompt(blocks, { text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: streamOptions?.signal, cancelGraceMs: options.cancelGraceMs ?? 3000 });
 					}
 					catch (error) { failure = { error }; }
 					try {

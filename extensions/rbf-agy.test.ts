@@ -494,6 +494,7 @@ import { CLI_BORN_COPY, retrySafe } from "./rbf-agy.js";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { AcpRpcError } from "./lib/agy-acp.js";
 import { startWireLog, type WireLogRun } from "./test-support/agy-wire-log-env.js";
+import { jpegBytes, pngBytes, sha256 } from "./test-support/agy-test-images.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
 
 // Every ACP test runs createRbfAgy({ executable }) against test-support/agy-acp-fake.cjs. Nothing here starts real AGY.
@@ -585,10 +586,11 @@ describe("pi-21.3 CLI-born refusal", () => {
 		expect(reopened.logs()).toEqual([]);
 	});
 
-	it("refuses before any other check: an AGY command in the text, and an image", async () => {
+	it("refuses before any other check: an AGY command in the text, an image, and a block that is neither text nor image", async () => {
 		const h = seeded([custom(AGY_PROVENANCE, { conversationId: "c" })]);
 		expect(shown((await run(h, "/goal finish")).message)).toBe(CLI_BORN);
 		expect(shown((await run(h, "ignored", {}, { content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "what is this" }] })).message)).toBe(CLI_BORN);
+		expect(shown((await run(h, "ignored", {}, { content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }, { type: "text", text: "what is this" }] })).message)).toBe(CLI_BORN);
 		expect(h.logs()).toEqual([]);
 	});
 
@@ -766,16 +768,16 @@ describe("pi-21.3 ACP new chat and streaming", () => {
 
 	// Cold review F7: ER2 says the notice is for earlier non-AGY answers. AGY's own refusal of a first message is not one.
 	it("shows no cold notice when the only earlier answer is AGY's own refusal, and still shows it when another provider answered before", async () => {
-		const image = { content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "what is this" }] };
+		const audio = { content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }, { type: "text", text: "what is this" }] };
 		const own = harness("normal", { acp: "" });
-		const refused = await run(own, "ignored", {}, image);
+		const refused = await run(own, "ignored", {}, audio);
 		expect(refused.message.stopReason).toBe("error");
 		await own.persist(refused.message);
 		const { message } = await run(own, "Now a plain message");
 		expect(message.stopReason).toBe("stop");
 		expect(own.ctx.ui.notify).not.toHaveBeenCalledWith(AGY_COPY.cold, expect.anything());
 		const other = seeded([]);
-		const refusedAfterOther = await run(other, "ignored", {}, image);
+		const refusedAfterOther = await run(other, "ignored", {}, audio);
 		expect(refusedAfterOther.message.stopReason).toBe("error");
 		await other.persist(refusedAfterOther.message);
 		await run(other, "Now a plain message");
@@ -791,22 +793,22 @@ describe("pi-21.3 ACP new chat and streaming", () => {
 });
 
 describe("pi-21.3 ACP refusals before anything is sent", () => {
-	const image = { content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "what is this" }] };
-	const IMAGE_COPY = "AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.";
+	const audio = { content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }, { type: "text", text: "what is this" }] };
+	const AUDIO_COPY = "AGY takes text and images only. Your message was not sent.";
 
-	it("refuses an image in the first message before any child starts, and writes no ACP record", async () => {
-		const h = harness("normal", { acp: "" }), { message } = await run(h, "ignored", {}, image);
-		expect(shown(message)).toBe(IMAGE_COPY);
+	it("refuses a block that is neither text nor image in the first message before any child starts, and writes no ACP record", async () => {
+		const h = harness("normal", { acp: "" }), { message } = await run(h, "ignored", {}, audio);
+		expect(shown(message)).toBe(AUDIO_COPY);
 		expect(launches(h)).toEqual([]);
 		await h.persist(message);
 		expect(acpRecords(h)).toEqual([]);
 	});
 
-	it("refuses an image in a live chat without a prompt, then saves a refusal record naming the user message and the error answer", async () => {
+	it("refuses audio in a live chat without a prompt, then saves a refusal record naming the user message and the error answer", async () => {
 		const h = harness("normal", { acp: "" });
 		await h.persist((await run(h, "First")).message);
-		const refusal = await run(h, "ignored", {}, image);
-		expect(shown(refusal.message)).toBe(IMAGE_COPY);
+		const refusal = await run(h, "ignored", {}, audio);
+		expect(shown(refusal.message)).toBe(AUDIO_COPY);
 		expect(received(h, "session/prompt")).toHaveLength(1);
 		await h.persist(refusal.message);
 		const [record] = recordsOf(h, AGY_ACP_REFUSAL), users = h.entries.filter(e => e.type === "message" && e.message.role === "user"), errors = h.entries.filter(e => e.type === "message" && e.message.stopReason === "error");
@@ -1326,7 +1328,7 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 	}
 	const finished = async (h: Harness, text: string, extra: any = {}) => { const out = await run(h, text, extra); await h.persist(out.message); return out; };
 	const settingsFile = (json: string) => { const dir = mkdtempSync(join(roots!, "resume-policy-")), file = join(dir, "settings.json"); writeFileSync(file, json, { mode: 0o600 }); return file; };
-	const image = { content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "what is this" }] };
+	const audio = { content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }, { type: "text", text: "what is this" }] };
 
 	it("starts nothing when a saved ACP chat is opened, then on the first send resumes the saved session once, sets both options and sends one prompt", async () => {
 		const first = harness("normal", { acp: "" });
@@ -1513,14 +1515,14 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 	});
 
 	describe("after refusals that sent nothing", () => {
-		it("resumes once and sends one prompt after: an image, a /goal, a between-turn request, and a settings change that was refused and restored", async () => {
+		it("resumes once and sends one prompt after: an audio block, a /goal, a between-turn request, and a settings change that was refused and restored", async () => {
 			const settings = '{"enableTerminalSandbox":false}', file = settingsFile(settings);
 			const first = harness("normal", { acp: "", policy: file });
 			await finished(first, "First question");
 			const acpSessionId = recordsOf(first, AGY_ACP_CONVERSATION)[0].data.acpSessionId;
 
-			const imageRefusal = await run(first, "ignored", {}, image);
-			expect(shown(imageRefusal.message)).toBe("AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.");
+			const imageRefusal = await run(first, "ignored", {}, audio);
+			expect(shown(imageRefusal.message)).toBe("AGY takes text and images only. Your message was not sent.");
 			await first.persist(imageRefusal.message);
 
 			const goalRefusal = await run(first, "/goal finish the report");
@@ -1581,12 +1583,12 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 			expect(recordsOf(next, AGY_ACP_DISPATCH)[0].data.previousCompletionId).toBeNull();
 		});
 
-		it("records a refusal that comes before any owner exists: an image sent first after a reload leaves a chat that still resumes", async () => {
+		it("records a refusal that comes before any owner exists: an audio block sent first after a reload leaves a chat that still resumes", async () => {
 			const first = harness("normal", { acp: "" });
 			await finished(first, "First question");
 			const { next } = await reload(first);
-			const refused = await run(next, "ignored", {}, image);
-			expect(shown(refused.message)).toContain("text-only");
+			const refused = await run(next, "ignored", {}, audio);
+			expect(shown(refused.message)).toContain("text and images only");
 			await next.persist(refused.message);
 			expect(recordsOf(next, AGY_ACP_REFUSAL)).toHaveLength(1);
 			expect(launches(next).length).toBe(1); // only the first process's child
@@ -2987,7 +2989,7 @@ describe("pi-21.3 ACP error copies", () => {
 		ACP_COPY.unsupportedStop("max_tokens"), ACP_COPY.unsupportedStop("max_turn_requests"), ACP_COPY.policyKeys(["toolPermission"]),
 		"AGY refused this request.",
 		"AGY response exceeded the supported output limit. The answer is incomplete.", "AGY request cancelled.", "AGY request cancelled before input. Your message was not sent.",
-		"AGY could not verify session provenance. Your message was not sent. Use /new.", "AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.",
+		"AGY could not verify session provenance. Your message was not sent. Use /new.",
 		"AGY needs nonempty text of at most 256 KiB. Your message was not sent.", "AGY provider failed. The task outcome may be unknown. No automatic retry is allowed.",
 		"AGY will not resend this user message. Your message was not sent. Submit a new task after /new.",
 		ACP_QUESTION_LINE,
@@ -3975,6 +3977,46 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 });
 
 describe("pi-21.13 images in an AGY chat", () => {
+	const png = pngBytes(8, 4).toString("base64"), jpeg = jpegBytes(30, 20).toString("base64");
+	/** Pi's user message for text and two images: the text block, then the images in the order their chips appear. */
+	const withImages = (text: string) => ({ content: [{ type: "text", text }, { type: "image", mimeType: "image/png", data: png }, { type: "image", mimeType: "image/jpeg", data: jpeg }] });
+
+	it("A21.13-1: text and two images reach AGY in one prompt, in order, each exactly as Pi saved it", async () => {
+		const h = harness("normal", { acp: "" }), out = await run(h, "[see] look", {}, withImages("[see] look"));
+		expect(out.message.stopReason).toBe("stop");
+		const prompts = received(h, "session/prompt");
+		expect(prompts).toHaveLength(1);
+		expect(prompts[0].params.prompt).toEqual([
+			{ type: "text", text: "[see] look" },
+			{ type: "image", mimeType: "image/png", dataLength: png.length, sha256: sha256(png), width: 8, height: 4 },
+			{ type: "image", mimeType: "image/jpeg", dataLength: jpeg.length, sha256: sha256(jpeg), width: 30, height: 20 },
+		]);
+		// The fake's hash of each image equals the hash of that image's data in the user entry the session file holds.
+		const saved = readFileSync(join(h.root, "pi.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(e => e.message?.role === "user").at(-1);
+		expect(saved.message.content.filter((c: any) => c.type === "image").map((c: any) => sha256(c.data))).toEqual(prompts[0].params.prompt.slice(1).map((b: any) => b.sha256));
+		expect(streamedText(out.message)).toBe("I see image/png 8x4, image/jpeg 30x20.");
+	});
+
+	it("A21.13-2: a follow-up sends no image again", async () => {
+		const h = harness("normal", { acp: "" });
+		await h.persist((await run(h, "[see] look", {}, withImages("[see] look"))).message);
+		const next = await run(h, "and what colour was it?");
+		expect(next.message.stopReason).toBe("stop");
+		const prompts = received(h, "session/prompt");
+		expect(prompts).toHaveLength(2);
+		expect(prompts[1].params.prompt).toEqual([{ type: "text", text: "and what colour was it?" }]);
+		expect(JSON.stringify(prompts[1])).not.toContain('"image"');
+	});
+
+	it("A21.13-12: the old image refusal is gone, and a block that is neither text nor image is still refused", async () => {
+		expect(readFileSync(join(import.meta.dirname, "rbf-agy.ts"), "utf8")).not.toContain("AGY accepts text-only tasks");
+		const h = harness("normal", { acp: "" });
+		const refused = await run(h, "ignored", {}, { content: [{ type: "text", text: "listen" }, { type: "audio", data: "AAAA", mimeType: "audio/wav" }] });
+		expect(shown(refused.message)).toBe("AGY takes text and images only. Your message was not sent.");
+		expect(received(h, "session/prompt")).toEqual([]);
+		expect(launches(h)).toEqual([]);
+	});
+
 	it("A21.13-3: AGY's model rows take images and declare no inputLimits, and a row v0.33.4 cached as text-only is lifted on the startup refresh", async () => {
 		const rows = parseAgyCatalogue(inventory).map(toAgyProviderModel);
 		expect(rows.length).toBeGreaterThan(0);

@@ -110,19 +110,30 @@ describe("pi-21.3 ACP recovery chain: what it accepts", () => {
 		expect(failure(() => selectAcpRecoveryAnchor(missing.c.saved(), n2.id))).toBe("mismatch");
 	});
 
-	it("accepts a refused pair whose user message holds an image, because nothing was sent; the same message is no message to send", () => {
-		const imageMessage = (c: ReturnType<typeof chat>) => c.pi("message", { message: { role: "user", content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "what is this" }], timestamp: 1 } });
+	it("accepts a refused pair whose user message holds a block that is neither text nor image, because nothing was sent; the same message is no message to send", () => {
+		const imageMessage = (c: ReturnType<typeof chat>) => c.pi("message", { message: { role: "user", content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }, { type: "text", text: "what is this" }], timestamp: 1 } });
 		const { c, done } = completedChat();
 		const u = imageMessage(c), a = c.assistant("no images", "error"); c.refusal(u, a);
 		const next = c.user("plain");
 		expect(selectAcpRecoveryAnchor(c.saved(), next.id)!.completion.id).toBe(done.id);
-		// An image as the message being sent is refused; as the message being refused it names the same anchor.
+		// Audio as the message being sent is refused; as the message being refused it names the same anchor.
 		const sending = completedChat(), image = imageMessage(sending.c);
 		expect(failure(() => selectAcpRecoveryAnchor(sending.c.saved(), image.id))).toBe("mismatch");
 		expect(selectAcpRecoveryAnchor(sending.c.saved(), image.id, true)!.completion.id).toBe(sending.done.id);
 		// Asking for a refusal anchor does not loosen the rest: a stray message before it still fails.
 		const stray = completedChat(); stray.c.user("an unanswered earlier message"); const last = imageMessage(stray.c);
 		expect(failure(() => selectAcpRecoveryAnchor(stray.c.saved(), last.id, true))).toBe("mismatch");
+	});
+
+	it("A21.13-10: accepts a dispatched user message that holds images, and the next turn on top of it", () => {
+		const c = chat(), first = c.pi("message", { message: { role: "user", content: [{ type: "text", text: "look" }, { type: "image", data: "AAAA", mimeType: "image/png" }], timestamp: 1 } });
+		c.conversation(); const d = c.dispatch(first), a = c.assistant(), done = c.completion(d, a);
+		const next = c.user("and the colour?");
+		expect(selectAcpRecoveryAnchor(c.saved(), next.id)!.completion.id).toBe(done.id);
+		// A block that is neither text nor image still fails the chain.
+		const bad = chat(), odd = bad.pi("message", { message: { role: "user", content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }], timestamp: 1 } });
+		bad.conversation(); const bd = bad.dispatch(odd), ba = bad.assistant(); bad.completion(bd, ba);
+		expect(failure(() => selectAcpRecoveryAnchor(bad.saved(), bad.user("next").id))).toBe("mismatch");
 	});
 
 	it("accepts requests between turns and requests during a turn, and activity in order", () => {
