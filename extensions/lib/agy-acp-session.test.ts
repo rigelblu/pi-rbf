@@ -2,9 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ACP_COPY, ACP_DEFINITE_STOP_REASONS, AcpCancelTimeoutError, AcpConfigError, AcpOwner, AcpStartError, isAcpSignInError, type AcpOwnerRequestHandlers, type AcpToolUpdate } from "./agy-acp-session.js";
-import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./agy-acp.js";
+import { ACP_COPY, ACP_DEFINITE_STOP_REASONS, AcpCancelTimeoutError, AcpConfigError, AcpOwner, AcpStartError, isAcpSignInError, type AcpOwnerRequestHandlers, type AcpPromptBlock, type AcpToolUpdate } from "./agy-acp-session.js";
+import { ACP_BOUNDS, AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./agy-acp.js";
 import { cliLaunches } from "../test-support/agy-launch-check.js";
+import { base64Of, jpegBytes, pngBytes, sha256 } from "../test-support/agy-test-images.js";
 
 const base = process.env.PI214_TEST_ROOT;
 if (!base) throw new Error("Resolve PI214_TEST_ROOT with eng-use-external-tmp before tests");
@@ -1063,5 +1064,37 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 		await expect(wake).rejects.toBeInstanceOf(AcpLostError);
 		expect(owner.state).toBe("ineligible");
 		void f;
+	});
+});
+
+describe("pi-21.13 ACP owner: images", () => {
+	const png = pngBytes(8, 4).toString("base64"), jpeg = jpegBytes(30, 20).toString("base64");
+	const blocks: AcpPromptBlock[] = [{ type: "text", text: "look at these" }, { type: "image", mimeType: "image/png", data: png }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
+
+	it("A21.13-1: one session/prompt carries the text then every image, and the fake logs each image by type, size, hash and pixels, never its bytes", async () => {
+		const f = fake(), owner = await f.open(), seen = collect();
+		expect((await owner.prompt([{ type: "text", text: "[see] look" }, ...blocks.slice(1)], seen.handlers)).stopReason).toBe("end_turn");
+		const [prompt] = f.received("session/prompt");
+		expect(prompt.params.prompt).toEqual([
+			{ type: "text", text: "[see] look" },
+			{ type: "image", mimeType: "image/png", dataLength: png.length, sha256: sha256(png), width: 8, height: 4 },
+			{ type: "image", mimeType: "image/jpeg", dataLength: jpeg.length, sha256: sha256(jpeg), width: 30, height: 20 },
+		]);
+		expect(seen.text.join("")).toBe("I see image/png 8x4, image/jpeg 30x20.");
+		expect(JSON.stringify(f.rows())).not.toContain(png.slice(0, 40));
+	});
+
+	it("A21.13-1: a string is still one text block, so .3's string calls pass unchanged", async () => {
+		const f = fake(), owner = await f.open();
+		await owner.prompt("plain", collect().handlers);
+		expect(f.received("session/prompt")[0].params.prompt).toEqual([{ type: "text", text: "plain" }]);
+	});
+
+	it("A21.13-5: the frame check counts the images, and its cap is 42 MiB so two 15 MiB images and 256 KiB of text fit", async () => {
+		expect(ACP_BOUNDS.MAX_OUTBOUND_BYTES).toBe(42 * 1024 * 1024); // pinned literal: the cap is a decision (grill Q2, 2026-12-10), not something to derive
+		const f = fake(), owner = await f.open(), text = "t".repeat(256 * 1024), fifteen = base64Of(15 * 1024 * 1024);
+		expect(() => owner.checkPromptSize([{ type: "text", text }, { type: "image", mimeType: "image/png", data: fifteen }, { type: "image", mimeType: "image/png", data: fifteen }])).not.toThrow();
+		expect(() => owner.checkPromptSize([{ type: "text", text }, { type: "image", mimeType: "image/png", data: base64Of(32 * 1024 * 1024) }])).toThrow(AcpOversizeRequestError);
+		expect(f.received("session/prompt")).toEqual([]);
 	});
 });

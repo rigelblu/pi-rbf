@@ -3973,3 +3973,19 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		});
 	});
 });
+
+describe("pi-21.13 images in an AGY chat", () => {
+	it("A21.13-3: AGY's model rows take images and declare no inputLimits, and a row v0.33.4 cached as text-only is lifted on the startup refresh", async () => {
+		const rows = parseAgyCatalogue(inventory).map(toAgyProviderModel);
+		expect(rows.length).toBeGreaterThan(0);
+		for (const row of rows) {
+			expect(row.input).toEqual(["text", "image"]);
+			expect(row).not.toHaveProperty("inputLimits");
+		}
+		const h = harness(); await h.ready;
+		const refreshed = await h.registration.refreshModels({ allowNetwork: false, stored: { models: [{ ...full(rows[0]), input: ["text"] }] } });
+		expect(refreshed.map((m: any) => [m.id, m.input])).toEqual([[rows[0].id, ["text", "image"]]]);
+		expect(refreshed[0]).not.toHaveProperty("inputLimits");
+		expect(h.logs()).toEqual([]);
+	});
+});

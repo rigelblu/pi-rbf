@@ -13,11 +13,34 @@ module.exports = function run(cfg) {
 	const write = text => process.stdout.write(text);
 	const send = frame => { record({ out: shrink(frame) }); write(JSON.stringify(frame) + "\n"); };
 	const result = (id, value) => send({ jsonrpc: "2.0", id, result: value });
-	const error = (id, code) => send({ jsonrpc: "2.0", id, error: { code, message: "fake error" } });
+	const error = (id, code, message = "fake error") => send({ jsonrpc: "2.0", id, error: message === null ? { code } : { code, message } });
 	const notify = (sessionId, update) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
 	const sleep = ms => new Promise(r => setTimeout(r, ms));
 	// Mode `cmd-overloaded` adds a command whose name Pi's retry check takes for "overloaded", so a refusal that names it carries a word Pi's retry check would take for a server error (the provider writes it apart so Pi starts no retry).
 	const commandsUpdate = () => modes.has("cmd-overloaded") ? { ...fixture.availableCommands, availableCommands: [...fixture.availableCommands.availableCommands, { name: "overloaded", description: "A command named like a transient server error." }] } : fixture.availableCommands;
+	// An image block of a `session/prompt` is logged by what it is, never by its bytes: its type, `data` length, the sha256 of `data` (the base64 string, as Pi saved it) and the decoded width and height.
+	// A test then proves what reached AGY without a megabyte of base64 in the log.
+	const sizeOf = buf => {
+		if (buf.length > 24 && buf.readUInt32BE(0) === 0x89504e47) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+		if (buf.length > 10 && buf.toString("latin1", 0, 3) === "GIF") return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+		if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+			for (let i = 2; i + 9 < buf.length;) {
+				if (buf[i] !== 0xff) { i++; continue; }
+				const marker = buf[i + 1];
+				if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+				i += 2 + buf.readUInt16BE(i + 2);
+			}
+		}
+		if (buf.length > 30 && buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP") {
+			const kind = buf.toString("latin1", 12, 16);
+			if (kind === "VP8X") return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+			if (kind === "VP8 ") return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+			if (kind === "VP8L") { const bits = buf.readUInt32LE(21); return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }; }
+		}
+		return {};
+	};
+	const imageRow = b => ({ type: "image", mimeType: b.mimeType, dataLength: String(b.data || "").length, sha256: require("node:crypto").createHash("sha256").update(String(b.data || "")).digest("hex"), ...sizeOf(Buffer.from(String(b.data || ""), "base64")) });
+	const logged = m => m && m.params && Array.isArray(m.params.prompt) ? { ...m, params: { ...m.params, prompt: m.params.prompt.map(b => b && b.type === "image" ? imageRow(b) : b) } } : m;
 	const waiters = new Map();
 	const wakes = { current: null }; // the wake scenario running after a turn, so a session/cancel can stop it
 	const wakeGo = require("node:path").join(require("node:path").dirname(cfg.release), "wake-go");
@@ -59,7 +82,8 @@ module.exports = function run(cfg) {
 	const configOptions = () => m114 ? fixture.sessionNew.configOptions.flatMap(o => o.id === "model" ? [{ ...o, currentValue: state.model, options: Object.keys(LEVELS114).map(value => ({ value, name: value })) }] : o.id === "thought_level" ? (LEVELS114[state.model].length ? [{ ...o, currentValue: state.thought_level, options: LEVELS114[state.model].map(value => ({ value, name: value })) }] : []) : [o]) : fixture.sessionNew.configOptions.map(o => o.id === "model" ? { ...o, currentValue: state.model, options: modes.has("lacks-flash") ? o.options.filter(x => x.value !== "gemini-3.8-flash") : [...o.options, ...EXTRA_GEMINI.filter(x => !o.options.some(y => y.value === x.value))] } : o.id === "thought_level" ? { ...o, currentValue: state.thought_level } : o);
 
 	async function prompt(id, params) {
-		const text = (params.prompt || []).map(b => b.text || "").join("\n");
+		const text = (params.prompt || []).filter(b => typeof b.text === "string").map(b => b.text).join("\n");
+		const images = (params.prompt || []).filter(b => b && b.type === "image").map(imageRow);
 		const scenario = (/^\[([\w-]+)\]/.exec(text) || [])[1];
 		const sid = params.sessionId;
 		const turn = { id, sid, cancelled: false, settled: false, onCancel: null };
@@ -579,6 +603,15 @@ module.exports = function run(cfg) {
 				case "max-requests": chunk("cut off"); return end("max_turn_requests");
 				case "refusal": return end("refusal");
 				// AGY answers the prompt itself with a JSON-RPC error: the code is a number Pi's retry check takes for an HTTP status (429, 500, 503) when it is written bare in the error text.
+				// `see` answers from the images the prompt carried: their types and sizes, so a test shows AGY got them.
+				case "see": chunk("I see " + (images.length ? images.map(i => `${i.mimeType} ${i.width ?? "?"}x${i.height ?? "?"}`).join(", ") : "no image") + "."); return end();
+				// AGY refusing the message up front, before any model runs (JSON-RPC -32602 on session/prompt; AGY 1.5.28's own wording for a GIF its model won't take). One variant for each shape of reason a test needs.
+				case "invalid": turn.settled = true; return error(id, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model');
+				case "invalid-500": turn.settled = true; return error(id, -32602, "Invalid prompt: upstream returned 500");
+				case "invalid-long": turn.settled = true; return error(id, -32602, "Invalid prompt: " + "a".repeat(484));
+				case "invalid-ansi": turn.settled = true; return error(id, -32602, "Invalid \u001b[31mprompt\u001b[0m");
+				case "invalid-none": turn.settled = true; return error(id, -32602, null);
+				case "rpc-32603": turn.settled = true; return error(id, -32603);
 				case "rpc-429": case "rpc-500": case "rpc-503": turn.settled = true; return error(id, Number(scenario.slice(4)));
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
 				case "unknown-id": send({ jsonrpc: "2.0", id: 9999, result: {} }); return;
@@ -708,7 +741,7 @@ module.exports = function run(cfg) {
 	process.stdin.on("data", d => {
 		buf += d;
 		let i;
-		while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); record({ in: shrink(m) }); handle(m); }
+		while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); record({ in: shrink(logged(m)) }); handle(m); }
 	});
 	process.stdin.on("end", () => { record({ eof: true }); if (modes.has("ignore-eof")) setInterval(() => { }, 1000); else process.exit(0); });
 	if (modes.has("ignore-term")) process.on("SIGTERM", () => record({ ignored: "SIGTERM" }));

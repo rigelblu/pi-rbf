@@ -71,7 +71,8 @@ export function toAgyProviderModel(m: AgyCatalogueModel): AgyModelConfig {
 	const thinkingLevelMap: Record<string, string | null> = Object.fromEntries(LEVELS.map(level => [level, m.variants[level] ?? null]));
 	// maxTokens: 0 marks no host-enforced output limit, disabling isRecoverableLength's context_edit/auto-compaction trigger on stopReason: "length".
 	// Held on Pi 1.5.0, and checked against Pi 1.6.0: pi-ai utils/overflow.js `desiredMaxOutput > 0`, called with the model's maxTokens at pi-coding-agent core/agent-session.js:2542.
-	return { id: m.id, name: `${m.name} (AGY agent)`, reasoning: !m.fixed, thinkingLevelMap, input: ["text"], contextWindow: COMPATIBILITY_LIMIT, maxTokens: 0, cost: { ...UNPRICED } };
+	// No `inputLimits`: Pi's default shrink (2000 px, 4.5 MiB of base64) is far under AGY's own limits, and Pi 0.85.1's types, which this repo builds against, lack the field.
+	return { id: m.id, name: `${m.name} (AGY agent)`, reasoning: !m.fixed, thinkingLevelMap, input: ["text", "image"], contextWindow: COMPATIBILITY_LIMIT, maxTokens: 0, cost: { ...UNPRICED } };
 }
 const REMOVED_MODEL_ID = "agy-select-model"; // Refuse retired selections; never advertise this ID.
 export function resolveAgySelection(model: AgyModelConfig, level: string | undefined): {
@@ -513,7 +514,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		function branch() { return ctx!.sessionManager.getBranch() as any[]; }
 		function cliPriorUse() { return (ctx!.sessionManager.getEntries() as any[]).some(e => e?.type === "custom" && [AGY_PROVENANCE, AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL].includes(e.customType) || e?.type === "message" && e.message?.role === "assistant" && !["aborted", "error", "length"].includes(e.message.stopReason) && Array.isArray(e.message.content) && e.message.content.some((c: any) => c?.type === "toolCall" && c.name === "agy_controlled")); }
 		async function refreshModels(c: RefreshModelsContext): Promise<ProviderModelConfig[]> {
-			const stored = ((c.stored?.models ?? []) as Model<any>[]).filter(m => m.id !== REMOVED_MODEL_ID && isGeminiId(m.id)).map(m => ({ id: m.id, name: m.name, reasoning: m.reasoning, thinkingLevelMap: m.thinkingLevelMap, input: m.input, cost: m.cost, contextWindow: m.contextWindow, maxTokens: 0 }));
+			const stored = ((c.stored?.models ?? []) as Model<any>[]).filter(m => m.id !== REMOVED_MODEL_ID && isGeminiId(m.id)).map(m => ({ id: m.id, name: m.name, reasoning: m.reasoning, thinkingLevelMap: m.thinkingLevelMap, input: ["text", "image"] as ("text" | "image")[], cost: m.cost, contextWindow: m.contextWindow, maxTokens: 0 }));
 			if (!c.allowNetwork) {
 				return stored;
 			}
