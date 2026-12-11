@@ -831,7 +831,7 @@ Local Pi extension that restores exact logical lines when selecting and copying 
 ## 🟠⋯ Overview
 Local Pi provider extension that lets you use Google Antigravity (AGY) as the `agy-harness` provider alongside Pi's built-in providers. It talks to AGY over ACP (`agy acp`), with one AGY child process per Pi conversation. It streams AGY's answer, shows the commands AGY runs, asks you before AGY runs one, saves what happened in the Pi session file, and picks the same AGY conversation up again after `/reload` or a restart.
 
-Pi sends AGY only the text you type. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
+Pi sends AGY the text you type and the images you attach. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
 
 The implementation consists of ten files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
@@ -843,7 +843,7 @@ The implementation consists of ten files:
 - `extensions/lib/agy-history.ts` — bounded capture, validation and drawing of AGY's saved command steps
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
 - `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, and the sanitizer that cleans every piece of AGY text before it is drawn or saved
-- `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command or its output
+- `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command, its output or an image
 
 ## 🟠⋯ Capabilities & Behavior
 
@@ -863,7 +863,7 @@ The implementation consists of ten files:
 - **Changing model or effort:** change either between messages, in the same chat. The next message sets both on AGY, and Pi sends it only after AGY confirms the exact pair. A change made while AGY works applies to the next message. A setting AGY won't take in the same conversation refuses with nothing sent: select the previous setting to continue, or use `/new`.
 
 ### 🟣⋯ Turns and Approvals
-- **Direct input:** only the text you type goes to AGY. System prompts, `AGENTS.md` text and earlier Pi messages are never sent. A new chat that already has earlier Pi messages shows `AGY starts with new context. Earlier Pi messages are not transferred.`
+- **Direct input:** only the text you type and the images you attach go to AGY. System prompts, `AGENTS.md` text and earlier Pi messages are never sent. A new chat that already has earlier Pi messages shows `AGY starts with new context. Earlier Pi messages are not transferred.`
 - **Tools run inside AGY**, not as Pi tool calls. A live line above the editor shows the command AGY is on and whether it is starting, running, or waiting for your approval.
 - **Approval dialog:** when AGY asks to run a command, Pi shows the whole command, its folder and any other parameter AGY sends with it (for example `IsDaemon: false`), paged when long, with `Reject once` focused and `Allow once` next to it. It leaves out AGY's own summary (`toolSummary`) and wait time (`WaitMsBeforeAsync`). Only Pi's own lines (`Run:`, `In:` and one line per parameter) start at the left edge: every row that continues one of AGY's values starts with 2 spaces, so AGY's text can't pose as one of them. A command over about 21,800 characters is rejected with `AGY sent a request Pi can't show safely, so Pi rejected it.`, since AGY sends it three times inside a request's 64 KiB. Esc rejects that one request and the turn continues. There is no "always allow". A request nobody answers is rejected after 15 minutes. Commands and file writes ask, and AGY reads files without asking. When AGY asks to run a command outside its own sandbox, the dialog is headed `AGY needs approval to run outside its sandbox` in place of `AGY needs approval`.
 - **Saved approval lines:** each answer is saved and shown again after a reload, for example `You allowed AGY to run ls -1 once.` or `You rejected AGY's request to run ls -1.` A request to run outside AGY's sandbox says so, for example `You allowed AGY to run touch out.txt once, outside its sandbox.`
@@ -876,7 +876,10 @@ The implementation consists of ten files:
   - **Saved:** each answer is saved and shown again after a reload, under `AGY asked:`.
 - **A message typed while AGY works** is refused: `AGY is busy. Your message was not sent. Wait for the current request to finish.` It stays in the Up-arrow history, and the turn goes on. Esc stops the turn.
 - **AGY's own commands:** a message that starts with an AGY command such as `/goal` is refused with nothing sent; reword it so it doesn't start with the command. Pi's own commands, `/compact` included, are handled by Pi.
-- **Text only:** an image is refused with `AGY accepts text-only tasks. Your message was not sent. Remove images and send a new request.`
+- **Images:** attach an image as for any model (with `rbf-image-short-text` installed, pasting a screenshot shows `[Image #1]` in the editor). The images go to AGY once, in the same message as your text; a follow-up sends no image again. On Pi 1.8.0, Pi shrinks each image to fit (at most 2000 px each way and 4.5 MiB) before it sends; an image Pi can't prepare is left out, and Pi's own note in the text says so.
+  - **AGY's limits:** 20 MB per image and 30 MB of images per message, counted as AGY counts them (1 MB = 1,048,576 bytes). Over the total, Pi refuses before anything starts, with nothing sent: `AGY takes up to 30 MB of images per message, and this one has <size> MB. Your message was not sent. Send fewer or smaller images.` Over 20 MB for one image: `AGY takes images up to 20 MB, and the largest here is <size> MB. Your message was not sent. Send a smaller image, or turn on Auto-resize images in /settings.` `<size>` rounds up to one decimal. A message over both limits gets the second line. Pi saves the message before pi-rbf sees it, so a refused message stays in the chat and its images count toward the chat's 64 MB (below).
+  - **If AGY refuses a message before running it,** for an image type it doesn't take, say, Pi shows `AGY refused this message: "<AGY's reason>". Your message was not sent.`, or `AGY refused this message. Your message was not sent.` when AGY gives no reason. The chat goes on in the same AGY conversation. pi-rbf has no image-type filter of its own, so a GIF goes to AGY, and AGY took the one we tried.
+  - **Other content:** a block that is neither text nor an image, audio for instance, is refused with `AGY takes text and images only. Your message was not sent.`
 - **No automatic retry:** after a turn whose outcome is uncertain, Pi never sends the message again. It says so and asks you to check the results.
 - **Authentication & policy:** AGY owns its sign-in and credentials. With no `--agy-settings`, the provider applies no permission or sandbox override.
 - **Optional settings:** `--agy-settings <absolute-file>` names a JSON file, validated and frozen on startup. It must be a regular file you own, not writable by group or others, and at most 64 KiB. Over ACP only `enableTerminalSandbox` applies (`true` starts `agy acp --sandbox`). Any other key is refused by name: `AGY over ACP can't apply these settings: <keys>. Your message was not sent. Remove them from the file, or start Pi without --agy-settings.` A change to the file during a session refuses further input until `/new`.
@@ -911,6 +914,9 @@ The implementation consists of ten files:
 - **One Pi per conversation:** keep each AGY conversation in one Pi process, and don't continue it in AGY's own app.
 - **What AGY can't follow:** AGY keeps one conversation per Pi branch. After `/fork`, a `/tree` move to an earlier point, or a copied session file, the next message is refused when the saved records show AGY went on elsewhere. `/new` starts a fresh conversation.
 - **Foreign entries:** other extensions' messages and plain custom entries, and `!` command output, don't disturb the check or end the conversation.
+- **Images:** a chat that sent an image resumes like any other, after `/reload`, a restart or a wake. AGY remembered the chat's image after a restart when we tried it.
+- **A chat that has grown too big:** once a chat's Pi session file passes 64 MB (about 40 screenshots), every message in it is refused before anything is written, with `This chat's Pi session is over 64 MB, more than pi-rbf can check. Your message was not sent. Use /new to start a new conversation.` Nothing is sent. A wake in that chat ends with `AGY's work after its turn couldn't be shown. Use /new to start a new AGY conversation.`
+- **After a rollback to v0.33.4,** a chat that sent an image asks for `/new`: v0.33.4 doesn't know a saved message can hold an image, so it refuses with `AGY history no longer matches this Pi branch. Your message was not sent. Use /new to start a new conversation.` A chat with no image carries on as before.
 - **A save that failed:** if a record can't be confirmed on disk, Pi warns `AGY recovery checkpoint could not be confirmed. The answer is visible, but recovery may be unavailable after restart.`
 
 ### 🟣⋯ Context and Stop Disclosures
@@ -918,8 +924,8 @@ The implementation consists of ten files:
 - **Stop notice:** after a verified clean stop, the widget and the line under an error read `AGY stopped, along with its subagents and background tasks.` When Pi can't verify the stop, it warns `AGY stop could not be verified. Commands it started may still be running.`
 
 ## 🟠⋯ Setup & Verification
-- Compile target is Pi 0.85.1; runtime target is Pi 1.6.1 TUI, and v0.33.4's tests also pass on Pi 1.8.0. The provider refuses to run on Pi older than 1.4.0.
-- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.6.1 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0, 1.6.1 and 1.8.0 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file and were run on 1.6.1, and for v0.33.4 on 1.8.0.
+- Compile target is Pi 0.85.1; runtime target is Pi 1.8.0 TUI. The provider refuses to run on Pi older than 1.4.0.
+- Automated verification is the AGY unit and protocol tests plus actual-Pi cases that drive Pi 1.8.0 against a fake `agy acp` server (`extensions/rbf-agy-acp-pty.test.ts`). Nothing in them starts real AGY or makes a model request. The storage check (`extensions/test-support/rbf-agy-history-storage.ts`) refuses any Pi but 1.6.0, 1.6.1 and 1.8.0 until it is revalidated; the actual-Pi cases start the `pi` named at the top of that file, which must be 1.8.0: the image cases need its image shrinking.
 - To run them from the repo root, give the tests an empty folder to work in first (they refuse to run without it), and put Pi's own `pi` on PATH: `rbf-agy.test.ts` fails without it, because it checks the error copies against the installed Pi's retry patterns. The actual-Pi file names the `pi` it starts at its top:
   ```sh
   export PI214_TEST_ROOT="$(mktemp -d)" PI_TELEMETRY=0 PATH="$HOME/Library/pnpm/bin:$PATH"

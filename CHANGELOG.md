@@ -3,6 +3,20 @@ title: Changelog
 ---
 
 # 🔵⋯ [Unreleased]
+## 🟠⋯ Added for End Users
+- 2026-12-10 - feat | send AGY images: attach them as for any model and they go to AGY with your message, once; a follow-up sends no image again. AGY takes up to 20 MB per image and 30 MB of images per message: over either, Pi refuses with nothing sent and says which limit. A chat that sent an image keeps working after a restart or a wake. A message refused for AGY's size limits stays in the chat, because Pi saves it before pi-rbf sees it, so its images count toward the chat's 64 MB (#pi-21.13)
+- 2026-12-10 - feat | see AGY's own reason when it refuses a message before running it, such as an image type it doesn't take: `AGY refused this message: "…". Your message was not sent.`, and the chat goes on in the same AGY conversation (#pi-21.13)
+
+## 🟠⋯ Changed for End Users
+- 2026-12-10 - change | an image no longer gets `AGY accepts text-only tasks`; a block that is neither text nor an image, audio for instance, gets `AGY takes text and images only. Your message was not sent.` (#pi-21.13)
+- 2026-12-10 - change | a chat whose Pi session file passes 64 MB (about 40 screenshots) refuses each message with `This chat's Pi session is over 64 MB, more than pi-rbf can check. Your message was not sent. Use /new to start a new conversation.`; before, it read `AGY history no longer matches this Pi branch` (#pi-21.13)
+
+## 🟠⋯ 🚨 Breaking Changes
+- 2026-12-10 - change | after a rollback to v0.33.4, a chat that sent an image asks for `/new` (`AGY history no longer matches this Pi branch. Your message was not sent. Use /new to start a new conversation.`), because v0.33.4 doesn't know a saved message can hold an image. A chat with no image rolls back as before (#pi-21.13)
+
+## 🟠⋯ Added for Builders
+- 2026-12-10 - feat (technical) | the fake AGY ACP server takes image blocks and logs each by type, size, hash and pixels, never its data; one prompt may now be up to 42 MiB on the wire (#pi-21.13)
+- 2026-12-10 - improve (technical) | `entryFingerprint` caches each saved entry's hash, so the branch check that runs on every streamed chunk no longer rehashes the base64 of images earlier in the chat (#pi-21.13)
 
 ---
 
