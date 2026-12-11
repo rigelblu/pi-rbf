@@ -1,7 +1,7 @@
 // A21.3-4: the AGY ACP route in actual Pi 1.8.0, with the fake ACP server behind agy-host-shim.cjs. Reads the real session file Pi wrote.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -1437,4 +1437,26 @@ describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
 		expect(calls(rows, "session/resume").map(m => m.params.sessionId)).toEqual([conversation.data.acpSessionId]);
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);
+
+	it("A21.13-4: a pasted clipboard path becomes an [Image #1] chip, and Pi shrinks a 21.5 MiB picture before AGY gets it", async () => {
+		const p = imageProfile("acp-pty-image-shrunk"), cols = 100;
+		const big = p.picture("a2113-4", pngBytes(3000, 2500, true));
+		expect(statSync(big).size).toBeGreaterThan(21 * 1024 * 1024);
+		expect(statSync(big).size).toBeLessThan(25 * 1024 * 1024); // the image extension takes files up to 25 MiB
+		const first = await p.run("first", [
+			{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1 },
+			{ paste: "[see] how big is this? " }, { paste: big }, { sleep: 1 }, { snapshot: "chip" },
+			{ key: "enter" }, { wait: "ACP_SAVED_C1_R0" }, { sleep: 0.3 }, { snapshot: "answered" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 38, timeout: 90 });
+		writeFileSync(join(p.root, "screens.txt"), ["chip", "answered"].map(n => `==== ${n}\n${first.screenAt(n)}`).join("\n"));
+		expect(editorText(first.screenAt("chip"))).toContain("[Image #1]");
+		const [prompt] = calls(p.acp(), "session/prompt"), images = imageBlocks(prompt);
+		expect(images).toHaveLength(1);
+		expect(images[0].dataLength).toBeLessThanOrEqual(4_718_592);
+		expect(images[0].width).toBeLessThanOrEqual(2000);
+		expect(images[0].height).toBeLessThanOrEqual(2000);
+		expect(first.screenAt("answered")).toContain(`I see ${images[0].mimeType} ${images[0].width}x${images[0].height}.`);
+		assertOnlyFakeLaunches(p.host());
+	}, 240000);
 });

@@ -212,9 +212,11 @@ describe("pi-21.3 ACP recovery chain: what it refuses", () => {
 	});
 
 	it("refuses an answer edited after it was saved, and a user message edited after its dispatch", () => {
-		const a = afterOneTurn(); a.a.message.content = [{ type: "text", text: "edited" }];
+		// An edit reaches the chain as a different entry object, as a read of the saved file gives; entryFingerprint caches per object, so an in-place edit would go unseen (the cache's stated limit).
+		const edited = (c: { entries: any[] }, entry: any) => { c.entries[c.entries.indexOf(entry)] = { ...entry, message: { ...entry.message, content: [{ type: "text", text: "edited" }] } }; };
+		const a = afterOneTurn(); edited(a.c, a.a);
 		expect(failure(() => selectAcpRecoveryAnchor(a.c.saved(), a.next.id))).toBe("mismatch");
-		const b = afterOneTurn(); b.c.entries[0].message.content = [{ type: "text", text: "edited" }];
+		const b = afterOneTurn(); edited(b.c, b.c.entries[0]);
 		expect(failure(() => selectAcpRecoveryAnchor(b.c.saved(), b.next.id))).toBe("mismatch");
 	});
 

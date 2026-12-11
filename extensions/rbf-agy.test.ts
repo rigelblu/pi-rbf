@@ -96,6 +96,16 @@ import { mkdirSync, mkdtempSync, writeFileSync, appendFileSync, existsSync, read
 import { join } from "node:path";
 import { createRbfAgy, AGY_PROVIDER, AGY_API, AGY_COPY, AGY_PROVENANCE, readAgyPolicy, readAgyCatalogue, sameAgyPolicy, acpPolicyArgs, projectAgyFooter, projectAgyThinking, type AgyRetirementSeal } from "./rbf-agy.js";
 import { parseVersion, sanitizeDisplayText, versionAtLeast } from "./lib/agy-native.js";
+// A21.13-17 times the provider's branch check; every other test passes through to the real function.
+const branchTiming = vi.hoisted(() => ({ on: false, ms: 0, calls: 0 }));
+vi.mock("./lib/agy-recovery.js", async original => {
+	const actual = await original<typeof import("./lib/agy-recovery.js")>();
+	return { ...actual, branchFingerprint(entries: readonly any[]) {
+		if (!branchTiming.on) return actual.branchFingerprint(entries);
+		const start = performance.now();
+		try { return actual.branchFingerprint(entries); } finally { branchTiming.ms += performance.now() - start; branchTiming.calls++; }
+	} };
+});
 const roots = process.env.PI214_TEST_ROOT ?? process.env.RBF_AGY_TEST_ROOT ?? process.env.RBF_AGY_TEST_TMP;
 if (!roots) throw new Error("Resolve PI214_TEST_ROOT with eng-use-external-tmp before tests");
 mkdirSync(roots, { recursive: true });
@@ -1948,6 +1958,21 @@ describe("pi-21.3 ACP approvals, questions, client powers, and activity", () => 
 			// Never AGY's text, the command, its output or the typed prompt.
 			const text = readFileSync(wire.file, "utf8");
 			for (const secret of ["after permission", "after re-ask", "a.txt", "ls -1", "touch out.txt", "[perm", "NEVER FORWARD"]) expect(text, secret).not.toContain(secret);
+		});
+
+		it("A21.13-13: a message with an image puts none of its data in the message log or in AGY's records, and the saved user message holds it once", async () => {
+			wire = startWireLog();
+			const h = harness("normal", { acp: "" }), png = pngBytes(64, 48, true).toString("base64"), head = png.slice(0, 64);
+			const out = await run(h, "[see] look", {}, { content: [{ type: "text", text: "[see] look" }, { type: "image", mimeType: "image/png", data: png }] });
+			await h.persist(out.message);
+			const times = (text: string) => text.split(head).length - 1;
+			const log = readFileSync(wire.file, "utf8");
+			expect(log, "the log has the prompt request, so this does not pass on an empty log").toContain("session/prompt");
+			expect(times(log)).toBe(0);
+			const file = readFileSync(join(h.root, "pi.jsonl"), "utf8"), entries = file.trim().split("\n").map(line => JSON.parse(line));
+			expect(times(entries.filter(e => String(e.customType).startsWith("rbf-agy-acp-")).map(e => JSON.stringify(e)).join("\n"))).toBe(0);
+			expect(times(JSON.stringify(entries.find(e => e.message?.role === "user")))).toBe(1);
+			expect(times(file)).toBe(1);
 		});
 
 		it("logs a permission record that could not be saved as failed", async () => {
@@ -4240,6 +4265,39 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(shown(out.message)).toBe("AGY refused this message. Your message was not sent.");
 		expect(shown(out.message)).toBe(ACP_COPY.agyRefusedNoReason);
 	});
+
+	it("A21.13-17: with ten 4.5 MiB images earlier in the chat, a 1,000-chunk answer spends under a second in the branch check, and each saved entry is hashed once", async () => {
+		const data = base64Of(Math.floor(4.5 * MIB * 3 / 4)), answer = { type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }], api: "x", provider: "other", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 3 } };
+		const h = seeded(Array.from({ length: 10 }, (_, i) => [{ type: "message", message: { role: "user", content: [{ type: "text", text: `earlier ${i}` }, { type: "image", mimeType: "image/png", data }], timestamp: i + 10 } }, answer]).flat());
+		const withImages = h.entries.filter((e: any) => e.message?.content?.some?.((c: any) => c.type === "image"));
+		expect(withImages).toHaveLength(10);
+		// Each entry counts how often it is turned into JSON for a hash; the entries in the harness are the objects Pi's getBranch would return.
+		const hashes = new Map<string, number>();
+		for (const entry of h.entries) Object.defineProperty(entry, "toJSON", { enumerable: false, value() { hashes.set(entry.id, (hashes.get(entry.id) ?? 0) + 1); return { ...entry }; } });
+		Object.assign(branchTiming, { on: true, ms: 0, calls: 0 });
+		try {
+			const out = await run(h, "[chunks] look at the earlier pictures");
+			expect(out.message.stopReason).toBe("stop");
+			expect(streamedText(out.message)).toBe("x".repeat(1000));
+			expect(branchTiming.calls, "the branch is checked at least once per chunk").toBeGreaterThanOrEqual(1000);
+			expect(branchTiming.ms, `${branchTiming.calls} checks`).toBeLessThan(1000);
+		}
+		finally { branchTiming.on = false; }
+		expect(withImages.map((e: any) => hashes.get(e.id))).toEqual(Array(10).fill(1));
+	}, 120000);
+
+	it("A21.13-17: a branch that moves while the answer streams still stops it, with the images cached", async () => {
+		const data = base64Of(Math.floor(4.5 * MIB * 3 / 4)), answer = { type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }], api: "x", provider: "other", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 3 } };
+		const h = seeded([{ type: "message", message: { role: "user", content: [{ type: "text", text: "earlier" }, { type: "image", mimeType: "image/png", data }], timestamp: 10 } }, answer]);
+		const pending = run(h, "[chunks-split] go");
+		await vi.waitFor(() => expect(h.logs().some(x => x.firstHalfSent)).toBe(true), { timeout: 30000 });
+		await new Promise(resolve => setTimeout(resolve, 100)); // the first half has reached Pi
+		h.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "a message from another branch" }], timestamp: 99 } });
+		writeFileSync(join(h.root, "release"), "go");
+		const { message } = await pending;
+		expect(streamedText(message)).not.toContain("y");
+		expect(streamedText(message).length).toBeLessThanOrEqual(500);
+	}, 120000);
 
 	it("A21.13-12: the old image refusal is gone, and a block that is neither text nor image is still refused", async () => {
 		expect(readFileSync(join(import.meta.dirname, "rbf-agy.ts"), "utf8")).not.toContain("AGY accepts text-only tasks");
