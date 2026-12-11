@@ -36,6 +36,13 @@ describe("saved session evidence", () => {
 		expect(saved.all.at(-1).id).toBe(u.id);
 		expect(saved.sessionId).toBe("session-one");
 	});
+	it("A21.13-16: a file over the read limit throws tooLarge with its own copy, before anything is parsed, and a file at the limit reads", () => {
+		const h = fixture(); h.user("one"); h.assistant(); h.user("two");
+		const size = readFileSync(h.file).length;
+		expect(readSavedSession(h.sm, h.cwd, size).branch).toHaveLength(3);
+		expect(kind(() => readSavedSession(h.sm, h.cwd, size - 1))).toBe("tooLarge");
+		expect(() => readSavedSession(h.sm, h.cwd, size - 1)).toThrow("This chat's Pi session is over 64 MB, more than pi-rbf can check. Your message was not sent. Use /new to start a new conversation.");
+	});
 	it.each(["malformed", "unterminated", "duplicate", "missing-parent", "cycle", "memory-only", "extra-field"])("refuses a %s session file", problem => {
 		const h = fixture(); h.user(); h.assistant(); const u = h.user();
 		if (problem === "malformed") appendFileSync(h.file, "broken\n");

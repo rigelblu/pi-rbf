@@ -92,7 +92,7 @@ describe("family effort resolution", () => {
 	});
 });
 import { afterEach, vi } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, appendFileSync, existsSync, readFileSync, chmodSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, appendFileSync, existsSync, readFileSync, chmodSync, symlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createRbfAgy, AGY_PROVIDER, AGY_API, AGY_COPY, AGY_PROVENANCE, readAgyPolicy, readAgyCatalogue, sameAgyPolicy, acpPolicyArgs, projectAgyFooter, projectAgyThinking, type AgyRetirementSeal } from "./rbf-agy.js";
 import { parseVersion, sanitizeDisplayText, versionAtLeast } from "./lib/agy-native.js";
@@ -3977,7 +3977,37 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 			expect(recordsOf(h, AGY_ACP_QUESTION)[0].data).toMatchObject({ inputEntryId: marker.id, reply: "accept", reason: "answered" });
 		});
 	});
+
+	it("A21.13-10: a wake after an image turn saves its wake record, and the chat goes on", async () => {
+		const h = wakeHarness(""), png = pngBytes(8, 4).toString("base64");
+		const first = await run(h, "[wake] look", {}, { content: [{ type: "text", text: "[wake] look" }, { type: "image", mimeType: "image/png", data: png }] });
+		await h.persist(first.message);
+		const { message } = await wakeTurn(h);
+		expect(recordsOf(h, AGY_ACP_WAKE)).toHaveLength(1);
+		expect(message.stopReason).toBe("stop");
+		await h.persist(message);
+		const next = await finished(h, "After the wake");
+		expect(next.message.stopReason).toBe("stop");
+		expect(recordsOf(h, AGY_ACP_DISPATCH)).toHaveLength(2);
+	});
+
+	it("A21.13-16: a wake in a chat whose session file is over 64 MiB ends with the wake copy, never 'not sent', and saves no wake record", async () => {
+		const h = wakeHarness("");
+		await afterTurn(h, "wake");
+		padSessionTo(h, 64 * 1024 * 1024 + 1);
+		const { message } = await wakeTurn(h);
+		expect(shown(message)).toBe(ACP_COPY.wakeRefused);
+		expect(shown(message)).not.toContain("Your message was not sent");
+		expect(recordsOf(h, AGY_ACP_WAKE)).toEqual([]);
+	}, 60000);
 });
+
+/** Appends one entry of another extension's, so Pi's session file is exactly `bytes` long. The chain skips such entries; the read limits do not. */
+function padSessionTo(h: Harness, bytes: number) {
+	const file = join(h.root, "pi.jsonl"), shell = JSON.stringify({ id: `e${h.entries.length + 1}`, parentId: h.entries.at(-1)?.id ?? null, type: "custom", customType: "other-extension/pad", data: { pad: "" } }) + "\n";
+	h.append({ type: "custom", customType: "other-extension/pad", data: { pad: "A".repeat(bytes - statSync(file).size - Buffer.byteLength(shell)) } });
+	expect(statSync(file).size).toBe(bytes);
+}
 
 describe("pi-21.13 images in an AGY chat", () => {
 	const png = pngBytes(8, 4).toString("base64"), jpeg = jpegBytes(30, 20).toString("base64");
@@ -4039,6 +4069,65 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(prompt.params.prompt.map((b: any) => b.type)).toEqual(["text", "image", "image"]);
 		expect(prompt.params.prompt.slice(1).map((b: any) => b.dataLength)).toEqual([20 * MIB, 20 * MIB]);
 	});
+
+	const MAX_SESSION = 64 * MIB;
+	it("A21.13-16: a chat whose session file is over 64 MiB refuses a send with its own line, sends nothing and writes no dispatch record", async () => {
+		const h = harness("normal", { acp: "" });
+		await h.persist((await run(h, "First")).message);
+		padSessionTo(h, MAX_SESSION + 1);
+		const refused = await run(h, "Second");
+		expect(shown(refused.message)).toBe("This chat's Pi session is over 64 MB, more than pi-rbf can check. Your message was not sent. Use /new to start a new conversation.");
+		expect(shown(refused.message)).not.toContain("no longer matches");
+		expect(received(h, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["First"]);
+		await h.persist(refused.message);
+		expect(recordsOf(h, AGY_ACP_DISPATCH)).toHaveLength(1);
+		expect(recordsOf(h, AGY_ACP_REFUSAL)).toEqual([]); // the refusal's basis can't be read either, so no record, as when the chain does not hold
+	}, 60000);
+
+	it("A21.13-16: a send 200 bytes under 64 MiB goes through and saves its dispatch and completion, though they take the file past 64 MiB", async () => {
+		const h = harness("normal", { acp: "" });
+		await h.persist((await run(h, "First")).message);
+		padSessionTo(h, MAX_SESSION - 400); // Second's own user entry then takes the file to about 200 bytes under
+		const out = await run(h, "Second");
+		expect(out.message.stopReason).toBe("stop");
+		await h.persist(out.message);
+		expect(recordsOf(h, AGY_ACP_DISPATCH)).toHaveLength(2);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toHaveLength(2);
+		expect(statSync(join(h.root, "pi.jsonl")).size).toBeGreaterThan(MAX_SESSION);
+		expect(shown(out.message)).not.toContain("64 MB");
+	}, 60000);
+
+	it("A21.13-16: a message refused for another reason in a chat past 64 MiB saves no refusal record, where the same refusal under 64 MiB saves one", async () => {
+		const audio = { content: [{ type: "text", text: "listen" }, { type: "audio", data: "AAAA", mimeType: "audio/wav" }] };
+		const records = async (padding: number) => {
+			const h = harness("normal", { acp: "" });
+			await h.persist((await run(h, "First")).message);
+			padSessionTo(h, padding);
+			const refused = await run(h, "ignored", {}, audio);
+			expect(shown(refused.message)).toBe("AGY takes text and images only. Your message was not sent.");
+			await h.persist(refused.message);
+			return recordsOf(h, AGY_ACP_REFUSAL).length;
+		};
+		expect(await records(MAX_SESSION - 1000)).toBe(1);
+		expect(await records(MAX_SESSION + 1)).toBe(0);
+	}, 60000);
+
+	it("A21.13-16: a message typed while AGY works, in a chat that grew past 64 MiB during the turn, is refused and its pair saved, up to 66 MiB", async () => {
+		const h = harness("normal", { acp: "" });
+		padSessionTo(h, MAX_SESSION - 600);
+		const first = await run(h, "First question");
+		await h.emit("message_end", { message: first.message });
+		h.append({ type: "message", message: first.message });
+		const typed = await run(h, "Typed while AGY works");
+		expect(shown(typed.message)).toBe(AGY_COPY.busy);
+		await h.emit("message_end", { message: typed.message });
+		h.append({ type: "message", message: typed.message });
+		await h.emit("agent_end", { messages: [first.message, typed.message] });
+		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_REFUSAL, AGY_ACP_COMPLETION]);
+		const size = statSync(join(h.root, "pi.jsonl")).size;
+		expect(size).toBeGreaterThan(MAX_SESSION);
+		expect(size).toBeLessThanOrEqual(66 * MIB);
+	}, 60000);
 
 	it("A21.13-12: the old image refusal is gone, and a block that is neither text nor image is still refused", async () => {
 		expect(readFileSync(join(import.meta.dirname, "rbf-agy.ts"), "utf8")).not.toContain("AGY accepts text-only tasks");
