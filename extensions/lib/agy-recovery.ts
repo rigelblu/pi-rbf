@@ -25,9 +25,10 @@ export const RECOVERY_COPY = {
 	unavailable: "AGY recovery could not be verified. Your message was not sent. Check native AGY availability, then send again.",
 	cancelled: "AGY recovery was cancelled. Your message was not sent.",
 	checkpoint: "AGY recovery checkpoint could not be confirmed. The answer is visible, but recovery may be unavailable after restart.",
+	tooLarge: "This chat's Pi session is over 64 MB, more than pi-rbf can check. Your message was not sent. Use /new to start a new conversation.",
 } as const;
 export class RecoveryError extends Error {
-	constructor(readonly kind: "missing" | "mismatch" | "unknown" | "unavailable") { super(RECOVERY_COPY[kind]); }
+	constructor(readonly kind: "missing" | "mismatch" | "unknown" | "unavailable" | "tooLarge") { super(RECOVERY_COPY[kind]); }
 }
 interface SessionView {
 	getSessionId(): string; getSessionFile(): string | undefined;
@@ -55,16 +56,20 @@ export function isSendableContent(content: unknown): boolean {
 }
 const sentContent = (e: any) => isSendableContent(e?.message?.content);
 
+// Sends, wakes and refusal bases read the session up to 64 MiB. Only `appendEvidence` reads to 66 MiB: those 2 MiB are headroom shared by a turn's answer, refusal and activity records, so a turn that began under the limit can still save them.
+// Past the headroom `appendEvidence` refuses with `tooLarge`.
+const MIB = 1024 * 1024, READ_LIMIT = 64 * MIB, TURN_READ_LIMIT = 66 * MIB;
 // Read raw bytes, not Pi's forgiving loader. Parent-before-child also rules out
 // cycles. Sync and readback acknowledge these bytes only, never an earlier write.
-export function readSavedSession(sm: SessionView, cwd: string): SavedSession {
+export function readSavedSession(sm: SessionView, cwd: string, limit = READ_LIMIT): SavedSession {
 	let fd: number | undefined;
 	try {
 		const file = sm.getSessionFile();
 		if (!file) return mismatch();
 		fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW);
 		const stat = fstatSync(fd), named = lstatSync(file);
-		if (!stat.isFile() || stat.uid !== process.getuid?.() || named.isSymbolicLink() || named.ino !== stat.ino || named.dev !== stat.dev || stat.size > 64 * 1024 * 1024) return mismatch();
+		if (!stat.isFile() || stat.uid !== process.getuid?.() || named.isSymbolicLink() || named.ino !== stat.ino || named.dev !== stat.dev) return mismatch();
+		if (stat.size > limit) throw new RecoveryError("tooLarge");
 		const sessionFile = realpathSync(file), canonicalCwd = realpathSync(cwd);
 		fsyncSync(fd);
 		const bytes = Buffer.alloc(stat.size + 1);
@@ -94,9 +99,9 @@ export function readSavedSession(sm: SessionView, cwd: string): SavedSession {
 }
 
 export function appendEvidence(pi: { appendEntry(type: string, data: any): unknown }, sm: SessionView, cwd: string, type: string, data: any): any {
-	const before = readSavedSession(sm, cwd), parent = sm.getLeafId();
+	const before = readSavedSession(sm, cwd, TURN_READ_LIMIT), parent = sm.getLeafId();
 	pi.appendEntry(type, data);
-	const after = readSavedSession(sm, cwd), entry = after.branch.at(-1);
+	const after = readSavedSession(sm, cwd, TURN_READ_LIMIT), entry = after.branch.at(-1);
 	if (!entry || entry.type !== "custom" || entry.customType !== type || entry.parentId !== parent || entry.id !== sm.getLeafId() || JSON.stringify(entry.data) !== JSON.stringify(data) || after.branch.length !== before.branch.length + 1 || branchFingerprint(after.branch.slice(0, -1)) !== branchFingerprint(before.branch)) return mismatch();
 	return entry;
 }
@@ -118,7 +123,7 @@ const ACP_PASSIVE = new Set(["message", "custom_message", "model_change", "think
 /**
  * The chain counts only the user's and AGY's messages. Every other message role is passive wherever it sits: `system` (Pi 1.6.0 saves one before the user's message whenever the system
  * prompt's sections change), `toolResult`, `bashExecution` (a `!` command), `custom` (another extension's `pi.sendMessage`, saved as a `custom_message` entry), `branchSummary`,
- * `compactionSummary`, and roles an extension adds (docs/message-types.md). None is ever sent to AGY, which gets the user's text only.
+ * `compactionSummary`, and roles an extension adds (docs/message-types.md). None is ever sent to AGY, which gets only the user's message: its text and images.
  */
 const isChatMessage = (e: any) => e?.type === "message" && (e.message?.role === "user" || e.message?.role === "assistant");
 const ACP_OUTCOME: Record<string, string> = { stop: "stop", cancelled: "aborted", length: "length", refusal: "error" };
@@ -132,7 +137,7 @@ function acpContent(e: any): boolean {
  * (so a new one starts), or throws RecoveryError: `unknown` for a dispatch no completion closed, `mismatch` for anything the design does not let sit there.
  * Pi's own passive entries (model and thinking-level changes, names, labels) and other extensions' custom entries may sit anywhere after the conversation record;
  * every other Pi entry type (compaction, branch summary, usage, context edit) and every AGY record it does not list is a mismatch.
- * `refusing` asks for the anchor a refusal record would name: the message being refused is the last one and may hold anything, an image included, since nothing will be sent.
+ * `refusing` asks for the anchor a refusal record would name: the message being refused is the last one and may hold anything, audio included, since nothing will be sent.
  * `wake` asks for the anchor a wake turn would sit on: there is no new user message (`newUserId` is ignored), and the branch after the anchor holds none that nothing answered.
  */
 export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, refusing = false, wake = false): AcpAnchor | undefined {

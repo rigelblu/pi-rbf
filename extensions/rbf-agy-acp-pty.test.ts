@@ -1,4 +1,4 @@
-// A21.3-4: the AGY ACP route in actual Pi 1.6.0, with the fake ACP server behind agy-host-shim.cjs. Reads the real session file Pi wrote.
+// A21.3-4: the AGY ACP route in actual Pi 1.8.0, with the fake ACP server behind agy-host-shim.cjs. Reads the real session file Pi wrote.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync } from "node:fs";
@@ -8,6 +8,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { readSavedSession, selectAcpRecoveryAnchor } from "./lib/agy-recovery.js";
 import { replayScreen } from "./test-support/rbf-pty-screen.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
+import { pngBytes } from "./test-support/agy-test-images.js";
 
 const ROOT = resolve(import.meta.dirname, ".."), HOST = "/Users/tomhosiawa/Library/pnpm/bin/pi";
 const ACP_SOURCE_FILES = ["rbf-agy.ts", "lib/agy-acp.ts", "lib/agy-acp-session.ts", "lib/agy-recovery.ts", "lib/agy-history.ts", "lib/agy-acp-approval.ts"];
@@ -1336,4 +1337,51 @@ describe("pi-21.10 AGY question form in actual Pi", () => {
 			expect(editorText(run.screenAt(key)), key).toBe("draft textZ");
 		}
 	}, 300000);
+});
+
+// pi-21.13: images in actual Pi 1.8.0. The image extension turns a pasted `pi-clipboard-*` path in the temp folder into an `[Image #n]` chip and attaches the file when the message is sent (the harness runs Pi with
+// --no-extensions, so each case loads it). Each Pi gets the scenario's own temp folder as TMPDIR, which is where the image extension looks.
+describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
+	const imageProfile = (name: string) => {
+		const p = profile(name), tmp = join(p.root, "tmp");
+		mkdirSync(tmp);
+		/** Writes `bytes` as `pi-clipboard-<name>.png` in the scenario's temp folder and returns its path. */
+		const picture = (file: string, bytes: Buffer) => { const path = join(tmp, `pi-clipboard-${file}.png`); writeFileSync(path, bytes); return path; };
+		/** One Pi process with the image extension on and the temp folder moved. */
+		const run = (label: string, steps: any[], opts: Parameters<typeof p.run>[2] = {}) => p.run(label, steps, { ...opts, extraFlags: ["-e", join(ROOT, "extensions/rbf-image-short-text.ts")], env: { TMPDIR: tmp, ...opts.env } });
+		return { ...p, run, picture };
+	};
+	/** The text, then the pasted path (which becomes the chip), then Enter. */
+	const sendWithImage = (text: string, path: string) => [{ paste: text }, { paste: path }, { key: "enter" }];
+	const imageBlocks = (message: any) => (message.params.prompt as any[]).filter(b => b.type === "image");
+
+	it("A21.13-10: after an image turn, Pi quits and restarts on the same session, and a text follow-up resumes the same ACP session", async () => {
+		const p = imageProfile("acp-pty-image-restart"), cols = 100;
+		const picture = p.picture("a2113-10", pngBytes(40, 30, true));
+		const first = await p.run("first", [
+			{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1 },
+			...sendWithImage("[see] What is this? ", picture), { wait: "ACP_SAVED_C1_R0" }, { sleep: 0.3 }, { snapshot: "answered" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 38, timeout: 60 });
+		writeFileSync(join(p.root, "first.screen.txt"), first.screenAt("answered"));
+		expect(first.screenAt("answered")).toContain("I see image/png 40x30.");
+		const file = p.sessionFile(), saved = lines(file);
+		const user = saved.find(e => e.type === "message" && e.message.role === "user");
+		expect(user.message.content.map((b: any) => b.type).sort()).toEqual(["image", "text"]);
+		const [conversation] = saved.filter(e => e.customType === "rbf-agy-acp-conversation/v1");
+
+		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C2_R0" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
+		writeFileSync(join(p.root, "restart.screen.txt"), restarted.screenAt("done"));
+		expect(restarted.screenAt("done")).not.toMatch(/unknown outcome|no longer matches|cannot be verified|not sent/);
+		const rows = p.acp(), prompts = calls(rows, "session/prompt");
+		expect(prompts).toHaveLength(2);
+		expect(imageBlocks(prompts[0])).toHaveLength(1);
+		expect(prompts[1].params.prompt).toEqual([{ type: "text", text: "After restart." }]); // the follow-up resends nothing of the image
+		expect(prompts[1].params.sessionId).toBe(conversation.data.acpSessionId);
+		expect(calls(rows, "session/resume").map(m => m.params.sessionId)).toEqual([conversation.data.acpSessionId]);
+		expect(rows.filter(r => r.args)).toHaveLength(2); // the second start of the fake process
+		expect(lines(file).filter(e => e.customType === "rbf-agy-acp-dispatch/v1")).toHaveLength(2);
+		assertOnlyFakeLaunches(p.host());
+		console.log(`ACP PTY image restart receipt: ${p.root}`);
+	}, 180000);
 });
