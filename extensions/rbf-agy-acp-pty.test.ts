@@ -1,6 +1,6 @@
 // A21.3-4: the AGY ACP route in actual Pi 1.8.0, with the fake ACP server behind agy-host-shim.cjs. Reads the real session file Pi wrote.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1383,5 +1383,58 @@ describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
 		expect(lines(file).filter(e => e.customType === "rbf-agy-acp-dispatch/v1")).toHaveLength(2);
 		assertOnlyFakeLaunches(p.host());
 		console.log(`ACP PTY image restart receipt: ${p.root}`);
+	}, 180000);
+
+	it("A21.13-6: an image Pi cannot prepare is dropped with Pi's own note, and AGY gets text and no image", async () => {
+		const p = imageProfile("acp-pty-image-dropped"), cols = 100;
+		const broken = p.picture("broken", randomBytes(100));
+		const first = await p.run("first", [
+			{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1 },
+			...sendWithImage("describe it ", broken), { wait: "ACP_SAVED_C1_R0" }, { sleep: 0.3 }, { snapshot: "answered" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 38, timeout: 60 });
+		writeFileSync(join(p.root, "first.screen.txt"), first.screenAt("answered"));
+		const [prompt] = calls(p.acp(), "session/prompt");
+		expect(prompt.params.prompt).toHaveLength(1);
+		expect(prompt.params.prompt[0].type).toBe("text");
+		expect(prompt.params.prompt[0].text).toContain("describe it");
+		expect(prompt.params.prompt[0].text).toContain("[Image omitted:");
+		assertOnlyFakeLaunches(p.host());
+	}, 180000);
+
+	// `.3`'s ER26 for a message with an image: Enter while AGY works queues the message, Pi hands it to the provider after the turn's answer is saved, and it is refused with nothing sent.
+	it("A21.13-7: a message with an image typed while AGY works gets the busy refusal and nothing is sent; the first turn completes, and a restart goes on in the same ACP session", async () => {
+		const p = imageProfile("acp-pty-image-busy"), release = join(p.root, "release"), cols = 100;
+		const picture = p.picture("a2113-7", pngBytes(40, 30, true));
+		const first = await p.run("first", [
+			{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1 },
+			...submit("[hold] First question"), { sleep: 1.5 }, { snapshot: "working" },
+			...sendWithImage("Look at this ", picture), { sleep: 0.7 }, { snapshot: "typed" },
+			{ writeFixtureFile: { path: release, text: "go" } },
+			{ wait: "ACP_SAVED_C1_R1" }, { sleep: 0.5 }, { snapshot: "released" },
+			...submit("/quit"), { waitExit: 5 },
+		], { cols, rows: 38, timeout: 60 });
+		const names = ["working", "typed", "released"];
+		writeFileSync(join(p.root, "screens.txt"), names.map(n => `==== ${n}\n${first.screenAt(n)}`).join("\n"));
+		const BUSY = "AGY is busy. Your message was not sent. Wait for the current request to finish.";
+		expect(first.screenAt("released")).toContain(BUSY);
+		const file = p.sessionFile(), saved = lines(file), records = saved.filter(e => String(e.customType).startsWith("rbf-agy-"));
+		expect(records.map(e => e.customType)).toEqual(["rbf-agy-acp-conversation/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-refusal/v1", "rbf-agy-acp-completion/v1"]);
+		const [conversation, dispatch, refusal, completion] = records;
+		expect(refusal.data).toMatchObject({ dispatchId: dispatch.id, completionId: null });
+		expect(completion.data).toMatchObject({ dispatchId: dispatch.id, outcome: "stop" });
+		expect(calls(p.acp(), "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question"]); // the fake's log holds one prompt only
+		const refused = saved.find(e => e.type === "message" && e.message.stopReason === "error");
+		expect(refused.message.errorMessage).toBe(BUSY);
+		const typedUser = saved.find(e => e.type === "message" && e.message.role === "user" && e.message.content.some((b: any) => b.type === "image"));
+		expect(typedUser, "the refused message is saved with its image").toBeDefined();
+
+		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C2_R1" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
+		writeFileSync(join(p.root, "restart.screen.txt"), restarted.screenAt("done"));
+		expect(restarted.screenAt("done")).not.toMatch(/unknown outcome|no longer matches|cannot be verified/);
+		const rows = p.acp();
+		expect(calls(rows, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", "After restart."]);
+		expect(calls(rows, "session/resume").map(m => m.params.sessionId)).toEqual([conversation.data.acpSessionId]);
+		assertOnlyFakeLaunches(p.host());
 	}, 180000);
 });

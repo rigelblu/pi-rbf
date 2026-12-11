@@ -19,6 +19,8 @@ export const ACP_COPY = {
 	/** AGY's own limits (1.5.28: 20 MiB per image and 30 MiB of images per message, counted on decoded bytes); `size` is MiB, one decimal, rounded up (grill Q3, Q9, Q15). */
 	imageTooLarge: (size: string) => `AGY takes images up to 20 MB, and the largest here is ${size} MB. Your message was not sent. Send a smaller image, or turn on Auto-resize images in /settings.`,
 	imagesTooLarge: (size: string) => `AGY takes up to 30 MB of images per message, and this one has ${size} MB. Your message was not sent. Send fewer or smaller images.`,
+	agyRefused: (reason: string) => `AGY refused this message: "${reason}". Your message was not sent.`,
+	agyRefusedNoReason: "AGY refused this message. Your message was not sent.",
 	policyKeys: (keys: string[]) => `AGY over ACP can't apply these settings: ${keys.join(", ")}. Your message was not sent. Remove them from the file, or start Pi without --agy-settings.`,
 	/** The CLI route's copy: the table says a failed start reads the same on both routes. */
 	startup: "AGY could not start. Your message was not sent. Check native AGY, then use /new and send a new task.",
@@ -127,6 +129,11 @@ export function isAcpSignInError(error: unknown): boolean {
 		&& /\b(auth|authenticate|authentication|log\s*in|logged\s*in|sign\s*in|signed\s*in|credential|credentials)\b/i.test(error.wireMessage);
 }
 
+/** AGY's JSON-RPC `-32602` to `session/prompt`: it refused the message before running it. `prompt` and the provider (`rbf-agy.ts`) both read it so, but only for a turn that had sent nothing back. */
+export function isAcpUpFrontRefusal(error: unknown): error is AcpRpcError {
+	return error instanceof AcpRpcError && error.code === -32602;
+}
+
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const tokens = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 
@@ -162,6 +169,8 @@ export class AcpOwner {
 	/** One entry per set_config_option of this configure-and-prompt cycle: the pair its reply reported, which its echo will repeat. */
 	private expectedEchoes: Array<{ model: string; thought: string }> = [];
 	private _diverged = false;
+	/** AGY sent text, thought or a tool update during this prompt, so a `-32602` is no longer a refusal before it ran. */
+	private turnSpoke = false;
 	/** The pair AGY had acknowledged when this turn's prompt was sent. Divergence is measured against it, so one update that repeats the pair cannot hide a later move. Set only while a prompt runs. */
 	private turnPair: { model: string; thought: string } | undefined;
 	private active: AcpPromptHandlers | undefined;
@@ -267,11 +276,11 @@ export class AcpOwner {
 
 	private applyUpdate(u: any): void {
 		switch (u.sessionUpdate) {
-			case "agent_message_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") this.active?.text(u.content.text); break;
-			case "agent_thought_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") this.active?.thought(u.content.text); break;
+			case "agent_message_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") { this.turnSpoke = true; this.active?.text(u.content.text); } break;
+			case "agent_thought_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") { this.turnSpoke = true; this.active?.thought(u.content.text); } break;
 			case "tool_call":
 			case "tool_call_update":
-				if (this.inTurn && this.active !== undefined && typeof u.toolCallId === "string" && u.toolCallId.length > 0) this.active.tool?.(u as AcpToolUpdate);
+				if (this.inTurn && this.active !== undefined && typeof u.toolCallId === "string" && u.toolCallId.length > 0) { this.turnSpoke = true; this.active.tool?.(u as AcpToolUpdate); }
 				break;
 			case "available_commands_update": {
 				if (!Array.isArray(u.availableCommands)) break;
@@ -533,12 +542,16 @@ export class AcpOwner {
 		if (this.inTurn) this.client.notify("session/cancel", { sessionId: this.acpSessionId });
 	}
 
-	/** Sends one `session/prompt`. Resolves with AGY's own result; rejects on connection loss or cancel grace timeout (the outcome is then unknown). */
+	/**
+	 * Sends one `session/prompt`. Resolves with AGY's own result; rejects on connection loss or cancel grace timeout (the outcome is then unknown), and with `AcpRpcError` on `-32602`.
+	 * A `-32602` before AGY sent anything of the turn is a known refusal, and the owner stays idle; after that it is an unknown outcome like any other error.
+	 */
 	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
 		if (this._state !== "idle") throw new AcpLostError("not idle");
 		this._state = "prompting";
 		this.turnOpen = true;
 		this._diverged = false;
+		this.turnSpoke = false;
 		this.turnPair = this.ack && { model: this.ack.model, thought: this.ack.thought };
 		this.active = handlers;
 		const signal = options?.signal;
@@ -578,7 +591,13 @@ export class AcpOwner {
 			return { stopReason: result.stopReason, diverged: this._diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
 		}
 		catch (error) {
-			this.move("prompting", "ineligible");
+			// Nothing started, so nothing is uncertain and the owner stays usable.
+			if (isAcpUpFrontRefusal(error) && !this.turnSpoke && !this._diverged) {
+				this.turnOpen = false;
+				this.expectedEchoes = [];
+				this.move("prompting", "idle");
+			}
+			else this.move("prompting", "ineligible");
 			throw error;
 		}
 		finally {

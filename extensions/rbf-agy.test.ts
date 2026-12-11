@@ -2990,6 +2990,9 @@ describe("pi-21.3 ACP error copies", () => {
 		ACP_COPY.imageTooLarge("25.0"), ACP_COPY.imagesTooLarge("36.0"),
 		// A size of 500.5 MB holds a number Pi's retry check takes for an HTTP status, so the provider writes it through retrySafe, which must leave nothing for the check to find.
 		retrySafe(([size]) => ACP_COPY.imageTooLarge(size!), ["500.5"]),
+		ACP_COPY.agyRefusedNoReason, ACP_COPY.agyRefused('Invalid prompt: media[1] mime_type "image/gif" is not supported by model'),
+		// A reason that holds a status number is written apart, as the provider does, and must then leave nothing for the retry check to find.
+		retrySafe(([reason]) => ACP_COPY.agyRefused(reason!), ["Invalid prompt: upstream returned 500"]),
 		"AGY refused this request.",
 		"AGY response exceeded the supported output limit. The answer is incomplete.", "AGY request cancelled.", "AGY request cancelled before input. Your message was not sent.",
 		"AGY could not verify session provenance. Your message was not sent. Use /new.",
@@ -4128,6 +4131,115 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(size).toBeGreaterThan(MAX_SESSION);
 		expect(size).toBeLessThanOrEqual(66 * MIB);
 	}, 60000);
+
+	it("A21.13-8: Esc during an image turn sends session/cancel and ends as a text turn's does: an aborted answer, a cancelled completion, the owner kept, the next message on the same session", async () => {
+		const h = harness("normal", { acp: "" }), controller = new AbortController();
+		const pending = run(h, "[hold] look", { signal: controller.signal }, withImages("[hold] look"));
+		await vi.waitFor(() => expect(h.logs().some(x => x.out?.params?.update?.sessionUpdate === "user_message_chunk")).toBe(true), { timeout: 15000 });
+		expect(received(h, "session/prompt")[0].params.prompt.map((b: any) => b.type)).toEqual(["text", "image", "image"]);
+		controller.abort();
+		const { message } = await pending;
+		expect(message.stopReason).toBe("aborted");
+		expect(shown(message)).toContain("AGY request cancelled.");
+		expect(received(h, "session/cancel")).toHaveLength(1);
+		await h.persist(message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION).map(e => e.data.outcome)).toEqual(["cancelled"]);
+		expect(h.logs().some(x => x.eof)).toBe(false);
+		const next = await run(h, "After cancel");
+		expect(next.message.stopReason).toBe("stop");
+		expect(launches(h)).toHaveLength(1);
+		expect(received(h, "session/prompt").map(m => m.params.prompt.map((b: any) => b.type))).toEqual([["text", "image", "image"], ["text"]]);
+	});
+
+	const finished = async (h: Harness, text: string) => { const out = await run(h, text); await h.persist(out.message); return out; };
+	const callsOf = (rows: any[], method: string) => rows.filter(r => r.in?.method === method).map(r => r.in);
+	const asError = (text: string) => ({ role: "assistant", stopReason: "error", errorMessage: text, content: [{ type: "text", text }] }) as any;
+	const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x3b]).toString("base64");
+	const withGif = (text: string) => ({ content: [{ type: "text", text }, { type: "image", mimeType: "image/gif", data: gif }] });
+	const REFUSED = (reason: string) => `AGY refused this message: "${reason}". Your message was not sent.`;
+	const GIF_REASON = 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model';
+	/** What Pi does on a restart: the old provider shuts down and a new one opens the same saved session. */
+	async function reopen(h: Harness) { await h.close(); const next = harness("normal", { root: h.root, acp: "" }); await next.ready; return next; }
+
+	it("A21.13-9: a GIF reaches AGY as an image/gif block, and AGY's -32602 refusal shows its reason, saves a completion with outcome refusal, keeps the owner, and the chat goes on, also after a restart", async () => {
+		const h = harness("normal", { acp: "" });
+		const refused = await run(h, "[invalid] what is this", {}, withGif("[invalid] what is this"));
+		expect(received(h, "session/prompt")[0].params.prompt[1]).toEqual({ type: "image", mimeType: "image/gif", dataLength: gif.length, sha256: sha256(gif), width: 1, height: 1 });
+		expect(refused.message.stopReason).toBe("error");
+		expect(shown(refused.message)).toBe(REFUSED(GIF_REASON));
+		await h.persist(refused.message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION).map(e => e.data.outcome)).toEqual(["refusal"]);
+		expect(h.logs().some(x => x.eof)).toBe(false); // the owner was not retired
+		const next = await finished(h, "A plain follow-up");
+		expect(next.message.stopReason).toBe("stop");
+		const prompts = received(h, "session/prompt");
+		expect(prompts.map(m => m.params.sessionId)).toEqual(Array(2).fill(prompts[0].params.sessionId));
+		expect(prompts[1].params.prompt).toEqual([{ type: "text", text: "A plain follow-up" }]);
+		expect(launches(h)).toHaveLength(1);
+		const [conversation] = recordsOf(h, AGY_ACP_CONVERSATION), restarted = await reopen(h);
+		const after = await run(restarted, "After restart");
+		expect(after.message.stopReason).toBe("stop");
+		expect(callsOf(restarted.logs(), "session/resume").map(m => m.params.sessionId)).toEqual([conversation.data.acpSessionId]);
+	});
+
+	it("A21.13-9: any other error code keeps today's path: the owner ends, and the next send reads the unknown-outcome line", async () => {
+		const h = harness("normal", { acp: "" });
+		const failed = await run(h, "[rpc-32603] look", {}, withGif("[rpc-32603] look"));
+		expect(shown(failed.message)).not.toContain("AGY refused this message");
+		await h.persist(failed.message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toEqual([]);
+		const restarted = await reopen(h);
+		expect(shown((await run(restarted, "After reload")).message)).toBe(RECOVERY_COPY.unknown);
+	});
+
+	it("A21.13-9: a reason that holds a status number is written apart, never retryable by Pi, and AGY gets the message once", async () => {
+		const h = harness("normal", { acp: "" });
+		const refused = await run(h, "[invalid-500] look", {}, withGif("[invalid-500] look")), line = shown(refused.message);
+		expect(line).toBe(retrySafe(([reason]) => REFUSED(reason!), ["Invalid prompt: upstream returned 500"]));
+		expect(line).not.toContain("500");
+		expect(line.replaceAll("\u200b", "")).toBe(REFUSED("Invalid prompt: upstream returned 500"));
+		expect(isRetryableAssistantError(asError(line))).toBe(false);
+		const found = installedPiRetry();
+		expect(found, "the installed Pi's retry.js, through the `pi` shim on PATH").toBeDefined();
+		expect((await import(pathToFileURL(found!).href)).isRetryableAssistantError(asError(line))).toBe(false);
+		expect(received(h, "session/prompt")).toHaveLength(1);
+	});
+
+	it("A21.13-9: a 500-character reason shows 200 characters, and an escape sequence is not shown", async () => {
+		const long = await run(harness("normal", { acp: "" }), "[invalid-long] look", {}, withGif("[invalid-long] look")), line = shown(long.message);
+		expect(line.startsWith('AGY refused this message: "Invalid prompt: aaa') && line.endsWith('". Your message was not sent.')).toBe(true);
+		expect([...line.slice('AGY refused this message: "'.length, -'". Your message was not sent.'.length)]).toHaveLength(200);
+		const ansi = shown((await run(harness("normal", { acp: "" }), "[invalid-ansi] look", {}, withGif("[invalid-ansi] look"))).message);
+		expect(ansi).not.toContain("\u001b");
+		expect(ansi).toBe(REFUSED("Invalid prompt"));
+	});
+
+	it("A21.13-9: a reason with tabs and line breaks is shown on one line", async () => {
+		const out = await run(harness("normal", { acp: "" }), "[invalid-newline] look", {}, withGif("[invalid-newline] look"));
+		expect(shown(out.message)).toBe(REFUSED("Invalid prompt: line two tabbed end"));
+		expect(shown(out.message)).not.toMatch(/[\t\r\n]/);
+	});
+
+	it("A21.13-9: a -32602 that comes after AGY streamed part of an answer is no refusal before it ran: today's path, the owner ends, the next send reads the unknown-outcome line", async () => {
+		const h = harness("normal", { acp: "" });
+		const failed = await run(h, "[invalid-after-text] look", {}, withGif("[invalid-after-text] look"));
+		expect(shown(failed.message)).not.toContain("AGY refused this message");
+		await h.persist(failed.message);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toEqual([]);
+		const restarted = await reopen(h);
+		expect(shown((await run(restarted, "After reload")).message)).toBe(RECOVERY_COPY.unknown);
+	});
+
+	it("A21.13-9: one trailing period of the reason is dropped, so the line never reads `.\".`", async () => {
+		const out = await run(harness("normal", { acp: "" }), "[invalid-period] look", {}, withGif("[invalid-period] look"));
+		expect(shown(out.message)).toBe(REFUSED("Invalid prompt: too big"));
+	});
+
+	it.each(["invalid-none", "invalid-blank"])("A21.13-9: a refusal with no message (%s), or one that is empty once cleaned, shows the line without a reason", async scenario => {
+		const out = await run(harness("normal", { acp: "" }), `[${scenario}] look`, {}, withGif(`[${scenario}] look`));
+		expect(shown(out.message)).toBe("AGY refused this message. Your message was not sent.");
+		expect(shown(out.message)).toBe(ACP_COPY.agyRefusedNoReason);
+	});
 
 	it("A21.13-12: the old image refusal is gone, and a block that is neither text nor image is still refused", async () => {
 		expect(readFileSync(join(import.meta.dirname, "rbf-agy.ts"), "utf8")).not.toContain("AGY accepts text-only tasks");

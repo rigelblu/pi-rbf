@@ -1090,6 +1090,23 @@ describe("pi-21.13 ACP owner: images", () => {
 		expect(f.received("session/prompt")[0].params.prompt).toEqual([{ type: "text", text: "plain" }]);
 	});
 
+	it("A21.13-9: AGY's -32602 reply rejects the prompt, closes the turn and leaves the owner idle, ready for the next prompt; any other code ends the owner", async () => {
+		const f = fake(), owner = await f.open();
+		await expect(owner.prompt("[invalid] look", collect().handlers)).rejects.toMatchObject({ code: -32602, wireMessage: expect.stringContaining("Invalid prompt") });
+		expect(owner.state).toBe("idle");
+		const seen = collect();
+		expect((await owner.prompt("next", seen.handlers)).stopReason).toBe("end_turn");
+		expect(f.received("session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[invalid] look", "next"]);
+		const g = fake(), second = await g.open();
+		await expect(second.prompt("[rpc-32603] look", collect().handlers)).rejects.toMatchObject({ code: -32603 });
+		expect(second.state).toBe("ineligible");
+		// A -32602 after AGY sent part of the turn is no refusal before it ran: the owner ends, as for any other error.
+		const h = fake(), third = await h.open(), seenText = collect();
+		await expect(third.prompt("[invalid-after-text] look", seenText.handlers)).rejects.toMatchObject({ code: -32602 });
+		expect(seenText.text.join("")).toBe("Partial answer.");
+		expect(third.state).toBe("ineligible");
+	});
+
 	it("A21.13-5: the frame check counts the images, and its cap is 42 MiB so two 15 MiB images and 256 KiB of text fit", async () => {
 		expect(ACP_BOUNDS.MAX_OUTBOUND_BYTES).toBe(42 * 1024 * 1024); // pinned literal: the cap is a decision (grill Q2, 2026-12-10), not something to derive
 		const f = fake(), owner = await f.open(), text = "t".repeat(256 * 1024), fifteen = base64Of(15 * 1024 * 1024);
