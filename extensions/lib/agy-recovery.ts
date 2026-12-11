@@ -41,7 +41,15 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 export function fingerprint(message: any): string {
 	return hash([message?.role, message?.provider, message?.api, message?.model, message?.timestamp, message?.stopReason, message?.content, message?.usage, message?.errorMessage]);
 }
-export function entryFingerprint(entry: any): string { return hash(entry); }
+// The branch check hashes every entry on every streamed chunk, and an entry with images holds megabytes of base64. Pi's getBranch returns the same stored entry objects each call, so each is hashed once.
+// Correct only while nothing edits a saved entry in place; a copy read back from the session file is a new object and is hashed again.
+const entryHashes = new WeakMap<object, string>();
+export function entryFingerprint(entry: any): string {
+	if (entry === null || typeof entry !== "object") return hash(entry);
+	let value = entryHashes.get(entry);
+	if (value === undefined) entryHashes.set(entry, value = hash(entry));
+	return value;
+}
 export function branchFingerprint(entries: readonly any[]): string { return hash(entries.map(entryFingerprint)); }
 /** Another extension's plain custom entry. Pi never sends these to the model, so AGY's history checks skip them. */
 export function isForeignEntry(entry: any): boolean { return entry?.type === "custom" && !/^rbf-agy-/.test(typeof entry.customType === "string" ? entry.customType : ""); }

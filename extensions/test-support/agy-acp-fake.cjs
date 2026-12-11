@@ -610,6 +610,14 @@ module.exports = function run(cfg) {
 				case "invalid-500": turn.settled = true; return error(id, -32602, "Invalid prompt: upstream returned 500");
 				case "invalid-long": turn.settled = true; return error(id, -32602, "Invalid prompt: " + "a".repeat(484));
 				case "invalid-ansi": turn.settled = true; return error(id, -32602, "Invalid \u001b[31mprompt\u001b[0m");
+				case "chunks": for (let i = 0; i < 1000; i++) chunk("x"); return end();
+				case "chunks-split": // half the answer, then the release file, then the other half: a test moves the branch in between
+					for (let i = 0; i < 500; i++) chunk("x");
+					record({ firstHalfSent: true });
+					while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+					if (turn.settled) return;
+					for (let i = 0; i < 500; i++) chunk("y");
+					return end();
 				case "invalid-period": turn.settled = true; return error(id, -32602, "Invalid prompt: too big.");
 				case "invalid-blank": turn.settled = true; return error(id, -32602, "\u001b[0m  ");
 				case "invalid-newline": turn.settled = true; return error(id, -32602, "Invalid prompt:\nline two\t\ttabbed\r\nend");
