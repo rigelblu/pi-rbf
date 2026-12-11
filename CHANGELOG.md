@@ -3,6 +3,10 @@ title: Changelog
 ---
 
 # 🔵⋯ [Unreleased]
+
+---
+
+# 🔵⋯ v0.33.5 (2026-12-11)
 ## 🟠⋯ Added for End Users
 - 2026-12-10 - feat | send AGY images: attach them as for any model and they go to AGY with your message, once; a follow-up sends no image again. AGY takes up to 20 MB per image and 30 MB of images per message: over either, Pi refuses with nothing sent and says which limit. A chat that sent an image keeps working after a restart or a wake. A message refused for AGY's size limits stays in the chat, because Pi saves it before pi-rbf sees it, so its images count toward the chat's 64 MB (#pi-21.13)
 - 2026-12-10 - feat | see AGY's own reason when it refuses a message before running it, such as an image type it doesn't take: `AGY refused this message: "…". Your message was not sent.`, and the chat goes on in the same AGY conversation (#pi-21.13)
