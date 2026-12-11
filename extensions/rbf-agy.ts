@@ -105,7 +105,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context,
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, isSendableContent, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
-import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
+import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
@@ -386,7 +386,7 @@ export interface AgyProviderOptions {
 	/** Test seam: how long a wake waits for Pi's turn before the owner gives it up. 15 s in use. */
 	wakeAttachMs?: number;
 }
-interface AgyPrompt { text: string; images: { mimeType: string; data: string }[] }
+interface AgyPrompt { text: string; images: Extract<AcpPromptBlock, { type: "image" }>[] }
 /** A user message as AGY gets it: its text blocks joined, and each image exactly as Pi saved it, in order. */
 function userPrompt(message: any): AgyPrompt {
 	if (message?.role !== "user")
@@ -396,12 +396,18 @@ function userPrompt(message: any): AgyPrompt {
 	if (!isSendableContent(message.content))
 		throw new Error(AGY_COPY.textAndImagesOnly);
 	const blocks: any[] = message.content;
-	return { text: blocks.filter(c => c.type === "text").map(c => c.text).join("\n"), images: blocks.filter(c => c.type === "image").map(c => ({ mimeType: c.mimeType, data: c.data })) };
+	return { text: blocks.filter(c => c.type === "text").map(c => c.text).join("\n"), images: blocks.filter(c => c.type === "image").map(c => ({ type: "image" as const, mimeType: c.mimeType, data: c.data })) };
 }
 const MIB = 1024 * 1024;
-const decodedBytes = (data: string) => Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+const decodedBytes = (data: string) => Math.max(0, Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0));
 /** AGY's "MB" is MiB. Rounds up to one decimal (20 MiB plus one byte reads 20.1), in whole tenths so no float rounding decides it. */
 const megabytes = (bytes: number) => { const tenths = Math.ceil(bytes * 10 / MIB); return `${Math.floor(tenths / 10)}.${tenths % 10}`; };
+/** AGY's own reason for refusing a message up front, as the line Pi shows. AGY's words are untrusted: cleaned, put on one line (the sanitizer keeps tabs and newlines), cut to 200 characters, one trailing period dropped, and written through retrySafe. */
+function agyRefusedLine(wireMessage: string | undefined): string {
+	const cut = [...sanitizeDisplayText(wireMessage ?? "").replace(/[\t\r\n]+/g, " ").trim()].slice(0, 200).join("").trim().replace(/\.$/, "");
+	return cut ? retrySafe(([reason]) => ACP_COPY.agyRefused(reason!), [cut]) : ACP_COPY.agyRefusedNoReason;
+}
+
 /** AGY 1.5.28 refuses a message over 20 MiB for one image or 30 MiB for all with -32602; refusing here first sends nothing. Per image before the total, so a message over both gets the per-image hint (grill Q15). */
 function checkImageLimits(images: AgyPrompt["images"]): void {
 	const sizes = images.map(image => decodedBytes(image.data)), largest = sizes.reduce((a, b) => Math.max(a, b), 0), total = sizes.reduce((a, b) => a + b, 0);
@@ -656,7 +662,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				a.entries.forEach((e, i) => {
 					if (e.type !== "message" || e.message?.role !== "assistant") return;
 					lastAssistant = i;
-					// AGY's own refusal of an earlier message (an image, say) carried no context, so it does not count as an earlier answer.
+					// AGY's own refusal of an earlier message (one holding a block AGY refused, say) carried no context, so it does not count as an earlier answer.
 					if (!(e.message.provider === AGY_PROVIDER && (e.message.stopReason === "error" || e.message.stopReason === "aborted"))) earlierPiAnswer = true;
 				});
 				if (a.entries.slice(lastAssistant + 1).filter(e => e.type === "message" && e.message?.role === "user").length !== 1)
@@ -1269,7 +1275,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					requestUser = { id: latestUser.id, fingerprint: entryFingerprint(latestUser) };
 					used = acpOwner;
 					// On Pi 1.6.0 the saved order is the system message, then the user's (agent-session.js saves a changed system prompt first), but the context can also end with a system
-					// message: agent.continue() declares a tool change after the last message (pi-agent-core agent-loop.js declareToolChanges). The text to send is the last user message.
+					// message: agent.continue() declares a tool change after the last message (pi-agent-core agent-loop.js declareToolChanges). The message to send is the last user message.
 					const prompt = userPrompt([...context.messages].reverse().find(m => m.role === "user"));
 					if (!samePrompt(userPrompt(latestUser.message), prompt))
 						throw new Error(AGY_COPY.branch);
@@ -1312,9 +1318,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					if (acpSelectionGeneration !== selectionAtStart) throw new Error(ACP_COPY.changeCancelled);
 					checkBranch();
 					checkPolicy();
-					const blocks: AcpPromptBlock[] = [{ type: "text", text: prompt.text }, ...prompt.images.map(image => ({ type: "image" as const, ...image }))];
+					const blocks: AcpPromptBlock[] = [{ type: "text", text: prompt.text }, ...prompt.images];
 					try { o.checkPromptSize(blocks); }
 					catch (e) {
+						// Images can't reach this: 30 MiB decoded is 40 MiB of base64, plus at most 1.5 MiB of escaped text, under the 42 MiB cap. Only text over the frame cap does.
 						if (e instanceof AcpOversizeRequestError) throw new Error("AGY needs nonempty text of at most 256 KiB. Your message was not sent.");
 						throw e;
 					}
@@ -1330,7 +1337,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					const turnCtx = mapping.turnCtx;
 					acpTurn = turnCtx;
 					acpQueue?.beginTurn(latestUser.id, streamOptions?.signal);
-					let result!: Awaited<ReturnType<typeof o.prompt>>, failure: { error: unknown } | undefined;
+					let result!: Awaited<ReturnType<typeof o.prompt>>, failure: { error: unknown } | undefined, refusedUpFront: string | undefined;
 					try {
 						result = await o.prompt(blocks, { text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: streamOptions?.signal, cancelGraceMs: options.cancelGraceMs ?? 3000 });
 					}
@@ -1343,6 +1350,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					finally {
 						if (acpTurn === turnCtx) acpTurn = undefined;
 						mapping.cleanup();
+					}
+					// AGY refused the message before any model ran (the owner kept idle, which it does only if AGY had sent nothing): it ends as AGY's own refusals do, a completion with outcome refusal.
+					if (failure && isAcpUpFrontRefusal(failure.error) && o.state === "idle") {
+						result = { stopReason: "refusal", diverged: false, usage: undefined };
+						refusedUpFront = agyRefusedLine(failure.error.wireMessage);
+						failure = undefined;
 					}
 					if (failure) {
 						if (failure.error instanceof AcpCancelTimeoutError) {
@@ -1388,7 +1401,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						: "cancelled";
 					acpAwaiting = true;
 					if (outcome === "stop" || outcome === "length") finish("", false, false, outcome);
-					else if (outcome === "refusal") finish(incomplete("AGY refused this request."), true, false);
+					else if (outcome === "refusal") finish(incomplete(refusedUpFront ?? "AGY refused this request."), true, false);
 					else {
 						finish(incomplete("AGY request cancelled."), true, true);
 						notice("AGY request cancelled.", "warning");
