@@ -14,7 +14,7 @@ const target = readFileSync(executable, "utf8").split("# cmd-shim-target=")[1]?.
 if (!target) throw new Error("Cannot resolve current Pi package");
 const packageRoot = dirname(dirname(dirname(realpathSync(target))));
 const runtime = await import(pathToFileURL(join(packageRoot, "dist/core/session-manager.js")).href);
-// Pi 1.5.0, 1.6.0 and 1.6.1 drop an entry whose write failed (changelog #11460; session-manager.js _appendEntry); 1.8.0 rethrows the error, and the checks below still hold.
+// List only Pi versions whose session-manager.js _appendEntry drops an entry whose write failed and rethrows the error (changelog #11460); the disk-failure checks below need both.
 if (!["1.6.0", "1.6.1", "1.8.0"].includes(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version)) throw new Error("Revalidate actual-host recipe for this new Pi version");
 const sm = runtime.SessionManager.create(root, root), inputEntryId = sm.appendMessage({ role: "user", content: "Inspect previously reported work", timestamp: Date.now() });
 const activity = (toolCallId: string, extra: Partial<AgyAcpActivityInput> = {}): AgyAcpActivityInput => ({ piSessionId: sm.getSessionId(), inputEntryId, acpSessionId: "storage-acp", toolCallId, name: "run_command", kind: "execute", title: "printf hello", state: "completed", command: "printf hello", ...extra });
