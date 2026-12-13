@@ -569,8 +569,21 @@ export class AcpOwner {
 		const cancelGraceMs = options?.cancelGraceMs ?? 3000;
 		let cancelTimer: ReturnType<typeof setTimeout> | undefined;
 		let onAbort: (() => void) | undefined;
+		let diverged = false;
+		// The turn ends here, as its result is read, and not after the await below: AGY can carry on in the same read, and an await resumes only once the whole read is handled. What follows the result then
+		// starts a wake, as it does when Pi reads the two apart.
+		const onResult = (value: unknown) => {
+			if (!isObject(value) || typeof value.stopReason !== "string") return;
+			diverged = this._diverged;
+			this.active = undefined;
+			this.turnPair = undefined;
+			this.turnOpen = false;
+			this.armed = true; // from here on, frames between turns can be AGY waking
+			this.expectedEchoes = []; // an echo that lands after the result is an update nobody asked for
+			this.move("prompting", "idle");
+		};
 		try {
-			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: promptBlocks(input) }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes });
+			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: promptBlocks(input) }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes, onResult });
 			const result = await new Promise<any>((resolve, reject) => {
 				let settled = false;
 				const done = (fn: () => void) => {
@@ -595,11 +608,7 @@ export class AcpOwner {
 			});
 			if (!isObject(result) || typeof result.stopReason !== "string") throw new AcpLostError("invalid prompt result");
 			const u = result.usage;
-			this.turnOpen = false;
-			this.armed = true; // from here on, frames between turns can be AGY waking
-			this.expectedEchoes = []; // an echo that lands after the result is an update nobody asked for
-			this.move("prompting", "idle");
-			return { stopReason: result.stopReason, diverged: this._diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
+			return { stopReason: result.stopReason, diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
 		}
 		catch (error) {
 			// Nothing started, so nothing is uncertain and the owner stays usable.
@@ -614,9 +623,12 @@ export class AcpOwner {
 		finally {
 			clearTimeout(cancelTimer);
 			if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-			this.active = undefined;
-			this.failPrompt = undefined;
-			this.turnPair = undefined;
+			// A wake's listener runs before this does. One that has already attached its wake has set these three for itself.
+			if (!this.wake?.attached) {
+				this.active = undefined;
+				this.failPrompt = undefined;
+				this.turnPair = undefined;
+			}
 		}
 	}
 

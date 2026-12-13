@@ -282,6 +282,15 @@ describe("pi-21.3 ACP owner: AGY's command list and retirement", () => {
 		expect(owner.state).toBe("retired");
 	}, 10000);
 
+	// A71-2b
+	it("calls a stop clean after a turn Pi gave up on midway, once AGY has ended that turn", async () => {
+		const owner = await fake().open();
+		const result = await owner.prompt("go", { ...collect().handlers, text: () => owner.markIneligible() });
+		expect(result.stopReason).toBe("end_turn");
+		expect(owner.state).toBe("ineligible");
+		expect(await owner.close()).toEqual({ classification: "clean", retirement: "complete" });
+	});
+
 	// AGY 1.5.10: session/close stops the session's subagents and background tasks, also when no prompt is running.
 	describe("session/close on retire", () => {
 		/** Position of Pi's request, AGY's reply to it, and the end of Pi's input, in the fake's log. */
@@ -914,6 +923,33 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 		expect(unsent, "the fake didn't send its next chunk within 3 s").toEqual([]);
 		expect(seen.text).toEqual(["p0 ", "p1 ", "p2 ", "p3 ", "p4 "]);
 		expect(result).toEqual({ ended: "quiet", diverged: false });
+	});
+
+	// A71-1
+	it("read with the turn's end: AGY's message is one whole wake, and none of it lands on the turn that ended", async () => {
+		const owner = await fake("wake-merged,wake-gap:20").open(), n = wakes(owner), turn = collect(), seen = collect();
+		const result = await owner.prompt("[wake-paced] go", turn.handlers);
+		expect(result.stopReason).toBe("end_turn");
+		expect(turn.text).toEqual(["Done."]);
+		expect(n.count).toBe(1);
+		expect(await owner.attachWake(seen.handlers, { quietMs: QUIET })).toEqual({ ended: "quiet", diverged: false });
+		expect(seen.text).toEqual(["p0 ", "p1 ", "p2 ", "p3 ", "p4 "]);
+		expect(turn.text).toEqual(["Done."]);
+		expect(owner.state).toBe("idle");
+	});
+
+	// A71-2
+	it("read with the turn's end: a wake attached before the prompt returns keeps every chunk, and the turn still reports the model AGY moved to", async () => {
+		const owner = await fake("wake-merged,wake-gap:20,turn-moves").open(), seen = collect(), order: string[] = [];
+		await owner.configure({ model: "gemini-3.8-flash", thought: "low" });
+		let attached: Promise<unknown> | undefined;
+		owner.setWakeListener(() => { order.push("attached"); attached = owner.attachWake(seen.handlers, { quietMs: QUIET }); });
+		const turn = await owner.prompt("[wake-paced] go", collect().handlers);
+		order.push("prompt returned");
+		expect(order).toEqual(["attached", "prompt returned"]);
+		expect(turn.diverged).toBe(true);
+		expect(await attached).toEqual({ ended: "quiet", diverged: false });
+		expect(seen.text).toEqual(["p0 ", "p1 ", "p2 ", "p3 ", "p4 "]);
 	});
 
 	// A burst longer than the quiet time, its frames spaced under it: the silence is counted from the LAST frame. A wake whose clock ran from the first frame would end after two frames here, and the rest would start a new wake.
