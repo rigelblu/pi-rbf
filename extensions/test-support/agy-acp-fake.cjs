@@ -10,7 +10,6 @@ module.exports = function run(cfg) {
 	const modes = new Set(String(cfg.mode || "").split(",").filter(Boolean));
 	const shrink = v => JSON.parse(JSON.stringify(v, (_k, x) => typeof x === "string" && x.length > 300 ? `<${x.length} chars>` : x));
 	const record = x => fs.appendFileSync(cfg.log, JSON.stringify(x) + "\n");
-	// `merge()` holds what this tick sends and writes it all at once, so Pi reads it together. Mode `wake-merged` does that to a wake scenario's result and first wake frames.
 	let held;
 	const write = text => { if (held === undefined) process.stdout.write(text); else held += text; };
 	const merge = () => { held = ""; setImmediate(() => { const all = held; held = undefined; write(all); }); };
