@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.6 (2026-12-13)
+## 🟠⋯ Fixed for End Users
+- 2026-12-13 - fix | see AGY's message in one piece when AGY carries on after its turn and Pi stalls partway through it: Pi now reads what AGY already sent before it decides AGY has gone quiet. Not fixed yet, and the same in v0.33.5: when AGY carries on just as its turn ends and Pi reads both at once, the message can still split, and an approval or question is refused without being shown (#pi-66, #pi-71)
+
+## 🟠⋯ Added for Builders
+- 2026-12-13 - feat (technical) | three tests stall Pi's thread on purpose while AGY talks after its turn, so this cut fails a test on any Mac, busy or not (#pi-66)
+
+---
+
 # 🔵⋯ v0.33.5 (2026-12-11)
 ## 🟠⋯ Added for End Users
 - 2026-12-10 - feat | send AGY images: attach them as for any model and they go to AGY with your message, once; a follow-up sends no image again. AGY takes up to 20 MB per image and 30 MB of images per message: over either, Pi refuses with nothing sent and says which limit. A chat that sent an image keeps working after a restart or a wake. A message refused for AGY's size limits stays in the chat, because Pi saves it before pi-rbf sees it, so its images count toward the chat's 64 MB (#pi-21.13)
