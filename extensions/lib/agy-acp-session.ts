@@ -175,7 +175,6 @@ export class AcpOwner {
 	private turnPair: { model: string; thought: string } | undefined;
 	private active: AcpPromptHandlers | undefined;
 	private requestHandlers: AcpOwnerRequestHandlers | undefined;
-	/** True from the moment a prompt is sent until its result arrives: a stop in between cannot be verified. */
 	private turnOpen = false;
 	private closing: Promise<CleanupOutcome> | undefined;
 	private lostReason: AcpLostError | undefined;
