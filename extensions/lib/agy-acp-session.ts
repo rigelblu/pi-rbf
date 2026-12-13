@@ -570,8 +570,6 @@ export class AcpOwner {
 		let cancelTimer: ReturnType<typeof setTimeout> | undefined;
 		let onAbort: (() => void) | undefined;
 		let diverged = false;
-		// The turn ends here, as its result is read, and not after the await below: AGY can carry on in the same read, and an await resumes only once the whole read is handled. What follows the result then
-		// starts a wake, as it does when Pi reads the two apart.
 		const onResult = (value: unknown) => {
 			if (!isObject(value) || typeof value.stopReason !== "string") return;
 			diverged = this._diverged;
@@ -617,13 +615,15 @@ export class AcpOwner {
 				this.expectedEchoes = [];
 				this.move("prompting", "idle");
 			}
-			else this.move("prompting", "ineligible");
+			else {
+				this.turnOpen = true;
+				this.move("prompting", "ineligible");
+			}
 			throw error;
 		}
 		finally {
 			clearTimeout(cancelTimer);
 			if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-			// A wake's listener runs before this does. One that has already attached its wake has set these three for itself.
 			if (!this.wake?.attached) {
 				this.active = undefined;
 				this.failPrompt = undefined;

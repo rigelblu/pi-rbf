@@ -282,6 +282,14 @@ describe("pi-21.3 ACP owner: AGY's command list and retirement", () => {
 		expect(owner.state).toBe("retired");
 	}, 10000);
 
+	// A71-2c
+	it("read with the turn's end: a link that breaks there still fails the turn, and its stop is not called clean", async () => {
+		const owner = await fake().open();
+		await expect(owner.prompt("[result-then-garbage] go", collect().handlers)).rejects.toBeInstanceOf(AcpLostError);
+		expect(owner.state).toBe("ineligible");
+		expect((await owner.close()).classification).toBe("stop-unverified");
+	});
+
 	// A71-2b
 	it("calls a stop clean after a turn Pi gave up on midway, once AGY has ended that turn", async () => {
 		const owner = await fake().open();
