@@ -10,9 +10,10 @@ module.exports = function run(cfg) {
 	const modes = new Set(String(cfg.mode || "").split(",").filter(Boolean));
 	const shrink = v => JSON.parse(JSON.stringify(v, (_k, x) => typeof x === "string" && x.length > 300 ? `<${x.length} chars>` : x));
 	const record = x => fs.appendFileSync(cfg.log, JSON.stringify(x) + "\n");
-	// Mode `wake-merged`: a turn's result and what AGY sends next leave in one write, so Pi always reads them together, as it can when it's busy while the turn ends.
+	// `merge()` holds what this tick sends and writes it all at once, so Pi reads it together. Mode `wake-merged` does that to a wake scenario's result and first wake frames.
 	let held;
 	const write = text => { if (held === undefined) process.stdout.write(text); else held += text; };
+	const merge = () => { held = ""; setImmediate(() => { const all = held; held = undefined; write(all); }); };
 	const send = frame => { record({ out: shrink(frame) }); write(JSON.stringify(frame) + "\n"); };
 	const result = (id, value) => send({ jsonrpc: "2.0", id, result: value });
 	const error = (id, code, message = "fake error") => send({ jsonrpc: "2.0", id, error: message === null ? { code } : { code, message } });
@@ -457,6 +458,7 @@ module.exports = function run(cfg) {
 					chunk("y".repeat(90));
 					return end();
 				}
+				case "result-then-garbage": chunk("Done."); merge(); end(); write("not json\n"); return;
 				// A question AGY asks after the prompt's result, with nothing running: it starts a wake that Pi's turn picks up.
 				case "question-between":
 					chunk("Done.");
@@ -528,10 +530,9 @@ module.exports = function run(cfg) {
 				// Wake scenarios (AGY 1.5.10 and later: after a turn's result AGY keeps working and talks between turns, with no start or end marker). Each answers the turn normally, then speaks on its own.
 				// `wake-gap:<ms>` sets the pause before a second burst. Everything the fake sees is logged: the permission and question replies, and a session/cancel it gets with no prompt running.
 				case "wake": case "wake-two": case "wake-perm": case "wake-question": case "wake-question-link-lost": case "wake-cancel-question": case "wake-noise": case "wake-long": case "wake-move": case "wake-repeat": case "wake-paced": {
-					// Mode `turn-moves`: AGY changes its own model during the turn, before it wakes.
 					if (modes.has("turn-moves")) notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) });
 					chunk("Done.");
-					if (modes.has("wake-merged")) { held = ""; setImmediate(() => { const all = held; held = undefined; write(all); }); }
+					if (modes.has("wake-merged")) merge();
 					end();
 					const gap = Number(([...modes].find(x => x.startsWith("wake-gap:")) || "wake-gap:700").slice(9));
 					// Every answer chunk and tool result of a wake logs the time it was sent (`wakeFrameAt`), so a test can measure a wake's end from AGY's last frame instead of guessing with the wall clock.
