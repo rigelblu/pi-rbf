@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.7 (2026-12-13)
+## 🟠⋯ Fixed for End Users
+- 2026-12-13 - fix | answer AGY's approval or question, and see its message in one piece, when AGY carries on just as its turn ends: if Pi was busy and read both at once, it refused the approval or question without showing it, or split the message over two turns. Now all of it goes in AGY's own next turn (#pi-71)
+
+## 🟠⋯ Added for Builders
+- 2026-12-13 - feat (technical) | the fake AGY can send a turn's end and what AGY sends next in one write, so the tests hit this every time instead of only on a busy Mac (#pi-71)
+
+---
+
 # 🔵⋯ v0.33.6 (2026-12-13)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-13 - fix | see AGY's message in one piece when AGY carries on after its turn and Pi stalls partway through it: Pi now reads what AGY already sent before it decides AGY has gone quiet. Not fixed yet, and the same in v0.33.5: when AGY carries on just as its turn ends and Pi reads both at once, the message can still split, and an approval or question is refused without being shown (#pi-66, #pi-71)
