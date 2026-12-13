@@ -3343,6 +3343,48 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(recordsOf(h, AGY_ACP_PERMISSION)[0].data).toMatchObject({ inputEntryId: marker.id, reply: "reject_once", reason: "user" });
 	});
 
+	// A71-3
+	it("read with the turn's end: the approval dialog opens in the wake's own turn, and AGY gets the answer", async () => {
+		const present = vi.fn(async () => "accept" as const);
+		const h = wakeHarness("wake-merged", { presentApproval: present as any });
+		const first = await afterTurn(h, "wake-perm");
+		expect(first.message.stopReason).toBe("stop");
+		expect(streamedText(first.message)).toBe("Done.");
+		expect(present).not.toHaveBeenCalled();
+		const { marker, message } = await wakeTurn(h);
+		expect(present).toHaveBeenCalledTimes(1);
+		expect(h.logs().find(x => x.wakePermissionReply)?.wakePermissionReply).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+		expect(streamedText(message)).toBe("Listed the files.");
+		expect(recordsOf(h, AGY_ACP_PERMISSION).map(e => e.data)).toEqual([expect.objectContaining({ inputEntryId: marker.id, reply: "allow_once", reason: "user" })]);
+	});
+
+	// A71-4
+	it("read with the turn's end: the question form opens in the wake's own turn, and AGY gets the answer", async () => {
+		const presentQuestion = vi.fn<FormPresenter>(async () => ({ kind: "pick", option: 1 }));
+		const h = wakeHarness("wake-merged", { presentQuestion });
+		const first = await afterTurn(h, "wake-question");
+		expect(first.message.stopReason).toBe("stop");
+		expect(streamedText(first.message)).toBe("Done.");
+		expect(presentQuestion).not.toHaveBeenCalled();
+		const { marker, message } = await wakeTurn(h);
+		expect(presentQuestion).toHaveBeenCalledTimes(1);
+		expect(h.logs().find(x => x.wakeElicitationReply)?.wakeElicitationReply).toEqual({ action: "accept", content: { q0: "0" } });
+		expect(streamedText(message).endsWith("Asked in chat.")).toBe(true);
+		expect(recordsOf(h, AGY_ACP_QUESTION).map(e => e.data)).toEqual([expect.objectContaining({ inputEntryId: marker.id, reply: "accept", reason: "answered" })]);
+	});
+
+	// A71-5
+	it("read with the turn's end: the message stays whole, in the wake's own turn", async () => {
+		const h = wakeHarness("wake-merged,wake-gap:20");
+		const first = await afterTurn(h, "wake-paced");
+		expect(streamedText(first.message)).toBe("Done.");
+		const { message } = await wakeTurn(h);
+		expect(message.stopReason).toBe("stop");
+		expect(streamedText(message)).toBe("p0 p1 p2 p3 p4 ");
+		expect(h.sent).toHaveLength(1);
+		expect(recordsOf(h, AGY_ACP_WAKE)).toHaveLength(1);
+	});
+
 	it("answers a woken question with error -32603 and saves its line under the marker", async () => {
 		const h = wakeHarness("");
 		await afterTurn(h, "wake-question");
