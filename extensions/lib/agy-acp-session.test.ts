@@ -869,6 +869,53 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 		expect(Date.now() - last).toBeLessThan(QUIET + 3000);
 	});
 
+	// A66-1, A66-1b
+	const stall = (ms: number) => { const until = Date.now() + ms; while (Date.now() < until); };
+	const attachedOnWake = async (owner: AcpOwner, attach: () => Promise<unknown>) => {
+		let attached: Promise<unknown> | undefined;
+		owner.setWakeListener(() => { attached = attach(); });
+		await owner.prompt("[wake] go", collect().handlers);
+		await vi.waitFor(() => expect(attached).toBeDefined(), { timeout: 10000 });
+		return attached;
+	};
+
+	it("stalled in the text handler: the wake keeps the chunk already waiting", async () => {
+		const owner = await fake().open(), seen = collect();
+		let stalled = false;
+		const text = (t: string) => { seen.text.push(t); if (!stalled) { stalled = true; stall(400); } };
+		const result = await attachedOnWake(owner, () => owner.attachWake({ ...seen.handlers, text }, { quietMs: 200 }));
+		expect(seen.text).toEqual(["Background job", " finished."]);
+		expect(result).toEqual({ ended: "quiet", diverged: false });
+	});
+
+	it("stalled before attach: the wake keeps the chunk already waiting", async () => {
+		const owner = await fake().open(), seen = collect();
+		const result = await attachedOnWake(owner, () => { stall(400); return owner.attachWake(seen.handlers, { quietMs: 200 }); });
+		expect(seen.text).toEqual(["Background job", " finished."]);
+		expect(result).toEqual({ ended: "quiet", diverged: false });
+	});
+
+	// A66-1c
+	it("stalled on each chunk in turn: the wake keeps every chunk", async () => {
+		const f = fake("wake-gap:250"), owner = await f.open(), seen = collect(), unsent: string[] = [];
+		// Hold each stall until the fake logs the next chunk: a fixed stall flakes under load when a late chunk lets the wake end legitimately.
+		const text = (t: string) => {
+			seen.text.push(t);
+			if (t === "p4 ") return;
+			stall(210);
+			const until = Date.now() + 3000;
+			while (frameTimes(f).length < Number(t[1]) + 2) if (Date.now() > until) { unsent.push(`after ${t}`); break; }
+		};
+		let attached: Promise<unknown> | undefined;
+		owner.setWakeListener(() => { attached = owner.attachWake({ ...seen.handlers, text }, { quietMs: 200 }); });
+		await owner.prompt("[wake-paced] go", collect().handlers);
+		await vi.waitFor(() => expect(attached).toBeDefined(), { timeout: 10000 });
+		const result = await attached;
+		expect(unsent, "the fake didn't send its next chunk within 3 s").toEqual([]);
+		expect(seen.text).toEqual(["p0 ", "p1 ", "p2 ", "p3 ", "p4 "]);
+		expect(result).toEqual({ ended: "quiet", diverged: false });
+	});
+
 	// A burst longer than the quiet time, its frames spaced under it: the silence is counted from the LAST frame. A wake whose clock ran from the first frame would end after two frames here, and the rest would start a new wake.
 	it("ends a wake a quiet time after AGY's last frame, however long the burst ran, and takes every frame as one wake", async () => {
 		const quiet = 1000, f = fake("wake-gap:500"), owner = await f.open(), n = wakes(owner);

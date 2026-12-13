@@ -186,7 +186,7 @@ export class AcpOwner {
 	/** Called once when the attach timer drops a wake no turn picked up: the provider stops AGY and says so when it never sent the marker. */
 	private wakeDropped: (() => void) | undefined;
 	/** A wake turn in progress. Its frames wait in `buffer` until the provider attaches, then flow as in a prompt. */
-	private wake: { buffer: BufferedFrame[]; attached: boolean; lastFrameAt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+	private wake: { buffer: BufferedFrame[]; attached: boolean; lastFrameAt: number; frames: number; timer?: ReturnType<typeof setTimeout> } | undefined;
 	/** A wake can only follow a turn: set when the first prompt's result arrives. Frames that follow `session/new` or `session/resume` are not AGY waking. */
 	private armed = false;
 	private wakeHoldUntil = 0;
@@ -265,6 +265,7 @@ export class AcpOwner {
 		const u = params.update;
 		if (this.wake) {
 			this.wake.lastFrameAt = Date.now();
+			this.wake.frames++;
 			if (!this.wake.attached) { this.wake.buffer.push({ kind: "update", update: u }); return; } // every frame from the wake's first one waits for the provider
 		}
 		else if (this._state === "idle" && this.canWake() && typeof u.sessionUpdate === "string" && !NOT_A_WAKE_UPDATE.has(u.sessionUpdate)) {
@@ -321,7 +322,7 @@ export class AcpOwner {
 		const own = isObject(params) && params.sessionId === this.acpSessionId;
 		if (own && (method === "session/request_permission" || method === "elicitation/create")) {
 			// A request between turns is AGY waking too: it waits, with the frames after it, for the provider to attach. Its reply goes out once the wake turn handles it.
-			if (this.wake) this.wake.lastFrameAt = Date.now();
+			if (this.wake) { this.wake.lastFrameAt = Date.now(); this.wake.frames++; }
 			const wake = this.wake ?? (this._state === "idle" && this.canWake() ? this.startWake() : undefined);
 			if (wake && !wake.attached) return await new Promise<unknown>((resolve, reject) => { wake.buffer.push({ kind: "request", method, params, id, resolve, reject }); });
 		}
@@ -359,7 +360,7 @@ export class AcpOwner {
 	private canWake(): boolean { return this.armed && this.wakeListener !== undefined && Date.now() >= this.wakeHoldUntil && this.lostReason === undefined; }
 
 	private startWake() {
-		const wake: NonNullable<typeof this.wake> = { buffer: [], attached: false, lastFrameAt: Date.now() };
+		const wake: NonNullable<typeof this.wake> = { buffer: [], attached: false, lastFrameAt: Date.now(), frames: 0 };
 		wake.timer = setTimeout(() => {
 			if (this.wake !== wake || wake.attached) return;
 			this.abandonWake();
@@ -416,7 +417,7 @@ export class AcpOwner {
 		// AGY made while the wake waited still reads as divergence when they replay.
 		this.turnPair = this.ack ? { model: this.ack.model, thought: this.ack.thought } : this.pairOf(this.snapshot);
 		const quietMs = options.quietMs ?? WAKE_QUIET_MS, busy = options.busy ?? (() => false), signal = options.signal;
-		let timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined, immediate: ReturnType<typeof setImmediate> | undefined, onAbort: (() => void) | undefined;
 		try {
 			const ended = await new Promise<"quiet" | "cancelled">((resolve, reject) => {
 				let settled = false;
@@ -424,6 +425,7 @@ export class AcpOwner {
 					if (settled) return;
 					settled = true;
 					clearTimeout(timer);
+					clearImmediate(immediate);
 					if (signal && onAbort) signal.removeEventListener("abort", onAbort);
 					fn();
 				};
@@ -433,8 +435,16 @@ export class AcpOwner {
 					// While something is open (an approval dialog) the wake cannot end, and the silence starts again when it closes: AGY answers within moments of the reply.
 					if (busy()) { wake.lastFrameAt = Date.now(); timer = setTimeout(check, 50); return; }
 					const silent = Date.now() - wake.lastFrameAt;
-					if (silent >= quietMs) return done(() => resolve("quiet"));
-					timer = setTimeout(check, Math.max(5, Math.min(50, quietMs - silent)));
+					if (silent < quietMs) { timer = setTimeout(check, Math.max(5, Math.min(50, quietMs - silent))); return; }
+					// Cross a pipe read before ending: after a stall, Node runs due timers before reading waiting output, and one setImmediate fires before the next read when check() runs inside a read
+					// callback or its microtasks (as attachWake's first check() can). Recheck if any frame arrived in between: lastFrameAt is stamped before its handler runs, so a handler stall past quietMs
+					// still reads as silent while the next chunk waits.
+					const framesBefore = wake.frames;
+					immediate = setImmediate(() => { immediate = setImmediate(() => {
+						if (settled) return;
+						if (busy() || wake.frames !== framesBefore || Date.now() - wake.lastFrameAt < quietMs) return check();
+						done(() => resolve("quiet"));
+					}); });
 				};
 				if (signal) {
 					onAbort = () => { if (settled) return; this.cancel(); done(() => resolve("cancelled")); };
@@ -468,6 +478,7 @@ export class AcpOwner {
 		}
 		finally {
 			clearTimeout(timer);
+			clearImmediate(immediate);
 			this.active = undefined;
 			this.failPrompt = undefined;
 			this.turnPair = undefined;
