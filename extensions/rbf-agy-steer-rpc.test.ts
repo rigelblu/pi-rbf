@@ -270,6 +270,55 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		expect(p.prompts().filter(text => text.includes("C typed"))).toEqual([]);
 	}, 90000);
 
+	it.each(["/new", "quit"])("A21.15-3: Esc, B typed while AGY is stopping, then %s: B is not written into the old chat", async how => {
+		const p = profile("steer-3-leave"), pi = new Pi(p);
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+		await pi.waitFor(x => started(x));
+		const file = p.sessionFile();
+		pi.fire({ type: "abort" });
+		await sleep(200);
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "steer" });
+		await sleep(200);
+		if (how === "/new") {
+			await pi.send({ type: "new_session" });
+			expect(pi.events.some(x => x.e.method === "set_editor_text" && x.e.text === "B"), "B is back in the editor").toBe(true);
+			await sleep(1000);
+		}
+		else await pi.close();
+		expect(lines(file).filter(e => e.type === "message" && e.message.role === "user")).toHaveLength(1);
+		expect(p.prompts()).toEqual(["[steer-cancel] A"]);
+	}, 60000);
+
+	it("A21.15-3: B typed before Esc goes back to the editor, though another extension is slow over the run's end", async () => {
+		const p = profile("steer-3-slow-end"), pi = new Pi(p, { PI2115_START_DELAY_MS: "600", PI2115_SLOW_SETTLED_MS: "400" });
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "A" });
+		await sleep(150);
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "steer" });
+		await sleep(150);
+		pi.fire({ type: "abort" });
+		await pi.settled(1);
+		await quiet(pi);
+		expect(pi.events.some(x => x.e.method === "set_editor_text" && x.e.text === "B")).toBe(true);
+		expect(p.prompts()).toEqual([]);
+	}, 60000);
+
+	it("A21.15-3: AGY refuses A, and C is typed as queued B starts: B and C both reach AGY, each on its own", async () => {
+		const p = profile("steer-3-refused"), pi = new Pi(p, { PI2115_SLOW_AGENT_START_MS: "400" });
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[invalid-slow] A" });
+		await reached(p, "[invalid-slow] A");
+		await sleep(200);
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "followUp" });
+		await pi.waitFor(x => x.type === "agent_end");
+		await sleep(120);
+		pi.fire({ type: "prompt", message: "C", streamingBehavior: "steer" });
+		await reached(p, "C");
+		await quiet(pi);
+		expect(p.prompts()).toEqual(["[invalid-slow] A", "B", "C"]);
+	}, 60000);
+
 	it("A21.15-3: B and C typed while AGY is stopping, with a slow input handler after the provider's: C waits for B's provider call, and both reach AGY, each on its own", async () => {
 		const p = profile("steer-3-slow-input"), pi = new Pi(p, { PI2115_SLOW_INPUT_MS: "800", PI2115_START_DELAY_MS: "600" });
 		await pi.ready();

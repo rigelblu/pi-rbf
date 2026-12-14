@@ -21,7 +21,11 @@ export default function steerRpcHost(pi: ExtensionAPI) {
 			return typeof value === "function" ? value.bind(api) : value;
 		},
 	});
+	// `PI2115_SLOW_SETTLED_MS` and `PI2115_SLOW_AGENT_START_MS`: another extension that takes that long over the event, before the provider sees `agent_settled` and after it sees `agent_start`.
+	const slow = (event: "agent_settled" | "agent_start", ms: number) => { if (ms > 0) (pi.on as any)(event, () => new Promise(resolve => setTimeout(resolve, ms))); };
+	slow("agent_settled", Number(process.env.PI2115_SLOW_SETTLED_MS ?? 0));
 	probe(wrapped(pi));
+	slow("agent_start", Number(process.env.PI2115_SLOW_AGENT_START_MS ?? 0));
 	const delay = Number(process.env.PI2115_START_DELAY_MS ?? 0);
 	if (delay > 0) pi.on("before_agent_start", async () => { await new Promise(resolve => setTimeout(resolve, delay)); });
 	// `PI2115_SLOW_INPUT_MS`: an `input` handler that loads after the provider's and takes that long, so Pi stays idle that long after a held message is let go and before its run starts.
