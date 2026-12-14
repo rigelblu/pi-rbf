@@ -6,6 +6,17 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.9 (2026-12-14)
+## 🟠⋯ Fixed for End Users
+- 2026-12-14 - fix | get a waiting message back in the editor when you press Esc, type it, and then use `/new`, `/resume` or `/reload` before AGY has stopped: `/new`, `/resume` and quitting wrote it into the old chat, and AGY never got it. `/fork` and `/clone` are refused once while such a message waits, with a notice, because Pi overwrites the editor after either. Quitting Pi drops a waiting message. After `/new` or `/resume`, a message that comes back goes without its picture. Not fixed yet, and the same in v0.33.8: a message lined up while AGY works, with no Esc, is lost when you use `/new`, `/fork` or `/clone` before it's sent. Press Esc first to get it back (#pi-21.15.1, #pi-76)
+- 2026-12-14 - fix | get both messages to AGY when two are waiting and AGY refuses the one before them: AGY got only the last. And a message typed before Esc comes back to the editor when another extension is slow as the run ends (#pi-21.15.1)
+- 2026-12-14 - fix | keep sending pictures after a message names a very large number, such as `[Image #999999999]`: every later picture was left out until Pi restarted (#pi-21.15.1)
+
+## 🟠⋯ Added for Builders
+- 2026-12-14 - feat (technical) | 8 more tests drive the installed Pi over RPC for leaving, reloading and forking a chat while a message waits (#pi-21.15.1)
+
+---
+
 # 🔵⋯ v0.33.8 (2026-12-14)
 ## 🟠⋯ Changed for End Users
 - 2026-12-14 - feat | line up my next message while AGY works: it waits until AGY is done and is then sent as the next turn, where it used to be refused with `AGY is busy`. Enter messages go first, then Alt+Enter ones, each in the order typed. Esc stops AGY and puts messages not yet sent back in the editor. Enter doesn't reach AGY in the middle of its work yet, and a message that meets AGY just as it starts on its own is still refused (#pi-21.15.1)
