@@ -6,6 +6,19 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.8 (2026-12-14)
+## 🟠⋯ Changed for End Users
+- 2026-12-14 - feat | line up my next message while AGY works: it waits until AGY is done and is then sent as the next turn, where it used to be refused with `AGY is busy`. Enter messages go first, then Alt+Enter ones, each in the order typed. Esc stops AGY and puts messages not yet sent back in the editor. Enter doesn't reach AGY in the middle of its work yet, and a message that meets AGY just as it starts on its own is still refused (#pi-21.15.1)
+
+## 🟠⋯ Fixed for End Users
+- 2026-12-14 - fix | keep each pasted picture with its message for the whole chat, with every model: a message sent again after Esc, an error, `/reload`, `/fork` or `/tree` went without its picture, and two messages typed while Pi compacted could carry the wrong one. Picture numbers now keep going up while Pi runs, so a new chat may start at `[Image #3]`. After `/new`, `/resume` or a restart, an old message goes without its picture, never with another one (#pi-21.15.1)
+- 2026-12-14 - fix | get both messages to AGY when the second is typed while the first is still starting: AGY got only the second. A message typed just after Esc is now sent once AGY has stopped; it used to stay queued (#pi-21.15.1)
+
+## 🟠⋯ Added for Builders
+- 2026-12-14 - feat (technical) | 16 tests drive the installed Pi 1.9.1 itself, over RPC with the fake AGY, for messages typed while AGY works. Not fixed yet: a message `rbf-monitor` sends while AGY works still breaks that AGY chat. It now goes on until Pi restarts; before, it ended at once (#pi-21.15.1, #pi-73)
+
+---
+
 # 🔵⋯ v0.33.7 (2026-12-13)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-13 - fix | answer AGY's approval or question, and see its message in one piece, when AGY carries on just as its turn ends: if Pi was busy and read both at once, it refused the approval or question without showing it, or split the message over two turns. Now all of it goes in AGY's own next turn (#pi-71)
