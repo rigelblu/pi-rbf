@@ -471,7 +471,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		// Hold a typed message until Pi can give it a provider call of its own: the provider sends only the last user message. Pi joins one typed while a run is starting into that run's first call, leaves one typed after Esc for the next prompt, and throws "Agent is already processing" on one typed while it was idle that meets a live run.
 		interface HeldInput { text: string; afterEsc: boolean; plain: boolean; followUp: boolean; resolve(result?: { action: "handled" }): void }
 		const acpHeld: HeldInput[] = [];
-		let acpCalled = false, acpRunOpen = false, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
+		let acpCalled = false, acpRunOpen = false, acpLeavingUntil = 0, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
 		const HELD_RECHECK_MS = 50, IDLE_RELEASE_WAIT_MS = 2000;
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
 		/** `C` on an AGY question: the message Tom sends next, held for the run's end. `completionId` is the anchor's at `C`, so a turn that wrote no completion can't release it. */
@@ -861,8 +861,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		const piStopping = (c: ExtensionContext) => c.signal?.aborted === true || acpCallSignal?.aborted === true;
 		// Pi counts itself idle before its agent_settled handlers run, so a run is over only once this file's own handler has run.
-		const piCannotTake = (c: ExtensionContext) => (acpRunOpen && c.isIdle()) || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
-		/** The chat is going away: let nothing go on into it, where it would start a run. */
+		const piCannotTake = (c: ExtensionContext) => Date.now() < acpLeavingUntil || (acpRunOpen && c.isIdle()) || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
+		/** Retires AGY before Pi leaves this chat. Nothing goes on into the chat from here to session_shutdown; after 2 s what waits goes back to the editor, because Pi doesn't report a switch that is refused, fails or stalls. */
+		async function leaveChat() {
+			acpLeavingUntil = Infinity;
+			let stay = true;
+			try { stay = acpOwner !== undefined && !(await retireAcp()); }
+			finally { acpLeavingUntil = stay ? 0 : Date.now() + 2000; }
+			return stay ? { cancel: true } : {};
+		}
+		/** Drops what waits: let go into a chat that is closing, it would start a run there. */
 		function dropHeldInputs() {
 			if (acpHeldPoll) clearInterval(acpHeldPoll);
 			acpHeldPoll = undefined;
@@ -885,6 +893,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (!c) return dropHeldInputs();
 				if (piStopping(c)) handBackHeldInputs(c);
 				if (!acpHeld.length) { if (acpHeldPoll) clearInterval(acpHeldPoll); acpHeldPoll = undefined; return; }
+				if (Date.now() < acpLeavingUntil) return;
+				if (acpLeavingUntil) { acpLeavingUntil = 0; return handBackHeldInputs(c, true); } // AGY is retired: a run started now would lose the message
 				const idle = c.isIdle();
 				const next = Math.max(0, acpHeld.findIndex(h => !h.followUp)); // Pi hands over Enter messages before Alt+Enter ones
 				if (acpHeld[next]!.plain ? !idle || acpRunOpen || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) : selected() && piCannotTake(c)) return;
@@ -1549,7 +1559,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				attempted.clear();
 				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 			}
-			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpCallSignal = undefined; acpIdleRelease = undefined;
+			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpLeavingUntil = 0; acpCallSignal = undefined; acpIdleRelease = undefined;
 			policyFile = pi.getFlag("agy-settings");
 			try {
 				policy = readAgyPolicy(policyFile);
@@ -1631,9 +1641,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		});
 		pi.on("session_before_tree", async (event) => selected() && event.preparation.userWantsSummary ? { summary: { summary: "AGY branch summaries are unavailable; no native input was sent." } } : {});
 		pi.on("session_before_compact", async () => selected() ? { cancel: true } : {});
-		pi.on("session_before_switch", async (_event, c) => { handBackHeldInputs(c, true); return acpOwner && !(await retireAcp()) ? { cancel: true } : {}; });
-		pi.on("session_before_fork", async (_event, c) => { handBackHeldInputs(c, true); return acpOwner && !(await retireAcp()) ? { cancel: true } : {}; });
-		pi.on("session_shutdown", async (event) => {
+		pi.on("session_before_switch", leaveChat);
+		pi.on("session_before_fork", async (_event, c) => {
+			if (!acpHeld.length) return leaveChat();
+			// Refuse: after a fork or a clone Pi overwrites the editor, and the message with it.
+			handBackHeldInputs(c, true);
+			c.ui.notify("Your waiting message is back in the editor, not sent. Nothing was forked: send it or clear it, then try again.", "warning");
+			return { cancel: true };
+		});
+		pi.on("session_shutdown", async (event, c) => {
+			if (event.reason !== "quit") handBackHeldInputs(c, true);
 			dropHeldInputs();
 			await retireAcp();
 			// Signal-triggered quit emits cleanup before stopping TUI. Keep the truthful

@@ -3909,6 +3909,40 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
 			expect(held.result()).toEqual({ action: "handled" });
 		});
+		it("holds a message typed as a run ends, with no key marker, until this file has seen the run settle", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			await h.emit("agent_start");
+			let done = false; // Pi is idle: another extension's agent_settled handler is still running
+			void h.emit("input", { text: "B", source: "interactive" }).then(() => { done = true; });
+			await pause(150);
+			expect(done).toBe(false);
+			await h.emit("agent_settled", { aborted: false });
+			await vi.waitFor(() => expect(done).toBe(true), { timeout: 1000 });
+		});
+		it("lets nothing go on while Pi leaves the chat, and hands it back after 2 s when the chat is still there", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			await h.emit("agent_start");
+			let result: any;
+			void h.emit("input", { text: "B", source: "interactive" }).then(r => { result = r ?? "let go"; });
+			await h.emit("session_before_switch", { reason: "new" });
+			await h.emit("agent_settled", { aborted: false });
+			await pause(1000);
+			expect(result).toBeUndefined();
+			await vi.waitFor(() => expect(result).toEqual({ action: "handled" }), { timeout: 3000 });
+			expect(h.editor.text).toBe("B");
+		});
+		it("holds a message typed while an idle Pi is already leaving the chat", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			await h.emit("session_before_switch", { reason: "new" });
+			let result: any;
+			void h.emit("input", { text: "B", source: "interactive" }).then(r => { result = r; });
+			await pause(300);
+			await h.close();
+			await vi.waitFor(() => expect(result).toEqual({ action: "handled" }), { timeout: 1000 });
+		});
 		it("lets a held Enter message go before a held Alt+Enter one typed first", async () => {
 			const h = harness("normal", { acp: "" });
 			await h.ready;
