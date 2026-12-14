@@ -139,6 +139,19 @@ module.exports = function run(cfg) {
 					if (turn.settled) return;
 					chunk("Released.");
 					return end();
+				// pi-21.15.1: `steer-background` says STARTED and keeps the turn open for 5 s (or until a cancel; rbf-agy-steer-rpc.test.ts times its messages and its 4500 ms check on this 5 s), as AGY does while a background command runs; `steer-cancel` says STARTED and, once cancelled, takes 1.8 s to reply.
+				case "steer-background": {
+					chunk("STARTED");
+					await new Promise(resolve => { turn.onCancel = resolve; setTimeout(resolve, 5000); });
+					if (turn.settled || turn.cancelled) return;
+					chunk("Background finished.");
+					return end();
+				}
+				case "steer-cancel":
+					chunk("STARTED");
+					turn.cancelDelay = 1800;
+					await new Promise(resolve => { turn.onCancel = resolve; });
+					return;
 				case "cancel-wait":
 					await new Promise(resolve => { turn.onCancel = resolve; });
 					return;
@@ -742,11 +755,13 @@ module.exports = function run(cfg) {
 					if (!modes.has("cancel-timeout")) {
 						const current = activePrompt;
 						current.onCancel?.();
-						if (!current.settled) {
+						const reply = () => {
+							if (current.settled) return;
 							current.settled = true;
-							activePrompt = null;
+							if (activePrompt === current) activePrompt = null;
 							result(current.id, { stopReason: "cancelled", usage: fixture.usage });
-						}
+						};
+						if (current.cancelDelay) setTimeout(reply, current.cancelDelay); else reply();
 					}
 				}
 				return;

@@ -3856,6 +3856,97 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 1000 });
 	});
 
+	// pi-21.15.1: one message per provider call. The real-Pi proof is rbf-agy-steer-rpc.test.ts; these pin the hold's own rules.
+	describe("the input hold", () => {
+		const typed = (h: Harness, text: string) => {
+			let result: any, done = false;
+			void h.emit("input", { text, source: "interactive", streamingBehavior: "steer" }).then(r => { result = r; done = true; });
+			return { done: () => done, result: () => result };
+		};
+		it("holds a message typed while a run is starting, before any AGY process exists, and lets it go once the run's provider call goes out", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true; // Pi is starting a run: it has made no provider call
+			const held = typed(h, "B");
+			await pause(150);
+			expect(held.done()).toBe(false);
+			await run(h, "A");
+			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
+			expect(held.result()).toBeUndefined();
+		});
+		it("lets held messages go one at a time, one look apart, in the order typed, and none before the run's provider call", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			const let_go: { text: string; at: number }[] = [];
+			for (const text of ["B1", "B2", "B3"]) void h.emit("input", { text, source: "interactive", streamingBehavior: "steer" }).then(() => let_go.push({ text, at: Date.now() }));
+			await pause(200);
+			expect(let_go, "all three are held until the run's provider call").toEqual([]);
+			await run(h, "A");
+			await vi.waitFor(() => expect(let_go).toHaveLength(3), { timeout: 2000 });
+			expect(let_go.map(x => x.text)).toEqual(["B1", "B2", "B3"]);
+			expect(let_go[1]!.at - let_go[0]!.at, "B2 waited for a look of its own").toBeGreaterThanOrEqual(30);
+			expect(let_go[2]!.at - let_go[1]!.at, "B3 waited for a look of its own").toBeGreaterThanOrEqual(30);
+		});
+		it("lets a held message go once the selected model isn't AGY's", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			const held = typed(h, "B");
+			await pause(150);
+			expect(held.done()).toBe(false);
+			await h.select({ provider: "other", id: "x", api: "openai" });
+			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
+			expect(held.result()).toBeUndefined();
+		});
+		it("lets held messages go at shutdown", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			const held = typed(h, "B");
+			await pause(100);
+			expect(held.done()).toBe(false);
+			await h.close();
+			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
+			expect(held.result()).toBeUndefined();
+		});
+		it("hands held messages back to the editor in the order typed, above what was typed since, when Esc stops the run, and sends nothing", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			const first = typed(h, "B1"), second = typed(h, "B2");
+			h.editor.text = "typed since";
+			await pause(100);
+			await h.emit("agent_settled", { aborted: true });
+			await vi.waitFor(() => expect(second.done()).toBe(true), { timeout: 1000 });
+			expect([first.result(), second.result()]).toEqual([{ action: "handled" }, { action: "handled" }]);
+			expect(h.editor.text).toBe("B1\n\nB2\n\ntyped since");
+		});
+		it("holds a message typed after Esc, while the run is still stopping, until Pi is idle", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			await run(h, "A"); // the provider call went out
+			h.ctx.signal = { aborted: true }; // Esc: the run is stopping
+			const held = typed(h, "B");
+			await pause(150);
+			expect(held.done()).toBe(false);
+			h.state.busy = false;
+			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
+			expect(held.result()).toBeUndefined();
+			expect(h.editor.text).toBe("");
+		});
+		it("never holds a message while the selected model isn't AGY's", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			await h.select({ provider: "other", id: "x", api: "openai" });
+			h.state.busy = true;
+			const free = typed(h, "B");
+			await pause(20);
+			expect(free.done()).toBe(true);
+		});
+	});
+
 	// agent_settled fires only when a run ends. A wake deferred for another reason (compaction, a /tree summary, a failed run start) would wait for the owner's 15 s give-up and lose what AGY said.
 	it("sends a deferred wake once Pi is idle again even though no run ended, without waiting for agent_settled", async () => {
 		const h = wakeHarness("");
