@@ -453,40 +453,40 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);
 
-	// Cold review F2. Enter while AGY works queues the message as a steer; Pi sends it to the provider after the turn's answer is saved and before agent_end.
-	// The message is refused with nothing sent, the running turn still completes, the chat goes on and a restart resumes it.
-	it("refuses a message typed while AGY works with nothing sent, completes the running turn, continues the chat, and resumes after a restart", async () => {
+	// Cold review F2, now pi-21.15.1. Enter while AGY works queues the message as a steer; Pi sends it to the provider after the turn's answer is saved and turn_end has written the completion.
+	// The running turn completes, the message goes out as the next turn, the chat goes on and a restart resumes it. Not run green: this file fails on Pi 1.9.1 before any change.
+	it("sends a message typed while AGY works once the running turn is saved, completes both turns, continues the chat, and resumes after a restart", async () => {
 		const p = profile("acp-pty-steer"), release = join(p.root, "release"), cols = 100;
 		const first = await p.run("first", [
 			{ wait: "ACP_READY_startup" }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1 },
 			...submit("[hold] First question"), { sleep: 1.5 }, { snapshot: "working" },
 			...submit("Typed while AGY works."), { sleep: 0.7 }, { snapshot: "typed" },
 			{ writeFixtureFile: { path: release, text: "go" } },
-			{ wait: "ACP_SAVED_C1_R1" }, { sleep: 0.5 }, { snapshot: "released" },
-			...submit("Third question."), { wait: "ACP_SAVED_C2_R1" }, { sleep: 0.3 }, { snapshot: "continued" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 }, { snapshot: "released" },
+			...submit("Third question."), { wait: "ACP_SAVED_C3_R0" }, { sleep: 0.3 }, { snapshot: "continued" },
 			...submit("/quit"), { waitExit: 5 },
 		], { cols, rows: 38, timeout: 60 });
 		const names = ["working", "typed", "released", "continued"];
 		writeFileSync(join(p.root, "screens.txt"), names.map(n => `==== ${n}\n${first.screenAt(n)}`).join("\n"));
 		const file = p.sessionFile(), saved = lines(file);
 		expect(saved.filter(e => String(e.customType).startsWith("rbf-agy-")).map(e => e.customType)).toEqual([
-			"rbf-agy-acp-conversation/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-refusal/v1", "rbf-agy-acp-completion/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1"]);
-		const [conversation, dispatch1, refusal, completion1, dispatch2] = saved.filter(e => String(e.customType).startsWith("rbf-agy-"));
-		expect(refusal.data).toMatchObject({ dispatchId: dispatch1.id, completionId: null, conversationEntryId: conversation.id });
+			"rbf-agy-acp-conversation/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1"]);
+		const [conversation, dispatch1, completion1, dispatch2, completion2, dispatch3] = saved.filter(e => String(e.customType).startsWith("rbf-agy-"));
 		expect(completion1.data).toMatchObject({ dispatchId: dispatch1.id, outcome: "stop" });
 		expect(dispatch2.data.previousCompletionId).toBe(completion1.id);
+		expect(completion2.data).toMatchObject({ dispatchId: dispatch2.id, outcome: "stop" });
+		expect(dispatch3.data.previousCompletionId).toBe(completion2.id);
 		const roles = saved.filter(e => e.type === "message").map(e => e.message.role + (e.message.role === "assistant" ? ":" + e.message.stopReason : ""));
-		expect(roles).toEqual(["system", "user", "assistant:stop", "user", "assistant:error", "user", "assistant:stop"]);
-		expect(saved.find(e => e.type === "message" && e.message.stopReason === "error").message.errorMessage).toBe("AGY is busy. Your message was not sent. Wait for the current request to finish.");
+		expect(roles).toEqual(["system", "user", "assistant:stop", "user", "assistant:stop", "user", "assistant:stop"]);
 		const screens = names.map(n => first.screenAt(n)).join("\n");
-		expect(screens).toContain("AGY is busy.");
+		expect(screens).not.toContain("AGY is busy.");
 		expect(screens).not.toMatch(/cannot be verified|AGY stopped|context has ended|unknown outcome/);
 
-		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C3_R1" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
+		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C4_R0" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
 		writeFileSync(join(p.root, "restart.screen.txt"), restarted.screenAt("done"));
 		expect(restarted.screenAt("done")).not.toMatch(/unknown outcome|no longer matches|cannot be verified/);
 		const rows = p.acp(), acpSessionId = conversation.data.acpSessionId;
-		expect(calls(rows, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", "Third question.", "After restart."]);
+		expect(calls(rows, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", "Typed while AGY works.", "Third question.", "After restart."]);
 		expect(rows.filter(r => r.args)).toHaveLength(2);
 		expect(calls(rows, "session/resume").map(m => m.params.sessionId)).toEqual([acpSessionId]);
 		expect(calls(rows, "session/close")).toHaveLength(2);
@@ -1402,8 +1402,9 @@ describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);
 
-	// `.3`'s ER26 for a message with an image: Enter while AGY works queues the message, Pi hands it to the provider after the turn's answer is saved, and it is refused with nothing sent.
-	it("A21.13-7: a message with an image typed while AGY works gets the busy refusal and nothing is sent; the first turn completes, and a restart goes on in the same ACP session", async () => {
+	// `.3`'s ER26 for a message with an image, now pi-21.15.1: Enter while AGY works queues the message, Pi hands it to the provider after the turn's answer is saved and its completion written, and the message is sent with its images.
+	// Not run green: this file fails on Pi 1.9.1 before any change.
+	it("A21.13-7: a message with an image typed while AGY works is sent as the next turn, with its image; both turns complete, and a restart goes on in the same ACP session", async () => {
 		const p = imageProfile("acp-pty-image-busy"), release = join(p.root, "release"), cols = 100;
 		const picture = p.picture("a2113-7", pngBytes(40, 30, true));
 		const first = await p.run("first", [
@@ -1411,29 +1412,26 @@ describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
 			...submit("[hold] First question"), { sleep: 1.5 }, { snapshot: "working" },
 			...sendWithImage("Look at this ", picture), { sleep: 0.7 }, { snapshot: "typed" },
 			{ writeFixtureFile: { path: release, text: "go" } },
-			{ wait: "ACP_SAVED_C1_R1" }, { sleep: 0.5 }, { snapshot: "released" },
+			{ wait: "ACP_SAVED_C2_R0" }, { sleep: 0.5 }, { snapshot: "released" },
 			...submit("/quit"), { waitExit: 5 },
 		], { cols, rows: 38, timeout: 60 });
 		const names = ["working", "typed", "released"];
 		writeFileSync(join(p.root, "screens.txt"), names.map(n => `==== ${n}\n${first.screenAt(n)}`).join("\n"));
-		const BUSY = "AGY is busy. Your message was not sent. Wait for the current request to finish.";
-		expect(first.screenAt("released")).toContain(BUSY);
+		expect(first.screenAt("released")).not.toContain("AGY is busy.");
 		const file = p.sessionFile(), saved = lines(file), records = saved.filter(e => String(e.customType).startsWith("rbf-agy-"));
-		expect(records.map(e => e.customType)).toEqual(["rbf-agy-acp-conversation/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-refusal/v1", "rbf-agy-acp-completion/v1"]);
-		const [conversation, dispatch, refusal, completion] = records;
-		expect(refusal.data).toMatchObject({ dispatchId: dispatch.id, completionId: null });
+		expect(records.map(e => e.customType)).toEqual(["rbf-agy-acp-conversation/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1", "rbf-agy-acp-dispatch/v1", "rbf-agy-acp-completion/v1"]);
+		const [conversation, dispatch, completion, dispatch2, completion2] = records;
 		expect(completion.data).toMatchObject({ dispatchId: dispatch.id, outcome: "stop" });
-		expect(calls(p.acp(), "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question"]); // the fake's log holds one prompt only
-		const refused = saved.find(e => e.type === "message" && e.message.stopReason === "error");
-		expect(refused.message.errorMessage).toBe(BUSY);
-		const typedUser = saved.find(e => e.type === "message" && e.message.role === "user" && e.message.content.some((b: any) => b.type === "image"));
-		expect(typedUser, "the refused message is saved with its image").toBeDefined();
+		expect(completion2.data).toMatchObject({ dispatchId: dispatch2.id, outcome: "stop" });
+		const sentPrompts = calls(p.acp(), "session/prompt");
+		expect(sentPrompts.map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", expect.stringContaining("Look at this")]);
+		expect(sentPrompts[1].params.prompt.some((b: any) => b.type === "image"), "the second prompt carries the image").toBe(true);
 
-		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C2_R1" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
+		const restarted = await p.run("restart", [{ wait: "ACP_READY_startup" }, ...submit("After restart."), { wait: "ACP_SAVED_C3_R0" }, { snapshot: "done" }, ...submit("/quit"), { waitExit: 5 }], { session: file, cols, rows: 38 });
 		writeFileSync(join(p.root, "restart.screen.txt"), restarted.screenAt("done"));
 		expect(restarted.screenAt("done")).not.toMatch(/unknown outcome|no longer matches|cannot be verified/);
 		const rows = p.acp();
-		expect(calls(rows, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", "After restart."]);
+		expect(calls(rows, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["[hold] First question", expect.stringContaining("Look at this"), "After restart."]);
 		expect(calls(rows, "session/resume").map(m => m.params.sessionId)).toEqual([conversation.data.acpSessionId]);
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);

@@ -193,7 +193,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 		async request(text: string, extra: any = {}) { await ready; const message = { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() }; append({ type: 'message', message }); return registration.streamSimple(model, { systemPrompt: 'NEVER FORWARD THIS SYSTEM', messages: [message] }, { reasoning: 'high', ...extra }).result(); },
 		/** Like request(), but returns the event stream. `shape` sets the user message content and any messages Pi puts after it in the context. */
 		async stream(text: string, extra: any = {}, shape: { content?: any[]; after?: any[] } = {}) { await ready; const message = { role: 'user', content: shape.content ?? [{ type: 'text', text }], timestamp: Date.now() }; append({ type: 'message', message }); return registration.streamSimple(model, { systemPrompt: 'NEVER FORWARD THIS SYSTEM', messages: [message, ...(shape.after ?? [])] }, { reasoning: 'high', ...extra }); },
-		async persist(message: any, between?: () => void) { await emit('message_end', { message }); append({ type: 'message', message }); between?.(); await emit('agent_end', { messages: [message] }); },
+		async persist(message: any) { await emit('message_end', { message }); append({ type: 'message', message }); await emit('turn_end', { message, toolResults: [] }); await emit('agent_end', { messages: [message] }); },
 		async select(m: any) { const previousModel = model; model = m; ctx.model = m; await emit('model_select', { model: m, previousModel }); },
 		async close() { await ready; await emit('session_shutdown'); },
 	};
@@ -1364,61 +1364,39 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 		expect(launches(next).length).toBe(2);
 	});
 
-	// Cold review F2. Pi queues a message typed while AGY works and sends it to the provider after the turn's answer is saved, before agent_end.
-	// It used to end the chat: no completion for the running turn, a retired owner, and 'unknown outcome' after a restart.
-	it("refuses a message typed while AGY works with nothing sent, still writes the running turn's completion, continues the chat, and resumes after a restart", async () => {
+	// Cold review F2, now pi-21.15.1. Pi queues a message typed while AGY works and hands it to the provider right after the turn's answer is saved. The completion is written at turn_end, before that,
+	// so the message is sent as the next turn instead of being refused as busy (the busy refusal ended the chat before turn_end existed here).
+	it("sends a message typed while AGY works once the running turn's completion is saved, as its own turn, continues the chat, and resumes after a restart", async () => {
 		const h = harness("normal", { acp: "" });
 		const first = await run(h, "First question");
 		await h.emit("message_end", { message: first.message });
 		const firstEntry = h.append({ type: "message", message: first.message });
-		const typed = await run(h, "Typed while AGY works"); // the typed message is saved (by run) and then offered to the provider
-		expect(shown(typed.message)).toBe(AGY_COPY.busy);
+		await h.emit("turn_end", { message: first.message, toolResults: [] }); // Pi awaits this, then takes the next queued message in the same run
+		const [completion] = recordsOf(h, AGY_ACP_COMPLETION);
+		expect(completion.data).toMatchObject({ assistantId: firstEntry.id, outcome: "stop" });
+		const typed = await run(h, "Typed while AGY works");
+		expect(typed.message.stopReason).toBe("stop");
 		await h.emit("message_end", { message: typed.message });
 		const typedEntry = h.append({ type: "message", message: typed.message });
+		await h.emit("turn_end", { message: typed.message, toolResults: [] });
 		await h.emit("agent_end", { messages: [first.message, typed.message] });
-		// Nothing was sent for the typed message; the owner and the running turn are kept.
-		expect(received(h, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["First question"]);
+		expect(received(h, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["First question", "Typed while AGY works"]);
 		expect(h.logs().some(x => x.eof)).toBe(false);
-		const [dispatch] = recordsOf(h, AGY_ACP_DISPATCH), [completion] = recordsOf(h, AGY_ACP_COMPLETION), [refusal] = recordsOf(h, AGY_ACP_REFUSAL);
-		expect(completion.data).toMatchObject({ dispatchId: dispatch.id, assistantId: firstEntry.id, outcome: "stop" });
-		const typedUser = h.entries.find(e => e.type === "message" && e.message.role === "user" && body(e.message) === "Typed while AGY works");
-		expect(refusal.data).toMatchObject({ dispatchId: dispatch.id, completionId: null, userId: typedUser.id, assistantId: typedEntry.id });
-		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_REFUSAL, AGY_ACP_COMPLETION]);
+		const [dispatch, dispatch2] = recordsOf(h, AGY_ACP_DISPATCH), completion2 = recordsOf(h, AGY_ACP_COMPLETION)[1];
+		expect(dispatch2.data.previousCompletionId).toBe(completion.id);
+		expect(completion2.data).toMatchObject({ dispatchId: dispatch2.id, assistantId: typedEntry.id, outcome: "stop" });
+		expect(completion.data.dispatchId).toBe(dispatch.id);
+		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION]);
 		expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(AGY_COPY.branch, expect.anything());
-		// The next message continues the same chat.
 		const third = await finished(h, "Third question");
 		expect(third.message.stopReason).toBe("stop");
-		expect(received(h, "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["First question", "Third question"]);
 		expect(launches(h)).toHaveLength(1);
-		expect(recordsOf(h, AGY_ACP_DISPATCH).at(-1)!.data.previousCompletionId).toBe(completion.id);
-		// A restart resumes the saved session.
 		const { next, since } = await reload(h);
 		const fourth = await finished(next, "After restart");
 		expect(fourth.message.stopReason).toBe("stop");
 		expect(callsOf(since(), "session/resume")).toHaveLength(1);
 		expect(callsOf(since(), "session/resume")[0].params.sessionId).toBe(recordsOf(h, AGY_ACP_CONVERSATION)[0].data.acpSessionId);
-		expect(recordsOf(next, AGY_ACP_COMPLETION)).toHaveLength(3);
-	});
-
-	it("keeps the chat when two messages were typed while AGY works", async () => {
-		const h = harness("normal", { acp: "" });
-		const first = await run(h, "First question");
-		await h.emit("message_end", { message: first.message });
-		h.append({ type: "message", message: first.message });
-		const typed = await run(h, "Typed one");
-		await h.emit("message_end", { message: typed.message });
-		h.append({ type: "message", message: typed.message });
-		const again = await run(h, "Typed two");
-		await h.emit("message_end", { message: again.message });
-		h.append({ type: "message", message: again.message });
-		await h.emit("agent_end", { messages: [first.message, typed.message, again.message] });
-		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_REFUSAL, AGY_ACP_REFUSAL, AGY_ACP_COMPLETION]);
-		expect(h.logs().some(x => x.eof)).toBe(false);
-		const next = await finished(h, "Third question");
-		expect(next.message.stopReason).toBe("stop");
-		const { next: restarted, since } = await reload(h);
-		expect((await finished(restarted, "After restart")).message.stopReason).toBe("stop");
-		expect(callsOf(since(), "session/resume")).toHaveLength(1);
+		expect(recordsOf(next, AGY_ACP_COMPLETION)).toHaveLength(4);
 	});
 
 	it("keeps asking only for the checking line while it resumes", async () => {
@@ -2948,7 +2926,7 @@ describe("pi-21.10 AGY question, C holds /convo-is-very-best for the run's end",
 
 	it("puts the text in the editor when the turn wrote no completion before agent_settled", async () => {
 		const h = harness("normal", { acp: "", presentQuestion: challenge("hi") });
-		await run(h, "[question-one] go"); // answer not saved yet: agent_end hasn't run
+		await run(h, "[question-one] go"); // answer not saved yet: turn_end hasn't run
 		await settled(h);
 		expect(h.userMessages).toEqual([]);
 		expect(h.editor.text).toBe(`${SKILL} hi`);
@@ -2959,7 +2937,7 @@ describe("pi-21.10 AGY question, C holds /convo-is-very-best for the run's end",
 		await ran(h, "[question-one] first");
 		await settled(h);
 		expect(h.userMessages).toHaveLength(1);
-		await run(h, "[question-one] second"); // saved nothing yet: agent_end hasn't run
+		await run(h, "[question-one] second"); // saved nothing yet: turn_end hasn't run
 		await settled(h);
 		expect(h.userMessages, "only the first turn's C was sent").toHaveLength(1);
 		expect(h.editor.text).toBe(`${SKILL} hi`);
@@ -3240,7 +3218,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(h.entries.indexOf(marker)).toBeLessThan(h.entries.indexOf(wake));
 		const [activity] = recordsOf(h, AGY_ACP_ACTIVITY).filter(e => e.data.inputEntryId === marker.id);
 		expect(activity.data).toMatchObject({ toolCallId: "call_wake_1", sequence: 1, state: "completed" });
-		// Pi saves the answer, then agent_end writes the completion.
+		// Pi saves the answer, then turn_end writes the completion.
 		await h.persist(message);
 		const completion = recordsOf(h, AGY_ACP_COMPLETION).at(-1)!;
 		expect(completion.data).toMatchObject({ dispatchId: wake.id, outcome: "stop", model: "gemini-3.8-flash", effort: "high", assistantId: [...h.entries].reverse().find(e => e.type === "message")!.id });
@@ -3426,7 +3404,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 	});
 
 	// Esc on a woken approval dialog: the queue settles the request as `cancelled` and the wake ends in the same tick, but the permission record is saved only when the reply has been written to AGY. Saved after the
-	// wake's answer it fails the chain: before agent_end it retires the chat, after the completion a restart reads a permission with no open turn as a mismatch. A prompt is spared because it waits for AGY's own result.
+	// wake's answer it fails the chain: before turn_end it retires the chat, after the completion a restart reads a permission with no open turn as a mismatch. A prompt is spared because it waits for AGY's own result.
 	it("saves the permission of a woken dialog that Esc closed before the wake's answer, so the chat carries on and a restart resumes", async () => {
 		const present = vi.fn(() => new Promise<"accept" | "reject">(() => { /* never answered: Esc closes it */ }));
 		const h = wakeHarness("", { presentApproval: present as any });
@@ -3437,10 +3415,11 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		controller.abort();
 		const { message, marker } = await turn;
 		expect(message.stopReason).toBe("aborted");
-		// What Pi does the moment the stream ends: save the answer, then agent_end. The checks are soft so one run shows every way the chain breaks.
+		// What Pi does the moment the stream ends: save the answer, then turn_end. The checks are soft so one run shows every way the chain breaks.
 		const permissionsAtEnd = recordsOf(h, AGY_ACP_PERMISSION).length;
 		await h.emit("message_end", { message });
 		const answerEntry = h.append({ type: "message", message });
+		await h.emit("turn_end", { message, toolResults: [] });
 		await h.emit("agent_end", { messages: [message] });
 		await new Promise(r => setTimeout(r, 200)); // a late write has landed by now
 		expect.soft(permissionsAtEnd, "the permission record is saved before the wake's answer").toBe(1);
@@ -3456,8 +3435,8 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 	});
 
 	// A wake run Pi starts but the provider refuses before it saves the wake record used to leave an assistant message nothing covers: the chain broke for the next wake and for a restart, and AGY was not told to stop.
-	/** What Pi does when the wake run ends: save the answer, then agent_end. */
-	const endTurn = async (h: Harness, message: any) => { await h.emit("message_end", { message }); const entry = h.append({ type: "message", message }); await h.emit("agent_end", { messages: [message] }); return entry; };
+	/** What Pi does when the wake run ends: save the answer, then turn_end, then agent_end. */
+	const endTurn = async (h: Harness, message: any) => { await h.emit("message_end", { message }); const entry = h.append({ type: "message", message }); await h.emit("turn_end", { message, toolResults: [] }); await h.emit("agent_end", { messages: [message] }); return entry; };
 
 	it("treats Esc pressed before Pi calls the provider for the wake as Esc during it: AGY is told to stop, and the wake is saved so a later wake and a restart work", async () => {
 		const h = wakeHarness("");
@@ -3575,15 +3554,15 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(call![1](forged, { expanded: false, outputPad: 1 }, theme).render(0)).toEqual([]);
 	});
 
-	// Pi 1.6.0 flushes a custom message sent while a run was streaming at that run's `turn_end`: after the answer is saved and before `agent_end` writes the completion. The recovery chain counts only user and assistant
-	// messages, so such a message is passive there; the provider's own end-of-turn check used to call it an entry nothing covers, retire the owner and write no completion.
+	// Pi saves a custom message sent during a run after the `turn_end` handlers have run, so it lands right after the completion. The recovery chain counts only user and assistant messages, so it is passive there.
 	it.each([
 		["the wake-gone line", { customType: GONE, content: ACP_COPY.wakeGone, display: true }],
 		["another extension's message", { customType: "other-extension", content: "A note", display: true }],
-	])("writes the completion when %s is saved after AGY's answer and before agent_end, and the next send and a restart resume the same ACP session", async (_name, line) => {
+	])("keeps the chat going when %s is saved right after the turn's completion, and the next send and a restart resume the same ACP session", async (_name, line) => {
 		const h = wakeHarness("");
 		const first = await run(h, "First");
-		await h.persist(first.message, () => { h.append({ type: "custom_message", ...line }); });
+		await h.persist(first.message);
+		h.append({ type: "custom_message", ...line });
 		expect.soft(recordsOf(h, AGY_ACP_COMPLETION), "the completion was written").toHaveLength(1);
 		expect.soft(h.ctx.ui.notify, "the chat was not retired").not.toHaveBeenCalledWith(AGY_COPY.branch, expect.anything());
 		expect.soft(received(h, "session/close"), "the owner was kept").toEqual([]);
@@ -3652,7 +3631,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		const refused = await typed;
 		expect(shown(refused.message)).toBe(AGY_COPY.busy);
 		expect(prompts(h)).toEqual(["[wake] go"]); // nothing of Tom's went to AGY
-		await h.persist(refused.message); // the refusal is saved, and agent_end records it
+		await h.persist(refused.message); // the refusal is saved, and turn_end records it
 		await h.emit("agent_settled", { aborted: false });
 		const { message, marker } = await wakeTurn(h);
 		expect(streamedText(message)).toBe("Background job finished."); // AGY's work was not lost
@@ -3789,21 +3768,22 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await vi.waitFor(() => expect(received(h, "session/close"), "the owner was retired").toHaveLength(1), { timeout: 5000 });
 	}, 30000);
 
-	it("refuses a message typed during the wake with nothing sent, finishes the wake, and records both so a restart resumes", async () => {
+	it("sends a message typed during the wake once the wake's completion is saved, and a restart resumes", async () => {
 		const h = wakeHarness("");
 		await afterTurn(h, "wake");
 		const { message } = await wakeTurn(h);
 		await h.emit("message_end", { message });
 		const answerEntry = h.append({ type: "message", message });
-		const typed = await run(h, "Typed during the wake"); // Pi offers the queued message after the wake's answer is saved
-		expect(shown(typed.message)).toBe(AGY_COPY.busy);
-		await h.emit("message_end", { message: typed.message });
-		h.append({ type: "message", message: typed.message });
-		await h.emit("agent_end", { messages: [message, typed.message] });
-		expect(prompts(h)).toEqual(["[wake] go"]);
-		const [wake] = recordsOf(h, AGY_ACP_WAKE), refusal = recordsOf(h, AGY_ACP_REFUSAL)[0], completion = recordsOf(h, AGY_ACP_COMPLETION).at(-1)!;
-		expect(refusal.data).toMatchObject({ dispatchId: wake.id });
-		expect(completion.data).toMatchObject({ dispatchId: wake.id, assistantId: answerEntry.id });
+		await h.emit("turn_end", { message, toolResults: [] }); // the wake's completion is written before Pi offers the queued message
+		const typed = await run(h, "Typed during the wake");
+		expect(typed.message.stopReason).toBe("stop");
+		await h.persist(typed.message);
+		expect(prompts(h)).toEqual(["[wake] go", "Typed during the wake"]);
+		const [wake] = recordsOf(h, AGY_ACP_WAKE), completions = recordsOf(h, AGY_ACP_COMPLETION), wakeCompletion = completions.at(-2)!, completion = completions.at(-1)!;
+		expect(recordsOf(h, AGY_ACP_REFUSAL)).toEqual([]);
+		expect(wakeCompletion.data).toMatchObject({ dispatchId: wake.id, assistantId: answerEntry.id });
+		expect(recordsOf(h, AGY_ACP_DISPATCH).at(-1)!.data.previousCompletionId).toBe(wakeCompletion.id);
+		expect(completion.data.outcome).toBe("stop");
 		const reopened = harness("normal", { root: h.root, acp: "", wakeQuietMs: QUIET });
 		await h.close(); await reopened.ready;
 		expect((await finished(reopened, "After restart")).message.stopReason).toBe("stop");
@@ -3814,7 +3794,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await afterTurn(h, "wake");
 		const { message } = await wakeTurn(h);
 		await h.emit("message_end", { message });
-		h.append({ type: "message", message }); // the answer is saved; the completion never is (Pi quit before agent_end)
+		h.append({ type: "message", message }); // the answer is saved; the completion never is (Pi quit before turn_end)
 		expect(recordsOf(h, AGY_ACP_WAKE)).toHaveLength(1);
 		await h.close();
 		const reopened = harness("normal", { root: h.root, acp: "", wakeQuietMs: QUIET });
@@ -4182,18 +4162,14 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(await records(MAX_SESSION + 1)).toBe(0);
 	}, 60000);
 
-	it("A21.13-16: a message typed while AGY works, in a chat that grew past 64 MiB during the turn, is refused and its pair saved, up to 66 MiB", async () => {
+	it("A21.13-16: the completion of a turn in a chat that grew past 64 MiB during it is saved at turn_end, up to 66 MiB", async () => {
 		const h = harness("normal", { acp: "" });
 		padSessionTo(h, MAX_SESSION - 600);
 		const first = await run(h, "First question");
 		await h.emit("message_end", { message: first.message });
 		h.append({ type: "message", message: first.message });
-		const typed = await run(h, "Typed while AGY works");
-		expect(shown(typed.message)).toBe(AGY_COPY.busy);
-		await h.emit("message_end", { message: typed.message });
-		h.append({ type: "message", message: typed.message });
-		await h.emit("agent_end", { messages: [first.message, typed.message] });
-		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_REFUSAL, AGY_ACP_COMPLETION]);
+		await h.emit("turn_end", { message: first.message, toolResults: [] });
+		expect(acpRecords(h)).toEqual([AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION]);
 		const size = statSync(join(h.root, "pi.jsonl")).size;
 		expect(size).toBeGreaterThan(MAX_SESSION);
 		expect(size).toBeLessThanOrEqual(66 * MIB);

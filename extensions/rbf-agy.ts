@@ -473,8 +473,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let acpChallenge: { text: string; owner: AcpOwner; completionId: string | null } | undefined;
 		let acpPending: { fingerprint: string; abortedFingerprint?: string; userId: string; branchFingerprint: string; dispatchId: string; tuple: Record<string, unknown>; usage: unknown; epoch: number; modelId: string; outcome: "stop" | "length" | "refusal" | "cancelled"; stopped?: boolean } | undefined;
 		let acpRefusal: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string; epoch: number; sid: string; anchor: { conversationId: string; completionId: string | null }; tuple: Record<string, unknown> } | undefined;
-		// Messages Tom typed while AGY worked, refused with nothing sent after the running turn's answer was saved: one entry per refused pair, in order, until agent_end writes their records.
-		let acpTyped: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string }[] = [];
 		let revokeAcpPublication: ((closeStream?: boolean) => void) | undefined;
 		// Bumped by every model or thinking-level selection. A running ACP turn keeps its pair; only a send that is still checking its pair notices.
 		let acpSelectionGeneration = 0, acpCheckingBy: symbol | undefined;
@@ -599,7 +597,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 				acpAwaiting = false;
 				acpPending = undefined;
-				acpTyped = [];
 			}
 			if (!captured)
 				return !seal.owner;
@@ -901,7 +898,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const wakeRun = acpWakeRun; // the run before_agent_start saw start from the wake marker; read once
 			acpWakeRun = false;
 			const epoch = generation, callSession = ctx?.sessionManager.getSessionId(), callFile = ctx?.sessionManager.getSessionFile(), callCwd = ctx?.cwd;
-			let finished = false, started = false, revoked = false, claimed = false, createdOwner = false, nativeAttempted = false, limitExceeded = false, typedDuringTurn = false;
+			let finished = false, started = false, revoked = false, claimed = false, createdOwner = false, nativeAttempted = false, limitExceeded = false;
 			let requestUser: { id: string; fingerprint: string } | undefined, requestBranch: string | undefined, used: AcpOwner | undefined;
 			let answerBytes = 0;
 			const currentScope = () => epoch === generation && ctx?.sessionManager.getSessionId() === callSession && ctx?.sessionManager.getSessionFile() === callFile && ctx?.cwd === callCwd;
@@ -961,11 +958,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					message.errorMessage = revoked ? AGY_COPY.ended : clean;
 					// Pi draws the error message itself ("Error: ..."), so a text block repeating it showed every refusal twice. The content keeps only what AGY streamed.
 					if (!started) message.content = [];
-					if (typedDuringTurn && callSession === ctx?.sessionManager.getSessionId()) {
-						const user = [...branch()].reverse().find(e => e.type === "message" && e.message?.role === "user");
-						if (user) acpTyped.push({ fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: user.id, userFingerprint: entryFingerprint(user) });
-					}
-					else if (!nativeAttempted && callSession === ctx?.sessionManager.getSessionId()) {
+					if (!nativeAttempted && callSession === ctx?.sessionManager.getSessionId()) {
 						const basis = acpRefusalBasis();
 						if (basis) acpRefusal = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: basis.user.id, userFingerprint: entryFingerprint(basis.user), epoch: generation, sid: callSession!, anchor: basis.anchor, tuple: basis.tuple };
 					}
@@ -1150,7 +1143,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			/**
 			 * A wake turn (Decisions 2026-11-22). AGY woke between turns, Pi saved the marker and started this run, and the owner holds what AGY said since. Nothing is sent to AGY: no `set_config_option`, no
 			 * `session/prompt`. Pi saves `rbf-agy-acp-wake/v1` before anything streams, attaches, and the owner replays the held frames in order and then the live ones. The turn ends after AGY has been
-			 * silent for 3 s with no approval dialog open. Esc sends `session/cancel` and ends it as aborted. The completion that names the wake is written at agent_end, as for a prompt.
+			 * silent for 3 s with no approval dialog open. Esc sends `session/cancel` and ends it as aborted. The completion that names the wake is written at turn_end, as for a prompt.
 			 */
 			const runWake = async (admission?: string) => {
 				const o = acpOwner, markerOwner = acpWakeMarkerOwner;
@@ -1240,7 +1233,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					finish(incomplete("AGY request cancelled."), true, true);
 					notice("AGY request cancelled.", "warning");
 				}
-				acpTyped = [];
 				acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: marker.id, branchFingerprint: expectedBranch, dispatchId: wake.id, tuple, usage: structuredClone(message.usage), epoch: generation, modelId: model.id, outcome, stopped: gone || refusal !== undefined };
 			};
 
@@ -1260,8 +1252,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					}
 					if (wakeRun) { await runWake(admission); return; }
 					if (acpActive || acpAwaiting || acpOwner?.waking) {
-						// Pi queued a message Tom typed while AGY worked and offers it after the turn's answer was saved, before agent_end: refuse it, keep the turn, and let agent_end record the pair.
-						typedDuringTurn = acpAwaiting && !acpActive && acpPending !== undefined && callSession === acpPiSession;
 						throw new Error(AGY_COPY.busy);
 					}
 					if (acpOwner && acpOwner.state !== "idle")
@@ -1406,7 +1396,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						finish(incomplete("AGY request cancelled."), true, true);
 						notice("AGY request cancelled.", "warning");
 					}
-					acpTyped = [];
 					acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: latestUser.id, branchFingerprint: expectedBranch, dispatchId: dispatch.id, tuple, usage: structuredClone(message.usage), epoch: generation, modelId: model.id, outcome };
 				}
 				catch (error) {
@@ -1442,13 +1431,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			})().catch(() => finish("AGY provider failed. The task outcome may be unknown. No automatic retry is allowed.", true));
 			return stream;
 		}
-		async function acpAgentEnd(event: { messages: readonly any[] }, c: ExtensionContext) {
+		async function acpTurnEnd(event: { message: unknown }, c: ExtensionContext) {
 			if (acpRefusal && acpRefusal.epoch === generation && c.sessionManager.getSessionId() === acpRefusal.sid) {
 				const proof = acpRefusal;
 				acpRefusal = undefined;
 				const all = c.sessionManager.getBranch() as any[], i = all.findIndex(e => e.id === proof.userId), user = all[i];
 				const after = all.slice(i + 1).filter(e => e.type === "message");
-				if (i >= 0 && entryFingerprint(user) === proof.userFingerprint && after.length === 1 && matchesAcpMessage(after[0].message, proof.fingerprint, proof.abortedFingerprint) && event.messages.some(m => matchesAcpMessage(m, proof.fingerprint, proof.abortedFingerprint))) {
+				if (i >= 0 && entryFingerprint(user) === proof.userFingerprint && after.length === 1 && matchesAcpMessage(after[0].message, proof.fingerprint, proof.abortedFingerprint) && matchesAcpMessage(event.message, proof.fingerprint, proof.abortedFingerprint)) {
 					try {
 						appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_REFUSAL, { ...proof.tuple, conversationEntryId: proof.anchor.conversationId, completionId: proof.anchor.completionId, userId: user.id, userFingerprint: entryFingerprint(user), assistantId: after[0].id, assistantFingerprint: entryFingerprint(after[0]), prefixHash: historyFingerprint(all) });
 					} catch { await retireAcp(); notice(RECOVERY_COPY.checkpoint); }
@@ -1461,38 +1450,24 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (pending.epoch !== generation || (!pending.stopped && !sameAgyPolicy(policy, policyFile))) {
 				await retireAcp(); notice(RECOVERY_COPY.checkpoint); return;
 			}
-			if (!event.messages.some(m => matchesAcpMessage(m, pending.fingerprint, pending.abortedFingerprint)))
+			if (!matchesAcpMessage(event.message, pending.fingerprint, pending.abortedFingerprint))
 				return;
 			const all = branch(), user = all.findIndex(e => e.id === pending.userId), chat = all.slice(user + 1).filter(e => e.type === "message");
-			// The turn's answer comes first. Anything after it must be a message Tom typed while AGY worked and the busy answer Pi saved for it, in the order they were refused.
-			const typed = acpTyped; acpTyped = [];
 			const turnAnswer = chat[0], answer = turnAnswer?.message?.role === "assistant" ? turnAnswer : undefined;
-			const pairsOk = chat.length === 1 + 2 * typed.length && typed.every((t, k) => {
-				const u = chat[1 + 2 * k], a = chat[2 + 2 * k];
-				return u?.id === t.userId && u.message?.role === "user" && entryFingerprint(u) === t.userFingerprint && a?.message?.role === "assistant" && matchesAcpMessage(a.message, t.fingerprint, t.abortedFingerprint);
-			});
 			const assistantIndex = answer ? all.indexOf(answer) : -1;
-			const covered = new Set(chat.slice(1).map(e => e.id));
 			const isBetweenTurnAcp = (e: any) =>
 				e?.type === "custom"
 				&& (e.customType === AGY_ACP_PERMISSION || e.customType === AGY_ACP_QUESTION)
 				&& e.data?.inputEntryId === null
 				&& e.data?.acpSessionId === pending.tuple.acpSessionId
 				&& (e.data.piSessionId === undefined || e.data.piSessionId === acpPiSession);
-			// A custom message saved after the answer is passive, as in the recovery chain (only user and assistant messages count): Pi flushes one sent during a run at that run's turn_end, after the answer and before this event.
-			// The branch fingerprint below is taken in front of the answer, so it never sees such a message.
-			const trailingOk = assistantIndex >= 0 && all.slice(assistantIndex + 1).every(e => covered.has(e.id) || isAcpPassive(e) || e.type === "custom_message" || isBetweenTurnAcp(e));
-			if (user < 0 || !answer || !pairsOk || !trailingOk || !matchesAcpMessage(answer.message, pending.fingerprint, pending.abortedFingerprint) || acpBranchFingerprint(all.slice(0, assistantIndex)) !== pending.branchFingerprint) {
+			const trailingOk = assistantIndex >= 0 && all.slice(assistantIndex + 1).every(e => isAcpPassive(e) || isBetweenTurnAcp(e));
+			if (user < 0 || !answer || chat.length !== 1 || !trailingOk || !matchesAcpMessage(answer.message, pending.fingerprint, pending.abortedFingerprint) || acpBranchFingerprint(all.slice(0, assistantIndex)) !== pending.branchFingerprint) {
 				await retireAcp();
 				notice(AGY_COPY.branch);
 				return;
 			}
 			try {
-				// Each typed message gets its refusal record first, naming the open dispatch; the completion follows and covers the turn.
-				for (let k = 0; k < typed.length; k++) {
-					const u = chat[1 + 2 * k], a = chat[2 + 2 * k];
-					appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_REFUSAL, { ...pending.tuple, conversationEntryId: acpAnchor!.conversationId, completionId: acpAnchor!.completionId, dispatchId: pending.dispatchId, userId: u.id, userFingerprint: entryFingerprint(u), assistantId: a.id, assistantFingerprint: entryFingerprint(a), prefixHash: historyFingerprint(branch()) });
-				}
 				const data = { ...pending.tuple, dispatchId: pending.dispatchId, assistantId: answer.id, assistantFingerprint: entryFingerprint(answer), prefixHash: historyFingerprint(branch()), usage: pending.usage, outcome: pending.outcome };
 				const entry = appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_COMPLETION, data);
 				acpAnchor = { conversationId: acpAnchor!.conversationId, completionId: entry.id };
@@ -1531,7 +1506,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			setChallengeWidget(c, undefined);
 			if (!seal.owner) {
 				attempted.clear();
-				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpTyped = []; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
+				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 			}
 			policyFile = pi.getFlag("agy-settings");
 			try {
@@ -1584,9 +1559,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			acpWakeDeferred = undefined; stopWakePoll();
 			sendAcpWakeMarker(o);
 		});
-		pi.on("agent_end", async (event, c) => {
+		// Write the completion here, not at agent_end: Pi hands over the next queued message between the two.
+		pi.on("turn_end", async (event, c) => {
 			ctx = c;
-			await acpAgentEnd(event, c);
+			await acpTurnEnd(event, c);
 		});
 		pi.on("session_tree", async (event, c) => {
 			ctx = c;
