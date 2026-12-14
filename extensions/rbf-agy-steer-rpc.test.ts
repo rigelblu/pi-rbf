@@ -2,9 +2,12 @@
 // hands the provider a ctx whose `mode` is "tui". Both keys go through RPC's `prompt` command with `streamingBehavior` ("steer" is Enter, "followUp" is Alt+Enter), as the terminal sends them; RPC's own `steer` and
 // `follow_up` commands skip a check the terminal makes. `abort` is Esc.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { pngBytes } from "./test-support/agy-test-images.js";
 
 const ROOT = resolve(import.meta.dirname, ".."), HOST = "/Users/tomhosiawa/Library/pnpm/bin/pi";
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -24,8 +27,11 @@ function profile(name: string) {
 }
 type Profile = ReturnType<typeof profile>;
 
-const running: Pi[] = [];
-afterEach(async () => { await Promise.all(running.splice(0).map(pi => pi.close())); });
+const running: Pi[] = [], pasted: string[] = [];
+afterEach(async () => {
+	await Promise.all(running.splice(0).map(pi => pi.close()));
+	for (const file of pasted.splice(0)) rmSync(file, { force: true });
+});
 
 /** One `pi --mode rpc` process: commands out, responses and events in. Every record is kept with the time it arrived. */
 class Pi {
@@ -98,6 +104,22 @@ class Pi {
 	}
 }
 const started = (e: any) => e.type === "message_update" && e.assistantMessageEvent?.type === "text_delta" && String(e.assistantMessageEvent.delta).includes("STARTED");
+/** A clipboard picture the image extension accepts (a `pi-clipboard-*.png` in the temp folder), of this size. */
+function picture(width: number, height: number) {
+	const file = join(tmpdir(), `pi-clipboard-${randomUUID()}.png`);
+	writeFileSync(file, pngBytes(width, height, true));
+	pasted.push(file);
+	return file;
+}
+/** Tom pastes a picture into the simulated editor: the chip it got. */
+async function paste(pi: Pi, file: string) {
+	const from = pi.events.length;
+	await pi.send({ type: "prompt", message: `/paste-image ${file}` });
+	const notice = await pi.waitFor(x => x.method === "notify" && String(x.message).startsWith("PASTED "), 10000, from);
+	return String(notice.e.message).slice("PASTED ".length);
+}
+/** The sizes of the images a prompt with this text carried to the fake, in order. */
+const imagesOf = (p: Profile, text: string) => p.acp().filter(r => r.in?.method === "session/prompt" && r.in.params.prompt[0].text === text).flatMap(r => r.in.params.prompt.slice(1).map((b: any) => `${b.width}x${b.height}`));
 /** Waits until a prompt with this text has reached the fake. */
 async function reached(p: Profile, text: string, timeoutMs = 30000) {
 	const until = Date.now() + timeoutMs;
@@ -261,4 +283,114 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		await quiet(pi);
 		expect(p.prompts()).toEqual(["[steer-cancel] A", "B typed", "C typed"]);
 	}, 90000);
+
+	describe("with rbf-image-short-text.ts loaded after the provider, as in the real folder", () => {
+		const imageEnv = (extra: Record<string, string> = {}) => ({ PI2115_IMAGES: "1", ...extra });
+
+		it("A21.15-3: two messages held together, each with its own pasted image, reach AGY each with its own image", async () => {
+			const p = profile("steer-3-img-two"), pi = new Pi(p, imageEnv({ PI2115_START_DELAY_MS: "1500" }));
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "A from idle" });
+			await sleep(300); // A's run is starting: B and C are held
+			expect(await paste(pi, picture(40, 30))).toBe("[Image #1]");
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			pi.fire({ type: "prompt", message: "B with [Image #1]", streamingBehavior: "steer" });
+			await sleep(100);
+			expect(await paste(pi, picture(50, 20)), "a new paste skips the number a held message uses").toBe("[Image #2]");
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			pi.fire({ type: "prompt", message: "C with [Image #2]", streamingBehavior: "steer" });
+			await reached(p, "C with [Image #2]");
+			await quiet(pi);
+			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+			expect(imagesOf(p, "C with [Image #2]")).toEqual(["50x20"]);
+			expect(imagesOf(p, "A from idle")).toEqual([]);
+		}, 90000);
+
+		it("A21.15-3: Esc, then a message with a pasted image typed while AGY is stopping, reaches AGY with its image", async () => {
+			const p = profile("steer-3-img-esc"), pi = new Pi(p, imageEnv());
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "abort" });
+			await sleep(200);
+			await paste(pi, picture(40, 30));
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			pi.fire({ type: "prompt", message: "B with [Image #1]", streamingBehavior: "steer" });
+			await reached(p, "B with [Image #1]");
+			await quiet(pi);
+			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+		}, 90000);
+
+		it("A21.15-3: Esc gives a held message with a pasted image back, and sending it again carries the image", async () => {
+			const p = profile("steer-3-img-back"), pi = new Pi(p, imageEnv({ PI2115_START_DELAY_MS: "3000" }));
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "A from idle" });
+			await sleep(300);
+			await paste(pi, picture(40, 30));
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			pi.fire({ type: "prompt", message: "B with [Image #1]", streamingBehavior: "steer" });
+			await sleep(300);
+			pi.fire({ type: "abort" });
+			await pi.waitFor(x => x.method === "set_editor_text" && x.text === "B with [Image #1]", 15000);
+			await quiet(pi);
+			await pi.send({ type: "prompt", message: "/editor-clear" }); // Tom presses Enter on the text he got back
+			await pi.send({ type: "prompt", message: "B with [Image #1]" });
+			await reached(p, "B with [Image #1]");
+			await quiet(pi);
+			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+		}, 90000);
+
+		it("A21.15-3: a message with a pasted image goes out, Esc stops AGY, and the same text sent again carries its image again", async () => {
+			const p = profile("steer-3-img-again"), pi = new Pi(p, imageEnv()), text = "[steer-background] B with [Image #1]";
+			await pi.ready();
+			await paste(pi, picture(40, 30));
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			pi.fire({ type: "prompt", message: text });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			await quiet(pi);
+			pi.fire({ type: "prompt", message: text });
+			const until = Date.now() + 30000;
+			while (p.prompts().filter(t => t === text).length < 2) { if (Date.now() > until) throw new Error(`the text never reached AGY twice: ${JSON.stringify(p.prompts())}`); await sleep(10); }
+			expect(imagesOf(p, text), "both sends carried the image").toEqual(["40x30", "40x30"]);
+			pi.fire({ type: "abort" });
+			await pi.settled(2);
+		}, 90000);
+
+		it("A21.15-3: an image message sent with Enter while AGY works, then taken back by Esc (the queue goes to the editor as text) and sent again, carries its image", async () => {
+			const p = profile("steer-3-img-queue"), pi = new Pi(p, imageEnv());
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-background] A" });
+			await pi.waitFor(x => started(x));
+			await paste(pi, picture(40, 30));
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			await pi.send({ type: "prompt", message: "B with [Image #1]", streamingBehavior: "steer" });
+			const queue = (await pi.send({ type: "clear_queue" })).data; // what Esc does in the terminal: Pi gives back the text only
+			expect(queue.steering, "Pi queued B and gives back its text").toEqual(["B with [Image #1]"]);
+			await pi.send({ type: "prompt", message: `/editor-set ${queue.steering.join("\n")}` });
+			expect(await paste(pi, picture(50, 20)), "a new paste skips the number the queued message used").toBe("[Image #2]");
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			await pi.send({ type: "prompt", message: "B with [Image #1]" });
+			await reached(p, "B with [Image #1]");
+			await quiet(pi);
+			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+		}, 90000);
+
+		it("A21.15-3: an image pasted while AGY works and sent after its turn ends goes along", async () => {
+			const p = profile("steer-3-img-during"), pi = new Pi(p, imageEnv());
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-background] A" });
+			await pi.waitFor(x => started(x));
+			await paste(pi, picture(40, 30)); // stays in the editor through the turn's end
+			await pi.settled(1);
+			await pi.send({ type: "prompt", message: "/editor-clear" });
+			await pi.send({ type: "prompt", message: "B with [Image #1]" });
+			await reached(p, "B with [Image #1]");
+			await quiet(pi);
+			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+		}, 90000);
+	});
 });

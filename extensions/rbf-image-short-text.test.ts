@@ -12,7 +12,6 @@ import { CustomEditor, InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { Editor } from "@earendil-works/pi-tui";
 import rbfImageShortText, {
 	ACTIVE_MANAGER_SYMBOL,
-	allocateNextChip,
 	EDITOR_PATCHED_SYMBOL,
 	extractMimeType,
 	getActiveManager,
@@ -24,6 +23,7 @@ import rbfImageShortText, {
 	patchEditorPaste,
 	patchInteractiveModePaste,
 	setActiveManager,
+	STORE_SYMBOL,
 	unpatchEditorPaste,
 	unpatchInteractiveModePaste,
 } from "./rbf-image-short-text.ts";
@@ -56,35 +56,16 @@ function createMockExtensionAPI() {
 	};
 }
 
+/** The session_start context of a chat with these saved messages. */
+const saved = (...messages: any[]) => ({ sessionManager: { getEntries: () => messages.map(message => ({ type: "message", message })) } });
+const load = () => { const mock = createMockExtensionAPI(); rbfImageShortText(mock.api); return mock; };
+/** Loads the extension and starts an empty chat. */
+const startChat = async () => { const mock = load(); await mock.emit("session_start", { reason: "startup" }, saved()); return mock; };
+
+// The numbers, the images and the active manager live as long as Pi runs, so every test starts without them.
+beforeEach(() => { delete (globalThis as any)[STORE_SYMBOL]; setActiveManager(undefined); });
+
 describe("Pure helpers", () => {
-	describe("allocateNextChip", () => {
-		it("allocates [Image #1] when current text has no image chips", () => {
-			expect(allocateNextChip("")).toBe("[Image #1]");
-			expect(allocateNextChip("Hello world")).toBe("[Image #1]");
-		});
-
-		it("allocates [Image #2] when [Image #1] is already present", () => {
-			expect(allocateNextChip("Please check [Image #1]")).toBe("[Image #2]");
-			// Also accepts [Image 1] without hash
-			expect(allocateNextChip("Please check [Image 1]")).toBe("[Image #2]");
-		});
-
-		it("allocates [Image #3] when [Image #1] and [Image #2] are present", () => {
-			expect(allocateNextChip("Look at [Image #1] and [Image #2] closely")).toBe("[Image #3]");
-		});
-
-		it("fills gaps by allocating the lowest unused integer", () => {
-			// User deleted [Image #1], keeping [Image #2]
-			expect(allocateNextChip("Look at [Image #2]")).toBe("[Image #1]");
-			// Gaps between 1 and 3
-			expect(allocateNextChip("Look at [Image #1] and [Image #3]")).toBe("[Image #2]");
-		});
-
-		it("handles multiple mentions of the same chip gracefully", () => {
-			expect(allocateNextChip("[Image #1] is here and [Image #1] again")).toBe("[Image #2]");
-		});
-	});
-
 	describe("extractMimeType", () => {
 		it("maps file extensions to correct MIME types", () => {
 			expect(extractMimeType("/tmp/foo.png")).toBe("image/png");
@@ -365,19 +346,15 @@ describe("Extension lifecycle & integration", () => {
 	});
 
 	it("registers input and lifecycle events on initialization", () => {
-		const mock = createMockExtensionAPI();
-		rbfImageShortText(mock.api);
+		const mock = load();
 
 		expect(mock.api.on).toHaveBeenCalledWith("input", expect.any(Function));
-		expect(mock.api.on).toHaveBeenCalledWith("turn_start", expect.any(Function));
-		expect(mock.api.on).toHaveBeenCalledWith("turn_end", expect.any(Function));
 		expect(mock.api.on).toHaveBeenCalledWith("session_start", expect.any(Function));
 		expect(mock.api.on).toHaveBeenCalledWith("session_shutdown", expect.any(Function));
 	});
 
-	it("transforms input and clears turn state on prompt submission", async () => {
-		const mock = createMockExtensionAPI();
-		rbfImageShortText(mock.api);
+	it("transforms input and keeps the image for the next send", async () => {
+		const mock = await startChat();
 
 		const manager = getActiveManager();
 		expect(manager).toBeDefined();
@@ -408,13 +385,11 @@ describe("Extension lifecycle & integration", () => {
 			],
 		});
 
-		// Ensure manager was cleared after transform
-		expect(manager?.getActiveEntries()).toHaveLength(0);
+		expect(manager?.getActiveEntries()).toHaveLength(1);
 	});
 
 	it("combines with existing images in InputEvent if present", async () => {
-		const mock = createMockExtensionAPI();
-		rbfImageShortText(mock.api);
+		const mock = await startChat();
 		const manager = getActiveManager();
 
 		const file = path.join(os.tmpdir(), `pi-clipboard-${crypto.randomUUID()}.png`);
@@ -444,8 +419,7 @@ describe("Extension lifecycle & integration", () => {
 	});
 
 	it("returns continue if no registered chips are in the prompt", async () => {
-		const mock = createMockExtensionAPI();
-		rbfImageShortText(mock.api);
+		const mock = await startChat();
 
 		const event: InputEvent = {
 			type: "input",
@@ -457,9 +431,8 @@ describe("Extension lifecycle & integration", () => {
 		expect(result).toEqual({ action: "continue" });
 	});
 
-	it("clears active images on turn_start and session_shutdown", async () => {
-		const mock = createMockExtensionAPI();
-		rbfImageShortText(mock.api);
+	it("keeps active images through turn_start, turn_end and session_shutdown", async () => {
+		const mock = await startChat();
 		const manager = getActiveManager();
 
 		const file = path.join(os.tmpdir(), `pi-clipboard-${crypto.randomUUID()}.png`);
@@ -470,14 +443,134 @@ describe("Extension lifecycle & integration", () => {
 		expect(manager?.getActiveEntries()).toHaveLength(1);
 
 		await mock.emit("turn_start");
-		expect(manager?.getActiveEntries()).toHaveLength(0);
-
-		manager?.handlePaste(file, "");
+		await mock.emit("turn_end");
 		expect(manager?.getActiveEntries()).toHaveLength(1);
 
 		await mock.emit("session_shutdown");
-		expect(manager?.getActiveEntries()).toHaveLength(0);
+		expect(manager?.getActiveEntries()).toHaveLength(1);
 		expect(getActiveManager()).toBeUndefined();
+	});
+});
+
+describe("Numbers go up and an image stays with its message", () => {
+	const tmpFiles: string[] = [];
+	const pasteFile = (manager: ImageShortTextManager | undefined, text = "", bytes = "data") => {
+		const file = path.join(os.tmpdir(), `pi-clipboard-${crypto.randomUUID()}.png`);
+		fs.writeFileSync(file, Buffer.from(bytes));
+		tmpFiles.push(file);
+		return manager!.handlePaste(file, text)!.chip;
+	};
+	const send = async (mock: ReturnType<typeof createMockExtensionAPI>, text: string) => (await mock.emit("input", { type: "input", text, source: "interactive" })) as any;
+
+	afterEach(() => {
+		for (const f of tmpFiles.splice(0)) fs.rmSync(f, { force: true });
+	});
+
+	it("gives each paste the next number: a second paste, a paste after a send, and a paste after a deleted chip", async () => {
+		const mock = await startChat(), manager = getActiveManager();
+		expect(pasteFile(manager)).toBe("[Image #1]");
+		expect(pasteFile(manager, "[Image #1]")).toBe("[Image #2]");
+		await send(mock, "[Image #1] [Image #2]");
+		await mock.emit("turn_start"); await mock.emit("turn_end");
+		expect(pasteFile(manager)).toBe("[Image #3]");
+		expect(pasteFile(manager, "[Image #3]"), "#4 is in the editor, then deleted").toBe("[Image #4]");
+		expect(pasteFile(manager, ""), "a deleted chip's number stays used").toBe("[Image #5]");
+	});
+
+	it("skips a number the editor's text already names, in either spelling", async () => {
+		const manager = await startChat() && getActiveManager();
+		expect(pasteFile(manager, "typed [Image #7]")).toBe("[Image #8]");
+		expect(pasteFile(manager, "typed [Image 12]")).toBe("[Image #13]");
+	});
+
+	it("carries an image every time its message is sent, with turns starting and ending in between", async () => {
+		const mock = await startChat(), manager = getActiveManager();
+		pasteFile(manager, "", "the bytes");
+		const first = await send(mock, "Look at [Image #1]");
+		await mock.emit("turn_start"); await mock.emit("turn_end");
+		const second = await send(mock, "Look at [Image #1]");
+		expect(first.images).toHaveLength(1);
+		expect(second.images).toEqual(first.images);
+		expect(second.images[0].data).toBe(Buffer.from("the bytes").toString("base64"));
+	});
+
+	it.each(["reload", "fork"])("keeps every image when session_start says %s", async (reason) => {
+		const mock = await startChat(), manager = getActiveManager();
+		pasteFile(manager);
+		await mock.emit("session_start", { reason }, saved());
+		expect((await send(mock, "[Image #1]")).images).toHaveLength(1);
+	});
+
+	it.each(["new", "resume"])("forgets every image when session_start says %s, and numbering goes on", async (reason) => {
+		const mock = await startChat(), manager = getActiveManager();
+		pasteFile(manager, "", "old image");
+		await mock.emit("session_start", { reason }, saved());
+		expect(manager?.getActiveEntries()).toHaveLength(0);
+		expect(pasteFile(manager, "", "new image")).toBe("[Image #2]");
+		const old = await send(mock, "the old [Image #1]");
+		expect(old, "an old message sent again goes without its image, never with another one").toEqual({ action: "continue" });
+		expect((await send(mock, "the new [Image #2]")).images[0].data).toBe(Buffer.from("new image").toString("base64"));
+	});
+
+	it("starts numbering above the highest number in the saved user messages, for text and block content, and ignores assistant messages", async () => {
+		const mock = await startChat(), manager = getActiveManager();
+		await mock.emit("session_start", { reason: "resume" }, saved(
+			{ role: "user", content: "look at [Image #4]" },
+			{ role: "user", content: [{ type: "text", text: "and [Image #9]" }, { type: "image", data: "x", mimeType: "image/png" }] },
+			{ role: "assistant", content: [{ type: "text", text: "I see [Image #50]" }] },
+		));
+		expect(pasteFile(manager)).toBe("[Image #10]");
+	});
+
+	it("keeps the images, and the numbering, through a second load of the extension", async () => {
+		const first = await startChat(), manager = getActiveManager();
+		pasteFile(manager, "", "kept");
+		await first.emit("session_shutdown");
+		const second = load();
+		await second.emit("session_start", { reason: "reload" }, saved());
+		expect((await send(second, "[Image #1]")).images[0].data).toBe(Buffer.from("kept").toString("base64"));
+		expect(pasteFile(getActiveManager())).toBe("[Image #2]");
+	});
+
+	it("attaches nothing for a chip no image belongs to", async () => {
+		const mock = await startChat();
+		expect(await send(mock, "what is [Image #3]?")).toEqual({ action: "continue" });
+	});
+
+	it("leaves a picture pasted before session_start as its path, and numbers the next one above the saved messages", async () => {
+		const mock = load(), files = [1, 2].map(() => path.join(os.tmpdir(), `pi-clipboard-${crypto.randomUUID()}.png`));
+		for (const file of files) { fs.writeFileSync(file, Buffer.from("data")); tmpFiles.push(file); }
+		const inserted: string[] = [], editor = {
+			getText: () => "", state: { lines: [""], cursorLine: 0, cursorCol: 0 }, cancelAutocomplete() {}, exitHistoryBrowsing() {}, pushUndoSnapshot() {}, lastAction: null,
+			insertTextAtCursorInternal: (text: string) => { inserted.push(text); }, insertTextAtCursor: (Editor.prototype as any).insertTextAtCursor,
+		};
+		editor.insertTextAtCursor(files[0]);
+		await mock.emit("session_start", { reason: "startup" }, saved({ role: "user", content: "saved [Image #1]" }));
+		editor.insertTextAtCursor(files[1]);
+		expect(inserted).toEqual([files[0], "[Image #2]"]);
+		expect(await send(mock, "saved [Image #1]"), "the saved message never carries a new picture").toEqual({ action: "continue" });
+	});
+
+	it("gives two pastes two numbers when the text names a huge one", async () => {
+		const mock = await startChat(), manager = getActiveManager(), typed = "note [Image #99999999999999999999]";
+		expect([pasteFile(manager, typed, "one"), pasteFile(manager, typed, "two")]).toEqual(["[Image #1]", "[Image #2]"]);
+		expect((await send(mock, "[Image #1]")).images[0].data).toBe(Buffer.from("one").toString("base64"));
+	});
+
+	it("attaches a picture once when two copies of the extension are loaded", async () => {
+		const installed = await startChat(), extra = await startChat();
+		pasteFile(getActiveManager());
+		expect(await send(installed, "[Image #1]")).toEqual({ action: "continue" });
+		expect((await send(extra, "[Image #1]")).images).toHaveLength(1);
+	});
+
+	it("stays on when an older load shuts down after the new one's session_start", async () => {
+		const old = await startChat();
+		await startChat();
+		const manager = getActiveManager();
+		await old.emit("session_shutdown");
+		expect(manager).toBeDefined();
+		expect(getActiveManager()).toBe(manager);
 	});
 });
 
