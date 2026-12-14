@@ -22,18 +22,18 @@ export const ORIGINAL_PASTE_KEY = Symbol.for("rbf.imageShortText.originalHandleP
 export const ORIGINAL_INSERT_KEY = Symbol.for("rbf.imageShortText.originalInsertTextAtCursor");
 export const STORE_SYMBOL = Symbol.for("rbf.imageShortText.store");
 
-/** The numbers of the chips a text names, in either spelling: `[Image #1]` and `[Image 1]`. Nine digits at most: from 2^53 on, adding 1 no longer gives a new number. */
+/** The numbers of the chips a text names, in either spelling: `[Image #1]` and `[Image 1]`. */
 function chipNumbers(text: string): number[] {
 	const numbers: number[] = [];
-	for (const match of text.matchAll(/\[Image\s+#?(\d{1,9})\]/gi)) {
+	for (const match of text.matchAll(/\[Image\s+#?(\d+)\]/gi)) {
 		const num = parseInt(match[1], 10);
-		if (!Number.isNaN(num) && num > 0) numbers.push(num);
+		if (Number.isSafeInteger(num) && num > 0) numbers.push(num);
 	}
 	return numbers;
 }
 
-function messageText(content: string | { type: string; text?: string }[]): string {
-	return typeof content === "string" ? content : content.map(block => block.text ?? "").join("\n");
+function messageText(content: unknown): string {
+	return typeof content === "string" ? content : Array.isArray(content) ? content.map(block => block?.text ?? "").join("\n") : "";
 }
 
 export interface ImageEntry {
@@ -139,7 +139,6 @@ export function extractMimeType(filePath: string): string {
 	}
 }
 
-/** `last` is the highest number used so far. */
 interface ImageStore {
 	last: number;
 	images: Map<string, ImageEntry>;
@@ -169,9 +168,9 @@ export class ImageShortTextManager {
 		this.store.images.clear();
 	}
 
-	/** Numbers these texts name are never given to a new image. */
+	/** Numbers these texts name are never given to a new image. One past 999999999 is ignored: near 2^53, adding 1 stops giving a new number. */
 	public skipNumbersIn(texts: string[]): void {
-		this.store.last = Math.max(this.store.last, ...texts.flatMap(chipNumbers));
+		for (const num of texts.flatMap(chipNumbers)) if (num > this.store.last && num <= 999_999_999) this.store.last = num;
 	}
 
 	public handlePaste(pastedText: string, currentText: string): { chip: string; entry: ImageEntry } | null {
@@ -394,8 +393,7 @@ export default function rbfImageShortText(pi: ExtensionAPI): void {
 
 	pi.on("input", async (event: InputEvent): Promise<InputEventResult> => {
 		// Two loaded copies (an installed one and a `-e` one) share the store: only the active one attaches.
-		const active = getActiveManager();
-		if (active && active !== manager) return { action: "continue" };
+		if (getActiveManager() !== manager) return { action: "continue" };
 		const result = manager.transformInput(event.text);
 		if (result) {
 			const combinedImages: ImageContent[] = [
