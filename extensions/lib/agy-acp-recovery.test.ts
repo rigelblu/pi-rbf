@@ -340,8 +340,7 @@ describe("pi-21.3 ACP recovery chain: Pi 1.6.0 system messages are passive", () 
 	});
 });
 
-// Cold review F2: a message typed while AGY works is queued by Pi and sent to the provider after the turn's answer but before agent_end. The provider refuses it with nothing sent;
-// Pi saves the user's message and the error answer inside the open turn, and the refusal record names the open dispatch.
+// Chats saved by v0.33.7 and earlier can hold this: a message typed while AGY worked was refused inside the open turn, and its refusal record names the open dispatch.
 describe("pi-21.3 ACP recovery chain: a refused pair inside an open turn", () => {
 	/** user1, dispatch, answer, then `pairs` refused (user, error answer) pairs, each followed by its refusal record naming the dispatch, then the completion. */
 	function openTurn(pairs = 1, over: (i: number) => object = () => ({})) {

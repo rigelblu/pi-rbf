@@ -33,7 +33,7 @@ export default function probe(pi: ExtensionAPI) {
 		pi.setActiveTools(on ? [...active, name] : active.filter(n => n !== name));
 		ctx.ui.notify(`ACP_TOOL_${name}_${on ? "ON" : "OFF"}`, "info");
 	} });
-	// Runs after the provider's own agent_end handler, so what it reads is what the provider saved.
+	// Runs after the provider's turn_end handler, so what it reads is what the provider saved.
 	pi.on("agent_end", (_event, ctx) => {
 		const file = ctx.sessionManager.getSessionFile();
 		if (!file) return;

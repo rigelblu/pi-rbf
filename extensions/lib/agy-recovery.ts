@@ -226,8 +226,8 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 		}
 		else {
 			// A refusal: one user message and one error or aborted answer, nothing sent.
-			// Outside a turn no dispatch may be open. Inside one, it is a message Tom typed while AGY worked: Pi queued it and sent it to the provider after the turn's answer and before
-			// agent_end, so the pair sits right after that answer and the record names the open dispatch. Later pairs of the same turn wait for their own records; the completion needs all covered.
+			// Outside a turn no dispatch may be open. Inside one, accept the pairs that chats saved by v0.33.7 and earlier hold: a message typed while AGY worked, refused right after the turn's answer, its record naming the open dispatch.
+			// Later pairs of the same turn wait for their own records; the completion needs all covered.
 			if (!tuple(d) || d.conversationEntryId !== conversation.id || d.completionId !== (completion?.id ?? null) || d.prefixHash !== prefixes[i]) return mismatch();
 			if (intent ? d.dispatchId !== intent.entry.id : d.dispatchId !== undefined) return mismatch();
 			if (intent) {
