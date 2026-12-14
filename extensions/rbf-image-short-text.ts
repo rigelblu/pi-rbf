@@ -20,6 +20,21 @@ export const EDITOR_PATCHED_SYMBOL = Symbol.for("rbf.imageShortText.editorPatche
 export const ACTIVE_MANAGER_SYMBOL = Symbol.for("rbf.imageShortText.activeManager");
 export const ORIGINAL_PASTE_KEY = Symbol.for("rbf.imageShortText.originalHandlePaste");
 export const ORIGINAL_INSERT_KEY = Symbol.for("rbf.imageShortText.originalInsertTextAtCursor");
+export const STORE_SYMBOL = Symbol.for("rbf.imageShortText.store");
+
+/** The numbers of the chips a text names, in either spelling: `[Image #1]` and `[Image 1]`. Nine digits at most: from 2^53 on, adding 1 no longer gives a new number. */
+function chipNumbers(text: string): number[] {
+	const numbers: number[] = [];
+	for (const match of text.matchAll(/\[Image\s+#?(\d{1,9})\]/gi)) {
+		const num = parseInt(match[1], 10);
+		if (!Number.isNaN(num) && num > 0) numbers.push(num);
+	}
+	return numbers;
+}
+
+function messageText(content: string | { type: string; text?: string }[]): string {
+	return typeof content === "string" ? content : content.map(block => block.text ?? "").join("\n");
+}
 
 export interface ImageEntry {
 	chip: string;
@@ -124,40 +139,39 @@ export function extractMimeType(filePath: string): string {
 	}
 }
 
-export function allocateNextChip(currentText: string): string {
-	const regex = /\[Image\s+#?(\d+)\]/gi;
-	const usedNumbers = new Set<number>();
-	let match: RegExpExecArray | null;
-	while ((match = regex.exec(currentText)) !== null) {
-		const num = parseInt(match[1], 10);
-		if (!Number.isNaN(num) && num > 0) {
-			usedNumbers.add(num);
-		}
-	}
-	let candidate = 1;
-	while (usedNumbers.has(candidate)) {
-		candidate++;
-	}
-	return `[Image #${candidate}]`;
+/** `last` is the highest number used so far. */
+interface ImageStore {
+	last: number;
+	images: Map<string, ImageEntry>;
+}
+
+/** The store lives as long as Pi, not as long as a chat or a load of this file: Up brings back messages from before `/new` and `/reload`, and a number must never name a second image. */
+function piWideStore(): ImageStore {
+	return ((globalThis as any)[STORE_SYMBOL] ??= { last: 0, images: new Map() });
 }
 
 export class ImageShortTextManager {
-	private activeImages = new Map<string, ImageEntry>();
+	constructor(private readonly store: ImageStore = { last: 0, images: new Map() }) {}
 
 	public registerImage(chip: string, entry: ImageEntry): void {
-		this.activeImages.set(chip, entry);
+		this.store.images.set(chip, entry);
 	}
 
 	public getImage(chip: string): ImageEntry | undefined {
-		return this.activeImages.get(chip);
+		return this.store.images.get(chip);
 	}
 
 	public getActiveEntries(): ImageEntry[] {
-		return Array.from(this.activeImages.values());
+		return Array.from(this.store.images.values());
 	}
 
 	public clear(): void {
-		this.activeImages.clear();
+		this.store.images.clear();
+	}
+
+	/** Numbers these texts name are never given to a new image. */
+	public skipNumbersIn(texts: string[]): void {
+		this.store.last = Math.max(this.store.last, ...texts.flatMap(chipNumbers));
 	}
 
 	public handlePaste(pastedText: string, currentText: string): { chip: string; entry: ImageEntry } | null {
@@ -165,7 +179,8 @@ export class ImageShortTextManager {
 			return null;
 		}
 		const filePath = normalizePastedPath(pastedText);
-		const chip = allocateNextChip(currentText);
+		this.skipNumbersIn([currentText]);
+		const chip = `[Image #${++this.store.last}]`;
 		const mimeType = extractMimeType(filePath);
 		let data: string;
 		try {
@@ -186,19 +201,11 @@ export class ImageShortTextManager {
 	}
 
 	public transformInput(text: string): { action: "transform"; text: string; images: ImageContent[] } | null {
-		const regex = /\[Image\s+#?(\d+)\]/gi;
-		const foundNumbers = new Set<number>();
-		let match: RegExpExecArray | null;
-		while ((match = regex.exec(text)) !== null) {
-			const num = parseInt(match[1], 10);
-			if (!Number.isNaN(num) && num > 0) {
-				foundNumbers.add(num);
-			}
-		}
+		const foundNumbers = new Set(chipNumbers(text));
 
 		const images: ImageContent[] = [];
 		for (const num of foundNumbers) {
-			const entry = this.activeImages.get(`[Image #${num}]`) ?? this.activeImages.get(`[Image ${num}]`);
+			const entry = this.store.images.get(`[Image #${num}]`) ?? this.store.images.get(`[Image ${num}]`);
 			if (entry) {
 				images.push({
 					type: "image",
@@ -380,15 +387,17 @@ export function unpatchInteractiveModePaste(): void {
 }
 
 export default function rbfImageShortText(pi: ExtensionAPI): void {
-	const manager = new ImageShortTextManager();
-	setActiveManager(manager);
+	// Not active yet: Pi accepts a paste before session_start, when the numbers this chat's saved messages name aren't known.
+	const manager = new ImageShortTextManager(piWideStore());
 	patchInteractiveModePaste();
 	patchEditorPaste();
 
 	pi.on("input", async (event: InputEvent): Promise<InputEventResult> => {
+		// Two loaded copies (an installed one and a `-e` one) share the store: only the active one attaches.
+		const active = getActiveManager();
+		if (active && active !== manager) return { action: "continue" };
 		const result = manager.transformInput(event.text);
 		if (result) {
-			manager.clear();
 			const combinedImages: ImageContent[] = [
 				...(event.images ?? []),
 				...result.images,
@@ -402,22 +411,15 @@ export default function rbfImageShortText(pi: ExtensionAPI): void {
 		return { action: "continue" };
 	});
 
-	pi.on("turn_start", () => {
-		manager.clear();
-	});
-
-	pi.on("turn_end", () => {
-		manager.clear();
-	});
-
-	pi.on("session_start", () => {
-		manager.clear();
+	pi.on("session_start", (event, ctx) => {
+		// Another chat starts here; `/reload` and `/fork` go on with the same one.
+		if (event.reason === "new" || event.reason === "resume") manager.clear();
+		manager.skipNumbersIn(ctx.sessionManager.getEntries().flatMap(entry => entry.type === "message" && entry.message.role === "user" ? [messageText(entry.message.content)] : []));
 		setActiveManager(manager);
 		patchEditorPaste();
 	});
 
 	pi.on("session_shutdown", () => {
-		manager.clear();
 		if (getActiveManager() === manager) {
 			setActiveManager(undefined);
 		}
