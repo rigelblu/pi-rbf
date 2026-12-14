@@ -1364,8 +1364,6 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 		expect(launches(next).length).toBe(2);
 	});
 
-	// Cold review F2, now pi-21.15.1. Pi queues a message typed while AGY works and hands it to the provider right after the turn's answer is saved. The completion is written at turn_end, before that,
-	// so the message is sent as the next turn instead of being refused as busy (the busy refusal ended the chat before turn_end existed here).
 	it("sends a message typed while AGY works once the running turn's completion is saved, as its own turn, continues the chat, and resumes after a restart", async () => {
 		const h = harness("normal", { acp: "" });
 		const first = await run(h, "First question");
@@ -3848,15 +3846,16 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 
 	it("does not hold a wake for an `input` event that arrives while Pi is running", async () => {
 		const h = wakeHarness("wake-hold");
-		await afterTurn(h, "wake");
+		const first = await run(h, "[wake] go"); // the turn's provider call went out, and its agent_end has not come
 		h.state.busy = true;
 		await h.emit("input", { text: "queued for the running turn", source: "interactive", streamingBehavior: "steer" });
+		await h.persist(first.message);
 		h.state.busy = false;
 		await wakeNow(h);
 		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 1000 });
 	});
 
-	// pi-21.15.1: one message per provider call. The real-Pi proof is rbf-agy-steer-rpc.test.ts; these pin the hold's own rules.
+	// One message per provider call. The real-Pi proof is rbf-agy-steer-rpc.test.ts; these pin the hold's own rules.
 	describe("the input hold", () => {
 		const typed = (h: Harness, text: string) => {
 			let result: any, done = false;
@@ -3899,7 +3898,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
 			expect(held.result()).toBeUndefined();
 		});
-		it("lets held messages go at shutdown", async () => {
+		it("lets nothing held go on into a chat that shuts down", async () => {
 			const h = harness("normal", { acp: "" });
 			await h.ready;
 			h.state.busy = true;
@@ -3908,7 +3907,17 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 			expect(held.done()).toBe(false);
 			await h.close();
 			await vi.waitFor(() => expect(held.done()).toBe(true), { timeout: 1000 });
-			expect(held.result()).toBeUndefined();
+			expect(held.result()).toEqual({ action: "handled" });
+		});
+		it("lets a held Enter message go before a held Alt+Enter one typed first", async () => {
+			const h = harness("normal", { acp: "" });
+			await h.ready;
+			h.state.busy = true;
+			const order: string[] = [];
+			for (const [text, streamingBehavior] of [["Alt", "followUp"], ["Enter", "steer"]]) void h.emit("input", { text, source: "interactive", streamingBehavior }).then(() => order.push(text!));
+			await run(h, "A");
+			await vi.waitFor(() => expect(order).toHaveLength(2), { timeout: 1000 });
+			expect(order).toEqual(["Enter", "Alt"]);
 		});
 		it("hands held messages back to the editor in the order typed, above what was typed since, when Esc stops the run, and sends nothing", async () => {
 			const h = harness("normal", { acp: "" });

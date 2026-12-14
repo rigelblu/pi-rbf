@@ -626,6 +626,7 @@ module.exports = function run(cfg) {
 				case "see": chunk("I see " + (images.length ? images.map(i => `${i.mimeType} ${i.width ?? "?"}x${i.height ?? "?"}`).join(", ") : "no image") + "."); return end();
 				// AGY refusing the message up front, before any model runs (JSON-RPC -32602 on session/prompt; AGY 1.5.28's own wording for a GIF its model won't take). One variant for each shape of reason a test needs.
 				case "invalid": turn.settled = true; return error(id, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model');
+				case "invalid-slow": await sleep(900); turn.settled = true; return error(id, -32602, "Invalid prompt: slow");
 				case "invalid-500": turn.settled = true; return error(id, -32602, "Invalid prompt: upstream returned 500");
 				case "invalid-long": turn.settled = true; return error(id, -32602, "Invalid prompt: " + "a".repeat(484));
 				case "invalid-ansi": turn.settled = true; return error(id, -32602, "Invalid \u001b[31mprompt\u001b[0m");

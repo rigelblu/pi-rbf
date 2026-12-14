@@ -453,8 +453,6 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);
 
-	// Cold review F2, now pi-21.15.1. Enter while AGY works queues the message as a steer; Pi sends it to the provider after the turn's answer is saved and turn_end has written the completion.
-	// The running turn completes, the message goes out as the next turn, the chat goes on and a restart resumes it. Not run green: this file fails on Pi 1.9.1 before any change.
 	it("sends a message typed while AGY works once the running turn is saved, completes both turns, continues the chat, and resumes after a restart", async () => {
 		const p = profile("acp-pty-steer"), release = join(p.root, "release"), cols = 100;
 		const first = await p.run("first", [
@@ -1402,8 +1400,6 @@ describe("pi-21.13 images in actual Pi with a fake ACP server", () => {
 		assertOnlyFakeLaunches(p.host());
 	}, 180000);
 
-	// `.3`'s ER26 for a message with an image, now pi-21.15.1: Enter while AGY works queues the message, Pi hands it to the provider after the turn's answer is saved and its completion written, and the message is sent with its images.
-	// Not run green: this file fails on Pi 1.9.1 before any change.
 	it("A21.13-7: a message with an image typed while AGY works is sent as the next turn, with its image; both turns complete, and a restart goes on in the same ACP session", async () => {
 		const p = imageProfile("acp-pty-image-busy"), release = join(p.root, "release"), cols = 100;
 		const picture = p.picture("a2113-7", pngBytes(40, 30, true));

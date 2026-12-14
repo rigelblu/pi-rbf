@@ -469,9 +469,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let acpInputHold: ReturnType<typeof setTimeout> | undefined, acpWakePoll: ReturnType<typeof setInterval> | undefined;
 		const INPUT_HOLD_MS = 2000, WAKE_RECHECK_MS = 250;
 		// Hold a typed message until Pi can give it a provider call of its own: the provider sends only the last user message. Pi joins one typed while a run is starting into that run's first call, leaves one typed after Esc for the next prompt, and throws "Agent is already processing" on one typed while it was idle that meets a live run.
-		interface HeldInput { text: string; afterEsc: boolean; plain: boolean; resolve(result?: { action: "handled" }): void }
+		interface HeldInput { text: string; afterEsc: boolean; plain: boolean; followUp: boolean; resolve(result?: { action: "handled" }): void }
 		const acpHeld: HeldInput[] = [];
-		let acpCalled = false, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
+		let acpCalled = false, acpRunOpen = false, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
 		const HELD_RECHECK_MS = 50, IDLE_RELEASE_WAIT_MS = 2000;
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
 		/** `C` on an AGY question: the message Tom sends next, held for the run's end. `completionId` is the anchor's at `C`, so a turn that wrote no completion can't release it. */
@@ -860,14 +860,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			acpInputHold = undefined;
 		}
 		const piStopping = (c: ExtensionContext) => c.signal?.aborted === true || acpCallSignal?.aborted === true;
-		const piCannotTake = (c: ExtensionContext) => (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
-		function releaseHeldInputs() {
+		// Pi counts itself idle before its agent_settled handlers run, so a run is over only once this file's own handler has run.
+		const piCannotTake = (c: ExtensionContext) => (acpRunOpen && c.isIdle()) || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
+		/** The chat is going away: let nothing go on into it, where it would start a run. */
+		function dropHeldInputs() {
 			if (acpHeldPoll) clearInterval(acpHeldPoll);
 			acpHeldPoll = undefined;
-			for (const held of acpHeld.splice(0)) held.resolve();
+			for (const held of acpHeld.splice(0)) held.resolve({ action: "handled" });
 		}
-		function handBackHeldInputs(c: ExtensionContext) {
-			const back = acpHeld.filter(h => !h.afterEsc);
+		function handBackHeldInputs(c: ExtensionContext, afterEscToo = false) {
+			const back = acpHeld.filter(h => afterEscToo || !h.afterEsc);
 			if (!back.length) return;
 			for (const held of back) acpHeld.splice(acpHeld.indexOf(held), 1);
 			try {
@@ -880,16 +882,17 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		function pumpHeldInputs() {
 			try {
 				const c = ctx;
-				if (!c) return releaseHeldInputs();
+				if (!c) return dropHeldInputs();
 				if (piStopping(c)) handBackHeldInputs(c);
 				if (!acpHeld.length) { if (acpHeldPoll) clearInterval(acpHeldPoll); acpHeldPoll = undefined; return; }
 				const idle = c.isIdle();
-				if (acpHeld[0]!.plain ? !idle || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) : selected() && piCannotTake(c)) return;
+				const next = Math.max(0, acpHeld.findIndex(h => !h.followUp)); // Pi hands over Enter messages before Alt+Enter ones
+				if (acpHeld[next]!.plain ? !idle || acpRunOpen || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) : selected() && piCannotTake(c)) return;
 				// Hold the next message until this one's run starts: Pi still counts itself idle until then, so both would go out together.
 				if (idle && selected()) acpIdleRelease = Date.now() + IDLE_RELEASE_WAIT_MS;
-				acpHeld.shift()!.resolve();
+				acpHeld.splice(next, 1)[0]!.resolve();
 			}
-			catch { releaseHeldInputs(); }
+			catch { dropHeldInputs(); }
 		}
 		/** Looks again at a deferred wake: sends its marker once Pi is idle and no typed prompt is being checked, gives it up when it can no longer be shown. Runs every WAKE_RECHECK_MS while one waits, and when the hold times out. */
 		function pumpWake() {
@@ -1546,7 +1549,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				attempted.clear();
 				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 			}
-			releaseHeldInputs(); acpCalled = false; acpCallSignal = undefined; acpIdleRelease = undefined;
+			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpCallSignal = undefined; acpIdleRelease = undefined;
 			policyFile = pi.getFlag("agy-settings");
 			try {
 				policy = readAgyPolicy(policyFile);
@@ -1582,7 +1585,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try {
 				if (acpHeld.length || (selected() && piCannotTake(c))) {
 					const result = await new Promise<{ action: "handled" } | undefined>(resolve => {
-						acpHeld.push({ text: event.text, afterEsc: piStopping(c), plain: event.streamingBehavior === undefined, resolve });
+						acpHeld.push({ text: event.text, afterEsc: piStopping(c), plain: event.streamingBehavior === undefined, followUp: event.streamingBehavior === "followUp", resolve });
 						acpHeldPoll ??= setInterval(pumpHeldInputs, HELD_RECHECK_MS);
 						acpHeldPoll.unref?.();
 					});
@@ -1598,13 +1601,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			catch { /* The hold is a courtesy to Tom's prompt; without it the old race is back, nothing else changes. */ }
 		});
+		pi.on("agent_start", async () => { acpRunOpen = true; });
+		// After an error Pi can start its loop again in the same run, and joins what is typed before that loop's first call into it, as at the start of a run.
+		pi.on("agent_end", async () => { acpCalled = false; });
 		onPiEvent("agent_settled", async (event, c) => {
 			ctx = c;
 			settleChallenge(event?.aborted === true, c);
-			// Hand messages back here too: Esc while a run is starting ends it as soon as its start hooks return, before any provider call, so no look of pumpHeldInputs sees the abort.
+			// Hand messages back here too: Esc while a run is starting ends it as soon as its start hooks return, faster than pumpHeldInputs looks.
 			if (event?.aborted === true) handBackHeldInputs(c);
 			for (const held of acpHeld) held.afterEsc = false;
-			acpCalled = false; acpCallSignal = undefined; acpIdleRelease = undefined;
+			acpCalled = false; acpRunOpen = false; acpCallSignal = undefined; acpIdleRelease = undefined;
 			acpWakeRun = false;
 			const o = acpWakeDeferred;
 			if (!o || !o.waking) { acpWakeDeferred = undefined; stopWakePoll(); return; }
@@ -1625,10 +1631,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		});
 		pi.on("session_before_tree", async (event) => selected() && event.preparation.userWantsSummary ? { summary: { summary: "AGY branch summaries are unavailable; no native input was sent." } } : {});
 		pi.on("session_before_compact", async () => selected() ? { cancel: true } : {});
-		pi.on("session_before_switch", async () => acpOwner && !(await retireAcp()) ? { cancel: true } : {});
-		pi.on("session_before_fork", async () => acpOwner && !(await retireAcp()) ? { cancel: true } : {});
+		pi.on("session_before_switch", async (_event, c) => { handBackHeldInputs(c, true); return acpOwner && !(await retireAcp()) ? { cancel: true } : {}; });
+		pi.on("session_before_fork", async (_event, c) => { handBackHeldInputs(c, true); return acpOwner && !(await retireAcp()) ? { cancel: true } : {}; });
 		pi.on("session_shutdown", async (event) => {
-			releaseHeldInputs();
+			dropHeldInputs();
 			await retireAcp();
 			// Signal-triggered quit emits cleanup before stopping TUI. Keep the truthful
 			// projection for its final frame; this process exits and cannot select another provider.
