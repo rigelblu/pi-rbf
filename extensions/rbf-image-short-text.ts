@@ -168,7 +168,7 @@ export class ImageShortTextManager {
 		this.store.images.clear();
 	}
 
-	/** Numbers these texts name are never given to a new image. One past 999999999 is ignored: near 2^53, adding 1 stops giving a new number. */
+	/** Numbers up to 999999999 that these texts name are never given to a new image. A larger one is ignored: near 2^53, adding 1 stops giving a new number. */
 	public skipNumbersIn(texts: string[]): void {
 		for (const num of texts.flatMap(chipNumbers)) if (num > this.store.last && num <= 999_999_999) this.store.last = num;
 	}

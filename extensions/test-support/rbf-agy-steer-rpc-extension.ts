@@ -31,6 +31,7 @@ export default function steerRpcHost(pi: ExtensionAPI) {
 	// `PI2115_SLOW_INPUT_MS`: an `input` handler that loads after the provider's and takes that long, so Pi stays idle that long after a held message is let go and before its run starts.
 	const slowInput = Number(process.env.PI2115_SLOW_INPUT_MS ?? 0);
 	if (slowInput > 0) pi.on("input", async () => { await new Promise(resolve => setTimeout(resolve, slowInput)); });
+	pi.registerCommand("reload-now", { description: "/reload, which RPC has no command for", handler: async (_args, ctx) => { await ctx.reload(); } });
 	if (process.env.PI2115_IMAGES !== "1") return;
 	rbfImageShortText(wrapped(pi));
 	pi.registerCommand("editor-set", { description: "Set the simulated editor's text", handler: async (args) => { editorText = args; } });

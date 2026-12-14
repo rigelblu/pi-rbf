@@ -290,6 +290,56 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		expect(p.prompts()).toEqual(["[steer-cancel] A"]);
 	}, 60000);
 
+	const back = (pi: Pi) => pi.events.some(x => x.e.method === "set_editor_text" && x.e.text === "B");
+	it.each(["fork", "clone"])("A21.15-3: Esc, B typed while AGY is stopping, then /%s: it is refused once, B is back in the editor, and the next try works", async how => {
+		const p = profile("steer-3-fork"), pi = new Pi(p);
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+		await pi.waitFor(x => started(x));
+		pi.fire({ type: "abort" });
+		await sleep(200);
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "steer" });
+		await sleep(200);
+		const entryId = (await pi.send({ type: "get_fork_messages" })).data.messages[0].entryId, leave = { type: how, entryId };
+		expect((await pi.send(leave)).data.cancelled).toBe(true);
+		expect(back(pi)).toBe(true);
+		await pi.settled(1);
+		await quiet(pi);
+		expect((await pi.send(leave)).data.cancelled).toBe(false);
+		expect(p.prompts()).toEqual(["[steer-cancel] A"]);
+	}, 60000);
+
+	it("A21.15-3: Esc, /new, and B arriving as Pi leaves: B is not written into the old chat", async () => {
+		const p = profile("steer-3-late"), pi = new Pi(p);
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+		await pi.waitFor(x => started(x));
+		const file = p.sessionFile();
+		pi.fire({ type: "abort" });
+		await sleep(200);
+		const left = pi.send({ type: "new_session" });
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "steer" });
+		await left;
+		await sleep(1000);
+		expect(lines(file).filter(e => e.type === "message" && e.message.role === "user")).toHaveLength(1);
+		expect(back(pi)).toBe(true);
+	}, 60000);
+
+	it("A21.15-3: B still held when Pi reloads is back in the editor", async () => {
+		const p = profile("steer-3-reload"), pi = new Pi(p, { PI2115_SLOW_SETTLED_MS: "1500" });
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+		await pi.waitFor(x => started(x));
+		pi.fire({ type: "abort" });
+		await sleep(200);
+		pi.fire({ type: "prompt", message: "B", streamingBehavior: "steer" });
+		await sleep(2300); // AGY took 1.8 s to stop, and the slow handler is running
+		await pi.send({ type: "prompt", message: "/reload-now" });
+		await sleep(1500);
+		expect(back(pi)).toBe(true);
+		expect(p.prompts()).toEqual(["[steer-cancel] A"]);
+	}, 60000);
+
 	it("A21.15-3: B typed before Esc goes back to the editor, though another extension is slow over the run's end", async () => {
 		const p = profile("steer-3-slow-end"), pi = new Pi(p, { PI2115_START_DELAY_MS: "600", PI2115_SLOW_SETTLED_MS: "400" });
 		await pi.ready();
