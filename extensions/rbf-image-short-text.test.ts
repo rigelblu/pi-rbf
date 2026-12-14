@@ -557,6 +557,24 @@ describe("Numbers go up and an image stays with its message", () => {
 		expect((await send(mock, "[Image #1]")).images[0].data).toBe(Buffer.from("one").toString("base64"));
 	});
 
+	it("attaches the pictures pasted after a text that names 999999999", async () => {
+		const mock = await startChat(), chip = pasteFile(getActiveManager(), "note [Image #999999999]", "one");
+		expect(chip).toBe("[Image #1000000000]");
+		expect((await send(mock, chip!)).images[0].data).toBe(Buffer.from("one").toString("base64"));
+	});
+
+	it("still labels pictures in a chat with a saved message that has no content", async () => {
+		const mock = load();
+		await mock.emit("session_start", { reason: "resume" }, saved({ role: "user", content: null }, { role: "user", content: "saved [Image #4]" }));
+		expect(pasteFile(getActiveManager())).toBe("[Image #5]");
+	});
+
+	it("attaches nothing once its chat has shut down", async () => {
+		const mock = await startChat(), chip = pasteFile(getActiveManager());
+		await mock.emit("session_shutdown");
+		expect(await send(mock, chip!)).toEqual({ action: "continue" });
+	});
+
 	it("attaches a picture once when two copies of the extension are loaded", async () => {
 		const installed = await startChat(), extra = await startChat();
 		pasteFile(getActiveManager());
