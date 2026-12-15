@@ -130,6 +130,8 @@ module.exports = function run(cfg) {
 		record({ permissionReply: reply, toolCallId });
 		return reply;
 	};
+	/** `refimg`: AGY refuses a joining message that carries an image with -32602, 30 ms later, as real AGY did, and its turn goes on. */
+	const refuseImages = (joinId, _joined, imgs) => { if (!imgs.length) return; setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), 30); return false; };
 	const REFUSED_WHILE_ASKING = sid => `Can't add this prompt to session ${sid}: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again`;
 	/** A prompt sent while a steer turn runs joins it. `onJoin` returning false has answered the prompt itself. */
 	function steerJoin(st, id, text, images) {
@@ -232,11 +234,12 @@ module.exports = function run(cfg) {
 					return;
 				}
 				// A command AGY was already allowed to run (`ms=` long, 3 s by default, 10 s for `steer-two`). With a message waiting when it finishes, AGY answers it and starts nothing else; without, its plan goes on with a
-				// second command. `ask` asks a question first, `perm` asks for approval first, `idonly` sends a closing frame with only the id, `diverge` has AGY change its own model just after a message joins.
+				// second command. `ask` asks a question first, `perm` asks for approval first, `idonly` sends a closing frame with only the id, `diverge` has AGY change its own model just after a message joins, `refimg` refuses a message with an image.
 				case "steer-command": case "steer-two": {
 					const st = steerTurn(turn, sid);
 					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || (scenario === "steer-two" ? 10000 : 3000)), cmd = "sleep 5 && echo one";
 					if (/\bdiverge\b/.test(text)) st.onJoin = () => { setTimeout(() => notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) }), 20); };
+					if (/\brefimg\b/.test(text)) st.onJoin = refuseImages;
 					chunk("STARTED");
 					stepEnd(st);
 					if (/\bask\b/.test(text)) {
@@ -304,6 +307,7 @@ module.exports = function run(cfg) {
 				}
 				// An approval in the moment after Pi lets the turn go. `before`: AGY asks `askAt=` ms (600) after its command starts, so the request waits for the next message. `after`: AGY asks as the next message
 				// arrives and refuses that message with -32603, as real AGY did; once the answer is in, the message is sent again and taken.
+				// `second=` ms: AGY asks for a second command's approval that long after the first, while the first may still be open.
 				case "steer-approval": {
 					const st = steerTurn(turn, sid);
 					const cmd = "sleep 1 && echo two";
@@ -326,10 +330,17 @@ module.exports = function run(cfg) {
 						notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_steer_perm", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
 						asked = askCommand(st, "steer-approval-1", "call_steer_perm", cmd);
 					}
+					const second = /\bsecond=(\d+)/.exec(text), cmd2 = "sleep 1 && echo three";
+					if (second) {
+						await sleep(Number(second[1]));
+						notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_steer_perm2", name: "run_command", args: { CommandLine: cmd2 }, status: "in_progress", kind: "execute", title: cmd2, rawInput: { CommandLine: cmd2 } });
+						asked = Promise.all([asked, askCommand(st, "steer-approval-2", "call_steer_perm2", cmd2)]);
+					}
 					if (st.cancelled) return;
 					await asked;
 					if (st.cancelled) return;
 					cmdDone(st, "call_steer_perm", cmd, "two\n");
+					if (second) cmdDone(st, "call_steer_perm2", cmd2, "three\n");
 					await steerWait(st, 3000, true);
 					if (st.cancelled) return;
 					if (st.inbox.length > st.answered) steerAnswer(st);
@@ -337,7 +348,7 @@ module.exports = function run(cfg) {
 					return steerEnd(st);
 				}
 				// After its turn's reply AGY carries on by itself, as in round 2's (d): its background command finishes `gap=` ms (300) later, it ends a step with no `turnUsage`, and it runs a second command `ms=` long (3 s).
-				// A message that arrives meanwhile is answered after that command, with its own reply.
+				// A message that arrives meanwhile is answered after that command, with its own reply. `perm`: AGY asks to run the second command first. `refimg`: a message with an image is refused.
 				case "steer-wake": {
 					const st = steerTurn(turn, sid);
 					const gap = Number((/\bgap=(\d+)/.exec(text) || [])[1] || 300), ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 3000);
@@ -351,7 +362,12 @@ module.exports = function run(cfg) {
 					await steerWait(st, 100);
 					if (st.cancelled) return;
 					stepEnd(st, false);
+					if (/\brefimg\b/.test(text)) st.onJoin = refuseImages;
 					cmdStart(st, "call_after", "sleep 10 && echo after");
+					if (/\bperm\b/.test(text)) {
+						await askCommand(st, "steer-wake-perm", "call_after", "sleep 10 && echo after");
+						if (st.cancelled) return;
+					}
 					await steerWait(st, ms);
 					if (st.cancelled) return;
 					cmdDone(st, "call_after", "sleep 10 && echo after", "after\n");
@@ -361,21 +377,22 @@ module.exports = function run(cfg) {
 					return steerEnd(st);
 				}
 				// A command that says nothing for `ms=` (10 s), then ends AGY's turn on the newest prompt. `steer-refused` also refuses a message with an image (-32602), after two frames of that command unless its text says
-				// `noframes`.
+				// `noframes`, `refdelay=` ms (30) after it arrives. `endfirst`: AGY finishes its turn as that message arrives, and refuses the image after its reply to the earlier prompt.
 				case "steer-silent": case "steer-refused": {
 					const st = steerTurn(turn, sid);
-					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 10000), cmd = "sleep 10";
+					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 10000), cmd = "sleep 10", refDelay = Number((/\brefdelay=(\d+)/.exec(text) || [])[1] || 30);
 					if (scenario === "steer-refused") st.onJoin = (joinId, joined, imgs) => {
 						if (!imgs.length) return;
 						if (!/\bnoframes\b/.test(joined)) for (const n of [1, 2]) notify(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_silent", name: "run_command", status: "in_progress", kind: "execute", title: cmd, rawOutput: { output: `tick ${n}` } });
-						setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), 30);
+						if (/\bendfirst\b/.test(text)) { cmdDone(st, "call_silent", cmd, ""); chunk("Silent command finished."); stepEnd(st); steerEnd(st); st.poke?.(); }
+						setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), refDelay);
 						return false;
 					};
 					chunk("STARTED");
 					stepEnd(st);
 					cmdStart(st, "call_silent", cmd);
 					await steerWait(st, ms);
-					if (st.cancelled) return;
+					if (st.cancelled || st.done) return;
 					cmdDone(st, "call_silent", cmd, "");
 					if (st.inbox.length > st.answered) steerAnswer(st);
 					else { chunk("Silent command finished."); stepEnd(st); }
@@ -979,6 +996,7 @@ module.exports = function run(cfg) {
 				return result(m.id, {});
 			}
 			case "session/cancel": {
+				if (modes.has("die-on-cancel")) process.exit(2); // the link breaks as AGY is told to stop
 				if (steer && !steer.done) {
 					const st = steer, open = st.open;
 					st.cancelled = true; st.done = true; st.open = null; steer = null;

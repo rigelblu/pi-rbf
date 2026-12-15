@@ -489,7 +489,7 @@ describe("offline guard fault containment and exclusive roots", () => {
 		expect(readFileSync(sentinel, "utf8")).toBe("UNCHANGED");
 	});
 });
-import { AGY_COMPLETION, AGY_DISPATCH, AGY_REFUSAL, AGY_ACP_WAKE, RECOVERY_COPY } from "./lib/agy-recovery.js";
+import { AGY_COMPLETION, AGY_DISPATCH, AGY_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_GONE, RECOVERY_COPY } from "./lib/agy-recovery.js";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
@@ -4574,6 +4574,45 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 			expect(rowAt(h, x => x.permissionReply)).toBeLessThan(h.logs().map((x, i) => x.steerJoin === "Go on" ? i : -1).filter(i => i >= 0).at(-1)!);
 			await r.end(second.message);
 		});
+
+		// Review round 2 (Opus 1, Gemini 1): Tom takes longer to answer than AGY's acceptance wait of 1 s.
+		it("A21.15-6: (d) after, Tom takes 1.5 s to answer the approval AGY asked as it refused the message: the message still reaches AGY once, after the answer", async () => {
+			const h: Harness = harness("normal", { acp: "", presentApproval: async () => { await pause(1500); return "accept"; } });
+			const r = await running(h, "[steer-approval] after Go");
+			await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+			await r.enter("Go on");
+			const second = await r.next();
+			const refused = h.logs().filter(x => x.out?.error?.code === -32603).length, joins = h.logs().filter(x => x.steerJoin === "Go on").length;
+			expect(joins - refused, "AGY took it once").toBe(1);
+			expect(rowAt(h, x => x.permissionReply)).toBeLessThan(h.logs().map((x, i) => x.steerJoin === "Go on" ? i : -1).filter(i => i >= 0).at(-1)!);
+			expect(streamedText(second.message)).toBe("Got: Go on");
+			await r.end(second.message);
+		});
+
+		// Review round 2 (Opus 2): Esc while the dialog AGY asked as it refused the message is open.
+		it("A21.15-8: Esc while the approval AGY asked as it refused the message is open: AGY stops at once, message 2 ends cancelled, and the same AGY process takes the next message", async () => {
+			let opened = false;
+			const h: Harness = harness("normal", { acp: "", presentApproval: (_v, signal) => new Promise(resolve => { opened = true; signal.addEventListener("abort", () => resolve(undefined), { once: true }); }) });
+			const r = await running(h, "[steer-approval] after Go");
+			await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+			await r.enter("Go on");
+			const m1 = await r.first;
+			await h.emit("message_end", { message: m1 }); h.append({ type: "message", message: m1 }); await h.emit("turn_end", { message: m1, toolResults: [] });
+			const t = r.queue.shift()!;
+			await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text: t }], timestamp: Date.now() } });
+			const controller = new AbortController(), second = run(h, t, { signal: controller.signal });
+			await vi.waitFor(() => expect(opened).toBe(true), { timeout: 5000 });
+			await pause(100);
+			const esc = Date.now();
+			controller.abort();
+			const m2 = (await second).message;
+			expect(Date.now() - esc, "AGY's reply to its open prompt ended it, not the 3 s grace").toBeLessThan(1500);
+			expect(m2.stopReason).toBe("aborted");
+			expect(received(h, "session/cancel")).toHaveLength(1);
+			await h.persist(m2); h.state.busy = false; await h.emit("agent_settled", { aborted: true });
+			expect((await finishedTurn(h, "After Esc")).message.stopReason).toBe("stop");
+			expect(launches(h), "the same AGY process carries on").toHaveLength(1);
+		});
 	});
 
 	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-7: a command approved under message 1 that finishes under message 2 is saved once, after dispatch 2, with its approval (%s)", async (_name, flag) => {
@@ -4591,6 +4630,87 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 		const reopened = harness("normal", { root: h.root, acp: "" });
 		await h.close(); await reopened.ready;
 		expect((await finishedTurn(reopened, "After restart")).message.stopReason).toBe("stop");
+	});
+
+	// Review round 2 (Gemini 5): AGY asks a second approval while the first one, which waited for Tom's message, is still open.
+	it("A21.15-7: two approvals AGY asks 0.3 s apart in the moment after the handover: both open below Tom's message, and the message reaches AGY once, after both answers", async () => {
+		let dialogs = 0;
+		const h: Harness = harness("normal", { acp: "", presentApproval: async () => { dialogs++; await pause(800); return "accept"; } });
+		const r = await running(h, "[steer-approval] askAt=600 second=300 Go");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("Go on");
+		const asked = () => h.logs().some(x => x.out?.method === "session/request_permission");
+		const second = await r.next(() => vi.waitFor(() => expect(asked()).toBe(true), { timeout: 5000 }));
+		expect(dialogs).toBe(2);
+		expect(h.logs().filter(x => x.permissionReply).map(x => x.permissionReply)).toEqual([{ outcome: { outcome: "selected", optionId: "allow" } }, { outcome: { outcome: "selected", optionId: "allow" } }]);
+		expect(shown(second.message)).toBe("Got: Go on");
+		expect(second.message.stopReason).toBe("stop");
+		await r.end(second.message);
+	});
+
+	// Review round 2 (Gemini 7): Pi is busy for longer than the wake's wait when it would show a turn nobody took over, and AGY doesn't answer the stop.
+	it("A21.15-9: a turn nobody took over that Pi can't show within the wake's wait, with its prompt still open: Pi stops AGY, and retires it when AGY doesn't reply within 3 s", async () => {
+		const h = harness("normal", { acp: "cancel-timeout", wakeAttachMs: 300 });
+		const r = await running(h, "[steer-silent] ms=8000 Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0; // Alt+Up in the moment between two messages
+		await h.persist(m1);
+		await h.emit("agent_settled", { aborted: false }); // Pi is still busy (state.busy) for a reason that is not a run
+		await vi.waitFor(() => expect(received(h, "session/cancel").length).toBeGreaterThan(0), { timeout: 2000 });
+		await pause(3500);
+		expect(received(h, "session/cancel"), "AGY is told to stop once").toHaveLength(1);
+		expect(h.ctx.ui.notify).toHaveBeenCalledWith(ACP_COPY.cancelTimeout, "warning");
+		expect(h.sent.filter(x => x.message.customType === AGY_WAKE_GONE), "no line saying the chat continues").toEqual([]);
+		h.state.busy = false;
+		expect((await run(h, "Next one")).message.stopReason, "the conversation is over, as after any cancel timeout").toBe("error");
+		expect(received(h, "session/prompt")).toHaveLength(1);
+	});
+
+	// Review round 2 (Gemini 9): the link breaks while Esc in the moment between two messages waits for AGY's reply.
+	it("A21.15-8: Esc between two messages, then AGY's link breaks before it replies: a message typed meanwhile is not held for 3 s, and no line says AGY didn't stop in time", async () => {
+		const h = harness("normal", { acp: "die-on-cancel" });
+		const r = await running(h, "[steer-silent] ms=8000 Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: true });
+		const typed = Date.now();
+		await h.emit("input", { text: "Next", source: "interactive" });
+		expect(Date.now() - typed, "let go once the link broke").toBeLessThan(1500);
+		await pause(3000);
+		expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(ACP_COPY.cancelTimeout, "warning");
+	});
+
+	// Review round 2 (Opus 3, Gemini 2): AGY itself refuses the message that would take the turn over, so the turn stays released.
+	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-16: a command approved under message 1, then a message with an image AGY refuses: the command's record keeps its name, command and approval when it finishes in AGY's work that follows (%s)", async (_name, flag) => {
+		const h: Harness = harness("normal", { acp: "", wakeQuietMs: 200, presentApproval: async () => "accept" });
+		const r = await running(h, `[steer-command] perm refimg ${flag} ms=2500 Run it`);
+		await vi.waitFor(() => expect(h.logs().some(x => x.permissionReply)).toBe(true), { timeout: 10000 });
+		await pause(400);
+		await r.enter("Look");
+		const m1 = await r.first;
+		await h.emit("message_end", { message: m1 }); h.append({ type: "message", message: m1 }); await h.emit("turn_end", { message: m1, toolResults: [] });
+		const t = r.queue.shift()!;
+		const content = [{ type: "text", text: t }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }];
+		await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+		const refused = await run(h, t, {}, { content });
+		expect(shown(refused.message)).toContain("AGY refused this message:");
+		await r.end(refused.message);
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		const call = h.sent[0]!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const wake = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+		for await (const _ of wake) { /* drain */ }
+		await h.persist(await wake.result());
+		const acts = recordsOf(h, AGY_ACP_ACTIVITY).filter(a => a.data.toolCallId === "call_steer_1");
+		expect(acts).toHaveLength(1);
+		expect(acts[0].data).toMatchObject({ name: "run_command", command: { text: "sleep 5 && echo one" }, approval: { reply: "allow_once", reason: "user" } });
 	});
 
 	it("A21.15-10: an approval AGY asks in the moment after a message Pi refuses shows in AGY's work that follows, and its answer reaches AGY", async () => {
