@@ -1122,11 +1122,11 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 		});
 	});
 
-	it("refuses a prompt while a wake runs, and a second attach", async () => {
+	it("refuses a prompt while an attached wake runs, and a second attach", async () => {
 		const { owner, n } = await prompted("", "wake");
 		await vi.waitFor(() => expect(n.count).toBe(1), { timeout: 10000 });
-		await expect(owner.prompt("typed", collect().handlers)).rejects.toBeInstanceOf(AcpLostError);
 		const first = owner.attachWake(collect().handlers, { quietMs: QUIET });
+		await expect(owner.prompt("typed", collect().handlers)).rejects.toBeInstanceOf(AcpLostError);
 		await expect(owner.attachWake(collect().handlers, { quietMs: QUIET })).rejects.toBeInstanceOf(AcpLostError);
 		await first;
 	});
