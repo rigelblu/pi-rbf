@@ -476,7 +476,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const acpHeld: HeldInput[] = [];
 		// The messages Pi may be holding, by key: every typed message starts both from zero when Pi holds none, a user message's `message_start` takes one off, Enter first. `acpLastKey` is the key of the message Pi
 		// handed over last. Extensions can't read Pi's queue; they can ask whether anything waits (`hasPendingMessages`).
-		let acpEnter = 0, acpFollow = 0, acpLastKey: "enter" | "followUp" = "enter";
+		let acpEnter = 0, acpFollow = 0, acpLastKey: "enter" | "followUp" = "enter", acpCountInFlight: ReturnType<typeof setInterval> | undefined;
+		// A counted message can still be in an input handler loaded after this one; a reset then would wipe its count. It is in flight until Pi first reports it waiting.
+		const COUNT_IN_FLIGHT_MS = 1000, COUNT_IN_FLIGHT_CHECK_MS = 25;
+		const endCountInFlight = () => { if (acpCountInFlight) clearInterval(acpCountInFlight); acpCountInFlight = undefined; };
 		/** A message typed while Pi was idle, held, and sent again as an Enter message once AGY's call is live: its own `input` event skips the hold's queue once. */
 		let acpResend: { text: string; timer: ReturnType<typeof setTimeout> } | undefined;
 		const RESEND_WAIT_MS = 1000;
@@ -944,7 +947,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			catch { dropHeldInputs(); }
 		}
-		const countKey = (key: "enter" | "followUp") => { if (key === "followUp") acpFollow++; else acpEnter++; };
+		const countKey = (key: "enter" | "followUp") => {
+			if (key === "followUp") acpFollow++; else acpEnter++;
+			endCountInFlight();
+			const until = Date.now() + COUNT_IN_FLIGHT_MS;
+			acpCountInFlight = setInterval(() => { if (Date.now() >= until || (ctx && piHolds(ctx))) endCountInFlight(); }, COUNT_IN_FLIGHT_CHECK_MS);
+			acpCountInFlight.unref?.();
+		};
 		const piHolds = (c: ExtensionContext) => { try { return typeof c.hasPendingMessages === "function" && c.hasPendingMessages(); } catch { return false; } };
 		function watchHandOver(check: (() => void) | undefined) {
 			acpHandOver = check;
@@ -1667,7 +1676,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 			}
 			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpLeavingUntil = 0; acpCallSignal = undefined; acpIdleRelease = undefined;
-			acpEnter = 0; acpFollow = 0; acpLastKey = "enter"; acpStopping = false; dropCarried(); watchHandOver(undefined);
+			acpEnter = 0; acpFollow = 0; endCountInFlight(); acpLastKey = "enter"; acpStopping = false; dropCarried(); watchHandOver(undefined);
 			if (acpResend) { clearTimeout(acpResend.timer); acpResend = undefined; }
 			policyFile = pi.getFlag("agy-settings");
 			try {
@@ -1704,7 +1713,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const typed = event.source === "interactive" || event.source === "rpc";
 			const resend = event.source === "extension" && acpResend?.text === event.text ? acpResend : undefined;
 			if (resend) { clearTimeout(resend.timer); acpResend = undefined; }
-			if (typed && !piHolds(c)) { acpEnter = 0; acpFollow = 0; }
+			if (typed && !piHolds(c) && !acpCountInFlight) { acpEnter = 0; acpFollow = 0; }
 			// A held message is counted when the hold lets it go; an extension's message never is, and a re-sent one was counted when it was let go.
 			let counted = !typed;
 			try {
