@@ -491,7 +491,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
 		const acpCarried = new Map<string, LiveTool>();
 		/** Esc in the moment between two messages: AGY is being stopped, and a message typed meanwhile waits for it. */
-		let acpStopping = false;
+		let acpStopping = false, acpStop: Promise<boolean> | undefined;
 		let acpCalled = false, acpRunOpen = false, acpLeavingUntil = 0, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
 		const HELD_RECHECK_MS = 50, IDLE_RELEASE_WAIT_MS = 2000;
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
@@ -970,19 +970,21 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try { if (ctx?.mode === "tui") ctx.ui.setWidget("rbf-agy-activity", undefined); } catch { }
 		}
 		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. True only when AGY replied. */
-		async function stopReleasedTurn(o: AcpOwner): Promise<boolean> {
+		function stopReleasedTurn(o: AcpOwner): Promise<boolean> {
 			acpStopping = true;
-			try {
-				const outcome = await o.stopReleased(options.cancelGraceMs ?? 3000);
-				if (outcome === "stopped") return true;
-				if (outcome === "timeout" && o === acpOwner) {
-					await retireAcp(o, false);
-					notice(ACP_COPY.cancelTimeout);
+			return acpStop = (async () => {
+				try {
+					const outcome = await o.stopReleased(options.cancelGraceMs ?? 3000);
+					if (outcome === "stopped") return true;
+					if (outcome === "timeout" && o === acpOwner) {
+						await retireAcp(o, false);
+						notice(ACP_COPY.cancelTimeout);
+					}
+					return false;
 				}
-				return false;
-			}
-			catch { return false; /* a lost owner is retired by its own handler */ }
-			finally { acpStopping = false; dropCarried(); }
+				catch { return false; /* a lost owner is retired by its own handler */ }
+				finally { acpStopping = false; acpStop = undefined; dropCarried(); }
+			})();
 		}
 		/** Looks again at a deferred wake: sends its marker once Pi is idle and no typed prompt is being checked, gives it up when it can no longer be shown. Runs every WAKE_RECHECK_MS while one waits, and when the hold times out. */
 		function pumpWake() {
@@ -1297,6 +1299,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const runWake = async (admission?: string) => {
 				const o = acpOwner, markerOwner = acpWakeMarkerOwner;
 				acpWakeMarkerOwner = undefined;
+				// The wake's wait ran out before this run started, with a prompt still open: Pi is stopping AGY, and this run ends as a gone wake once it has.
+				if (o && o === markerOwner && o.state === "released" && acpStop) await acpStop;
 				// A marker this provider sent whose wake the owner then gave up on (its 15 s attach timer ran out first): AGY's frames are gone, so the run has nothing to show. It still saves the wake, so the chain holds.
 				const gone = !!o && o === markerOwner && !o.waking && o.state === "idle";
 				if (!o || (!o.waking && !gone) || acpActive || acpAwaiting) throw new Error(AGY_COPY.ended);

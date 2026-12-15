@@ -4701,6 +4701,34 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 		expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(ACP_COPY.cancelTimeout, "warning");
 	});
 
+	it("A21.15-9: the run for AGY's work after a handover starts only after the wake's wait ran out, while Pi stops AGY: it ends as a stopped wake, saved, and the next message reaches AGY", async () => {
+		const h = harness("normal", { acp: "", wakeAttachMs: 300 });
+		const r = await running(h, "[steer-cancel] Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0; // Alt+Up in the moment between two messages
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		const call = h.sent[0]!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		h.state.busy = true;
+		await pause(500); // the marker run's start hooks outlast the wake's wait; AGY takes 1.8 s to answer the stop
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const wake = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+		for await (const _ of wake) { /* drain */ }
+		const shownWake = await wake.result();
+		expect(shownWake.errorMessage).toBe(ACP_COPY.wakeGone);
+		await h.persist(shownWake);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		expect(recordsOf(h, AGY_ACP_WAKE), "the wake is saved, so the chain holds").toHaveLength(1);
+		await pause(2000);
+		expect((await run(h, "Next one")).message.stopReason).toBe("stop");
+	});
+
 	it("A21.15-9: a turn nobody took over that Pi can't show within the wake's wait, and AGY's link breaks as Pi stops it: no line says the chat continues", async () => {
 		const h = harness("normal", { acp: "die-on-cancel", wakeAttachMs: 300 });
 		const r = await running(h, "[steer-silent] ms=8000 Run it");
