@@ -1160,6 +1160,26 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 
 // pi-21.15.2: a turn the owner let go (`release()`) that no message took over. Pi shows it as a wake on its prompt's reply; closing the owner first is a stop in the middle of a turn.
 describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
+	// Review round 2 (Opus, unproven): a released wake has no prompt to reply to, so its quiet time ends it; Tom's slow answer to its approval is not quiet.
+	it("A21.15-10: a released wake whose approval Tom answers slowly under the next message, which AGY then refuses: AGY still counts as working", async () => {
+		const f = fake(""), allow = { outcome: { outcome: "selected", optionId: "allow" } };
+		const owner = await f.open([], { permission: async () => { await new Promise(r => setTimeout(r, 600)); return allow; } });
+		owner.releasedQuietMs = 200;
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[steer-wake] perm refimg gap=100 ms=3000 go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		expect(owner.release()).toBe(true);
+		expect(await shown).toMatchObject({ ended: "released" });
+		await vi.waitFor(() => expect(f.rows().some(r => r.out?.method === "session/request_permission")).toBe(true), { timeout: 5000 });
+		const look = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }] as AcpPromptBlock[];
+		await expect(owner.prompt(look, collect().handlers)).rejects.toMatchObject({ code: -32602 });
+		await new Promise(r => setTimeout(r, 100));
+		expect(owner.state).toBe("released");
+		expect(owner.working, "AGY runs the command it just got approval for").toBe(true);
+	});
+
 	it("A21.15-9: quitting Pi while a released turn is shown, with its prompt still open, is not a clean stop", async () => {
 		const f = fake(""), owner = await f.open([]);
 		let woke = 0;

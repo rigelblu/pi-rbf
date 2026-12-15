@@ -579,6 +579,22 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 			expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
 		}, 60000);
 
+		// Review round 2 (Gemini 6): AGY refuses the message only after Esc's session/cancel went out, while its earlier prompt is still open.
+		it("A21.15-8: Esc after an image message went out and before AGY refuses it still waits for AGY's reply to its open prompt: with none in 3 s, AGY is stopped", async () => {
+			const p = profile("steer-8-refused"), pi = new Pi(p, { PI213_ACP_MODE: "cancel-timeout" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-refused] refdelay=500 ms=8000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "With a picture", streamingBehavior: "steer", images: [{ type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }] });
+			await reached(p, "With a picture");
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			await sleep(4000);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toHaveLength(1);
+			expect(p.acp().filter(r => r.in?.method === "session/close").length + p.acp().filter(r => r.eof).length, "AGY was stopped after 3 s").toBeGreaterThan(0);
+			expect(answers(p).at(-1)!.error).toContain("AGY did not stop within 3 seconds");
+		}, 60000);
+
 		it.each([["AGY replies", "", 1], ["AGY never replies", "cancel-timeout", 0]])("A21.15-8: Esc between the two messages, before the second is sent, stops AGY once and sends nothing else (%s)", async (_name, mode, replies) => {
 			const p = profile("steer-8-gap"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500", PI213_ACP_MODE: mode });
 			await pi.ready();
@@ -709,6 +725,36 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 			await followed(p, pi, "AGY refused this message:", 2, "agy");
 			expect(p.prompts()).toEqual(["[steer-refused] ms=4000 Run it", text, "Next one"]);
 			if (!text.includes("noframes")) expect(toolFrames(p, "call_silent").filter(f => f.rawOutput?.output?.startsWith("tick"))).toHaveLength(2);
+		}, 60000);
+
+		// Review round 2 (Opus 3, Gemini 2): AGY's own refusal leaves the turn released, so the command message 1 handed over still belongs to it.
+		it("A21.15-16: a command that crosses an image AGY refuses keeps its name and command in its record, also with a closing frame that has only its id", async () => {
+			const p = profile("steer-10-carried"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] refimg idonly ms=2500 Run it" });
+			await pi.waitFor(x => started(x));
+			await sleep(400);
+			pi.fire({ type: "prompt", message: "Look", streamingBehavior: "steer", images: [{ type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }] });
+			await pi.settled(2);
+			await quiet(pi);
+			expect(answers(p).find(a => a.text === "" && a.error?.startsWith("AGY refused this message:")), "AGY refused the image").toBeDefined();
+			const acts = lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-activity/v1" && e.data.toolCallId === "call_steer_1");
+			expect(acts).toHaveLength(1);
+			expect(acts[0].data).toMatchObject({ name: "run_command", state: "completed", command: { text: "sleep 5 && echo one" } });
+		}, 60000);
+
+		// Review round 2 (Gemini 4): AGY's reply to the earlier prompt crosses the image message, and AGY refuses the image after it.
+		it("A21.15-10: AGY finishes its turn just as it refuses an image: an Alt+Enter message behind it is sent, not refused as still working", async () => {
+			const p = profile("steer-10-endfirst"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-refused] endfirst ms=6000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Then push it", streamingBehavior: "followUp" });
+			await sleep(100);
+			pi.fire({ type: "prompt", message: "With a picture", streamingBehavior: "steer", images: [{ type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }] });
+			await reached(p, "Then push it", 15000);
+			await quiet(pi);
+			expect(answers(p).map(a => a.error).filter(Boolean)).toEqual([expect.stringContaining("AGY refused this message:")]);
 		}, 60000);
 
 		it("A21.15-10: an Alt+Enter message waiting behind the refused one is refused with the still-working line, and AGY never gets it", async () => {
@@ -904,6 +950,21 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 			await pi.close();
 			await reopens(p);
 		}, 90000);
+
+		// Review round 2 (Opus, unproven): AGY starts talking by itself between message 1's end and the Alt+Enter message's provider call.
+		it("A21.15-12: an Alt+Enter message Pi hands over just after AGY started talking by itself never reaches AGY mid-work", async () => {
+			const p = profile("steer-12-follow-gap"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-wake] gap=100 ms=3000 Start it" });
+			await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+			pi.fire({ type: "prompt", message: "Afterwards", streamingBehavior: "followUp" });
+			const commandEnded = () => index(p.acp(), r => r.out?.params?.update?.toolCallId === "call_after" && r.out.params.update.status === "completed") >= 0;
+			for (const until = Date.now() + 15000; !commandEnded() && Date.now() < until;) await sleep(50);
+			await quiet(pi);
+			const after = index(p.acp(), r => r.out?.params?.update?.toolCallId === "call_after" && r.out.params.update.status === "completed"), at = promptAt(p, "Afterwards");
+			expect(at < 0 || at > after, "not sent while AGY's second command ran").toBe(true);
+			expect(answers(p).some(a => a.error === "AGY is still working. Your message was not sent. Send it again when AGY finishes.")).toBe(true);
+		}, 60000);
 
 		it("A21.15-12: an Alt+Enter message waits for the wake's 3 s of silence", async () => {
 			const p = profile("steer-12-follow"), pi = new Pi(p);
