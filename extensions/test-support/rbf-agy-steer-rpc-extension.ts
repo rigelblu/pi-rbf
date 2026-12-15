@@ -1,4 +1,4 @@
-// Loader for the real-Pi RPC tests of pi-21.15.1. It is the ACP host probe with these changes: every handler the provider registers gets a ctx whose `mode` is "tui" (the provider refuses outside the terminal, and RPC
+// Loader for the real-Pi RPC tests of pi-21.15. It is the ACP host probe with these changes: every handler the provider registers gets a ctx whose `mode` is "tui" (the provider refuses outside the terminal, and RPC
 // mode is the only way to drive Pi 1.9.1 here), `PI2115_START_DELAY_MS` makes every run's `before_agent_start` take that long, so a run stays "starting" while a second message arrives, and `PI2115_SLOW_INPUT_MS` adds a slow `input` handler after the provider's.
 // With `PI2115_IMAGES=1` it also loads rbf-image-short-text.ts after the provider, as the real folder does, over a simulated editor: RPC's `getEditorText` always returns "", so ctx.ui reads and writes `editorText` here.
 // The commands `/editor-set <text>`, `/editor-clear` and `/paste-image <file>` stand for Tom typing, submitting and pasting; the chip a paste allocates is reported as the notice `PASTED <chip>`.
@@ -24,7 +24,13 @@ export default function steerRpcHost(pi: ExtensionAPI) {
 	// `PI2115_SLOW_SETTLED_MS` and `PI2115_SLOW_AGENT_START_MS`: another extension that takes that long over the event, before the provider sees `agent_settled` and after it sees `agent_start`.
 	const slow = (event: "agent_settled" | "agent_start", ms: number) => { if (ms > 0) (pi.on as any)(event, () => new Promise(resolve => setTimeout(resolve, ms))); };
 	slow("agent_settled", Number(process.env.PI2115_SLOW_SETTLED_MS ?? 0));
+	// `PI2115_SLOW_INPUT_BEFORE_MS`: an `input` handler that loads before the provider's and takes that long, so a message the provider sends again reaches its handler that much later.
+	const slowInputBefore = Number(process.env.PI2115_SLOW_INPUT_BEFORE_MS ?? 0);
+	if (slowInputBefore > 0) pi.on("input", async () => { await new Promise(resolve => setTimeout(resolve, slowInputBefore)); });
 	probe(wrapped(pi));
+	// `PI2115_SLOW_TURN_END_MS`: a `turn_end` handler that takes that long, so Pi's run stays open after a provider message ends and before Pi looks at its queue.
+	const slowTurnEnd = Number(process.env.PI2115_SLOW_TURN_END_MS ?? 0);
+	if (slowTurnEnd > 0) pi.on("turn_end", async () => { await new Promise(resolve => setTimeout(resolve, slowTurnEnd)); });
 	slow("agent_start", Number(process.env.PI2115_SLOW_AGENT_START_MS ?? 0));
 	const delay = Number(process.env.PI2115_START_DELAY_MS ?? 0);
 	if (delay > 0) pi.on("before_agent_start", async () => { await new Promise(resolve => setTimeout(resolve, delay)); });

@@ -41,8 +41,8 @@ class Pi {
 	private next = 1;
 	private pending = new Map<string, (response: any) => void>();
 	stderr = "";
-	constructor(p: Profile, env: Record<string, string> = {}, session?: string) {
-		const flags = ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-builtin-tools"];
+	constructor(p: Profile, env: Record<string, string> = {}, session?: string, extra: string[] = []) {
+		const flags = ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-builtin-tools", ...extra];
 		this.child = spawn(HOST, ["--mode", "rpc", ...flags, "-e", join(ROOT, "extensions/test-support/rbf-agy-steer-rpc-extension.ts"), "--session-dir", p.sessions, ...(session ? ["--session", session] : [])], {
 			cwd: p.cwd, env: { ...process.env, PI_CODING_AGENT_DIR: p.agent, HOME: p.home, PI_TELEMETRY: "0", PI213_OFFLINE_ROOT: p.root, PI214_OFFLINE_ROOT: p.root, ...env },
 		});
@@ -164,11 +164,12 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		pi.fire({ type: "prompt", message: "Steer C", streamingBehavior: "steer" });
 		await pi.settled(1);
 		expect(p.prompts()).toEqual(["[steer-background] First", "Steer C", "Follow-up B"]);
-		// The 4500 ms depends on the fake's 5 s turn in `steer-background` (agy-acp-fake.cjs). Nothing left Pi before AGY's 5 s were up (the dispatch record is written just before its prompt is sent), and the second prompt came after the reply to the first.
+		// The 4500 ms depends on the fake's 5 s turn in `steer-background` (agy-acp-fake.cjs). The Enter message reached AGY mid-turn (pi-21.15.2); the Alt+Enter one left Pi only after AGY's 5 s were up (the dispatch
+		// record is written just before its prompt is sent), and after the reply that ended AGY's turn.
 		const dispatches = lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-dispatch/v1");
-		expect(Date.parse(dispatches[1].timestamp) - start.t).toBeGreaterThanOrEqual(4500);
-		const rows = p.acp(), first = rows.find(r => r.in?.method === "session/prompt")!.in.id;
-		expect(index(rows, r => r.out?.id === first && r.out.result?.stopReason === "end_turn")).toBeLessThan(index(rows, r => r.in?.params?.prompt?.[0]?.text === "Steer C"));
+		expect(Date.parse(dispatches[1].timestamp) - start.t, "Enter went mid-turn").toBeLessThan(4500);
+		expect(Date.parse(dispatches[2].timestamp) - start.t).toBeGreaterThanOrEqual(4500);
+		expect(replyTo(p, "Steer C"), "Alt+Enter went out after the reply that ended AGY's turn").toBeLessThan(promptAt(p, "Follow-up B"));
 		expect(saved(p)).toEqual(["user", "dispatch", "answer", "completion", "user", "dispatch", "answer", "completion", "user", "dispatch", "answer", "completion"]);
 	}, 90000);
 
@@ -234,7 +235,7 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		expect((await pi.send({ type: "get_state" })).data.pendingMessageCount).toBe(0);
 	}, 90000);
 
-	it("A21.15-3: C typed with no key marker, as the terminal sends it when Pi is idle, while B's run is starting, gets no error and goes out after B, on its own", async () => {
+	it("A21.15-3: C typed with no key marker, as the terminal sends it when Pi is idle, while B's run is starting, gets no error and goes out after B, on its own (mid-turn since pi-21.15.2: A21.15-18)", async () => {
 		const p = profile("steer-3-plain"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000" });
 		await pi.ready();
 		pi.fire({ type: "prompt", message: "[steer-cancel] A" });
@@ -248,8 +249,7 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 		await reached(p, "C typed idle");
 		await quiet(pi);
 		expect(p.prompts()).toEqual(["[steer-cancel] A", "[steer-background] B", "C typed idle"]);
-		const rows = p.acp(), at = (text: string) => index(rows, r => r.in?.params?.prompt?.[0]?.text === text);
-		expect(index(rows, r => r.out?.id === rows[at("[steer-background] B")].in.id && r.out.result?.stopReason === "end_turn"), "C went out after B's reply").toBeLessThan(at("C typed idle"));
+		expect(saved(p).filter(row => row === "user"), "C was sent once").toHaveLength(3);
 	}, 90000);
 
 	it("A21.15-3: B and C typed while AGY is stopping, then Esc again while B's run is starting: C is back in the editor and never reaches AGY", async () => {
@@ -490,6 +490,585 @@ describe("pi-21.15.1 in real Pi (RPC), with the fake ACP server", () => {
 			await reached(p, "B with [Image #1]");
 			await quiet(pi);
 			expect(imagesOf(p, "B with [Image #1]")).toEqual(["40x30"]);
+		}, 90000);
+	});
+});
+
+/** The assistant messages of the saved chat, in order: what each showed and how it ended. */
+const answers = (p: Profile) => lines(p.sessionFile()).filter(e => e.type === "message" && e.message.role === "assistant").map(e => ({ text: e.message.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join(""), stop: e.message.stopReason as string, error: e.message.errorMessage as string | undefined, model: e.message.model as string, usage: e.message.usage }));
+/** Every row the fake wrote for a frame it sent, as the update it carried or the request or reply it was. */
+const outs = (p: Profile) => p.acp().filter(r => r.out).map(r => r.out);
+const toolFrames = (p: Profile, toolCallId: string) => outs(p).filter(o => o.params?.update?.toolCallId === toolCallId).map(o => o.params.update);
+/** Pi's own record of each provider call, with the time it went out. */
+const providerCalls = (p: Profile) => existsSync(join(p.root, "host.jsonl")) ? lines(join(p.root, "host.jsonl")).filter(r => r.event === "provider_call") : [];
+const promptAt = (p: Profile, text: string) => index(p.acp(), r => r.in?.method === "session/prompt" && r.in.params.prompt[0].text === text);
+const replyTo = (p: Profile, text: string) => { const rows = p.acp(), at = promptAt(p, text); return at < 0 ? -1 : index(rows, r => r.out?.id === rows[at].in.id && (r.out.result || r.out.error)); };
+const busy = async (pi: Pi) => (await pi.send({ type: "get_state" })).data.isStreaming as boolean;
+
+describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
+	it("A21.15-4: Enter during a command reaches AGY within 0.5 s, message 1 ends with AGY's text so far, and AGY's answer shows under Tom's message", async () => {
+		const p = profile("steer-4"), pi = new Pi(p);
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-command] ms=3000 Run the checks" });
+		await pi.waitFor(x => started(x));
+		await sleep(500); // AGY's command runs
+		const enter = Date.now();
+		pi.fire({ type: "prompt", message: "Stop after this one and reply BANANA", streamingBehavior: "steer" });
+		await reached(p, "Stop after this one and reply BANANA");
+		expect(Date.now() - enter, "the second session/prompt left within 0.5 s of Enter").toBeLessThan(500);
+		await pi.settled(1);
+		await quiet(pi);
+		const [first, second] = answers(p);
+		expect(first).toMatchObject({ text: "STARTED", stop: "stop" });
+		expect(second, "the first prompt's end_turn did not end message 2: AGY's answer, 2.5 s later, is in it").toMatchObject({ text: "Got: Stop after this one and reply BANANA", stop: "stop" });
+		expect(saved(p)).toEqual(["user", "dispatch", "answer", "completion", "user", "dispatch", "answer", "completion"]);
+		expect(toolFrames(p, "call_steer_2"), "AGY started nothing of its old plan").toEqual([]);
+		const rows = p.acp(), firstId = rows.find(r => r.in?.method === "session/prompt")!.in.id;
+		expect(index(rows, r => r.out?.id === firstId && r.out.result?.stopReason === "end_turn"), "the first prompt was closed when AGY took the second").toBeGreaterThan(promptAt(p, "Stop after this one and reply BANANA"));
+	}, 90000);
+	it("A21.15-5: Enter with only background work left goes at once, its answer shows under it, and so does the background result that comes later", async () => {
+		const p = profile("steer-5"), pi = new Pi(p);
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-background] Start the job" });
+		const start = await pi.waitFor(x => started(x));
+		await sleep(1000);
+		const enter = Date.now();
+		pi.fire({ type: "prompt", message: "How is it going?", streamingBehavior: "steer" });
+		await reached(p, "How is it going?");
+		expect(Date.now() - enter).toBeLessThan(500);
+		expect(Date.now() - start.t, "AGY's turn was still open").toBeLessThan(4000);
+		await pi.settled(1);
+		await quiet(pi);
+		expect(answers(p).map(a => a.text)).toEqual(["STARTED", "Got: How is it going?Background finished."]);
+		expect(saved(p)).toEqual(["user", "dispatch", "answer", "completion", "user", "dispatch", "answer", "completion"]);
+	}, 90000);
+
+	describe("A21.15-8: Esc", () => {
+		it("A21.15-8: Esc with a message waiting stops AGY once, gives the message back and sends nothing else", async () => {
+			const p = profile("steer-8-waiting"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-text] Write it out" });
+			await pi.waitFor(x => x.type === "message_update" && x.assistantMessageEvent?.type === "text_delta" && String(x.assistantMessageEvent.delta).startsWith("p4"));
+			pi.fire({ type: "prompt", message: "Shorter, please", streamingBehavior: "steer" });
+			await sleep(200);
+			const queue = (await pi.send({ type: "clear_queue" })).data; // Esc in the terminal: the queue goes back to the editor
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			await quiet(pi);
+			expect(queue.steering).toEqual(["Shorter, please"]);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toHaveLength(1);
+			expect(p.prompts()).toEqual(["[steer-text] Write it out"]);
+		}, 60000);
+
+		it("A21.15-8: Esc after AGY has the second message stops AGY once, message 2 reads `AGY request cancelled.`, and the next message works", async () => {
+			const p = profile("steer-8-after"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-cancel] Work on it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Also this", streamingBehavior: "steer" });
+			await reached(p, "Also this");
+			await pi.waitFor(x => x.type === "message_update" && String(x.assistantMessageEvent?.delta ?? "").includes("Got: Also this"));
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			await quiet(pi);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toHaveLength(1);
+			expect(answers(p).at(-1)).toMatchObject({ text: "Got: Also this", stop: "aborted" });
+			expect(answers(p).at(-1)!.error).toContain("AGY request cancelled.");
+			await pi.send({ type: "prompt", message: "Next one" });
+			await pi.settled(2);
+			expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+		}, 60000);
+
+		it.each([["AGY replies", "", 1], ["AGY never replies", "cancel-timeout", 0]])("A21.15-8: Esc between the two messages, before the second is sent, stops AGY once and sends nothing else (%s)", async (_name, mode, replies) => {
+			const p = profile("steer-8-gap"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500", PI213_ACP_MODE: mode });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=6000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Not sent", streamingBehavior: "steer" });
+			await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+			const queue = (await pi.send({ type: "clear_queue" })).data;
+			pi.fire({ type: "abort" });
+			await pi.settled(1);
+			expect(queue.steering).toEqual(["Not sent"]);
+			await sleep(3500);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toHaveLength(1);
+			expect(p.prompts()).toEqual(["[steer-command] ms=6000 Run it"]);
+			const firstId = p.acp().find(r => r.in?.method === "session/prompt")!.in.id;
+			expect(p.acp().filter(r => r.out?.id === firstId && r.out.result?.stopReason === "cancelled")).toHaveLength(replies);
+			if (replies) {
+				await pi.send({ type: "prompt", message: "Next one" });
+				await reached(p, "Next one");
+				expect(p.acp().filter(r => r.in?.method === "session/close"), "the owner was idle and kept").toEqual([]);
+			}
+			else {
+				expect(p.acp().filter(r => r.in?.method === "session/close").length + p.acp().filter(r => r.eof).length, "AGY was stopped after 3 s").toBeGreaterThan(0);
+				expect(pi.events.some(x => x.e.method === "notify" && x.e.message === "AGY did not stop within 3 seconds, so Pi stopped it. This conversation cannot continue. Use /new to start a new conversation.")).toBe(true);
+			}
+		}, 60000);
+	});
+
+	describe("A21.15-9: nobody takes the turn over", () => {
+		const handOverThenEmpty = async (pi: Pi) => {
+			pi.fire({ type: "prompt", message: "[steer-silent] Run the long one" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Taken back", streamingBehavior: "steer" });
+			await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+			const queue = (await pi.send({ type: "clear_queue" })).data; // Alt+Up in the moment between two messages
+			expect(queue.steering).toEqual(["Taken back"]);
+		};
+
+		it("A21.15-9: Pi is busy again at once and stays busy until AGY's own reply, showing its work once as `AGY continued on its own.`", async () => {
+			const p = profile("steer-9"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "800" });
+			await pi.ready();
+			await handOverThenEmpty(pi);
+			const settled = await pi.waitFor(x => x.type === "agent_settled");
+			const again = await pi.waitFor(x => x.type === "agent_start", 5000, pi.events.indexOf(settled));
+			expect(again.t - settled.t, "busy again within 0.2 s").toBeLessThan(200);
+			let idleSeen = false;
+			while (!p.acp().some(r => r.out?.result?.stopReason === "end_turn")) { if (!(await busy(pi))) idleSeen = true; await sleep(200); }
+			expect(idleSeen, "busy until AGY's reply").toBe(false);
+			await pi.settled(2);
+			await quiet(pi);
+			const entries = lines(p.sessionFile());
+			expect(entries.filter(e => e.type === "custom_message" && e.customType === "rbf-agy-wake").map(e => e.content)).toEqual(["AGY continued on its own."]);
+			expect(answers(p).map(a => a.text)).toEqual(["STARTED", "Silent command finished."]);
+			expect(entries.filter(e => e.customType === "rbf-agy-acp-activity/v1" && e.data.toolCallId === "call_silent"), "the command's record, once, under the wake").toHaveLength(1);
+			expect(p.prompts()).toEqual(["[steer-silent] Run the long one"]);
+		}, 60000);
+
+		it("A21.15-9: Esc in the run that shows it sends session/cancel", async () => {
+			const p = profile("steer-9-esc"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "800" });
+			await pi.ready();
+			await handOverThenEmpty(pi);
+			await pi.settled(1);
+			await sleep(4000);
+			pi.fire({ type: "abort" });
+			await pi.settled(2);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toHaveLength(1);
+		}, 60000);
+
+		// Pi's RPC mode stops the run before it quits, so AGY's reply to session/cancel comes first; quitting with the prompt still open is agy-acp-session.test.ts's A21.15-9 case.
+		it("A21.15-9: quitting Pi in the run that shows it records that run as cancelled, not finished", async () => {
+			const p = profile("steer-9-quit"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "800" });
+			await pi.ready();
+			await handOverThenEmpty(pi);
+			await pi.settled(1);
+			await sleep(4000);
+			await pi.close();
+			const completions = lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-completion/v1").map(e => e.data.outcome);
+			expect(completions).toEqual(["stop", "cancelled"]);
+			expect(answers(p).at(-1)).toMatchObject({ stop: "aborted" });
+		}, 60000);
+	});
+
+	describe("A21.15-10: a message AGY can't take", () => {
+		const followed = async (p: Profile, pi: Pi, line: string, runs: number, refusedBy: "pi" | "agy" = "pi") => {
+			await pi.settled(runs);
+			await quiet(pi);
+			const all = answers(p);
+			const refused = all.find(a => a.error?.startsWith(line));
+			expect(refused, `the refusal reads: ${line}`).toBeDefined();
+			expect(refused!.text, "no old output in the refused message").toBe("");
+			expect(saved(p), "today's record: a refusal record, or for AGY's own refusal a completion").toEqual(expect.arrayContaining([refusedBy === "agy" ? "answer:error" : "refusal"]));
+			if (refusedBy === "agy") expect(lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-completion/v1").map(e => e.data.outcome)).toContain("refusal");
+			const entries = lines(p.sessionFile());
+			expect(entries.filter(e => e.type === "custom_message" && e.customType === "rbf-agy-wake")).toHaveLength(1);
+			expect(all.at(-1)!.text, "AGY's work follows under `AGY continued on its own.`").toBe("Silent command finished.");
+			await pi.send({ type: "prompt", message: "Next one" });
+			await reached(p, "Next one");
+			await quiet(pi);
+			expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+		};
+
+		it("A21.15-10: `/goal x`, with goal on AGY's command list, shows today's line and AGY's work follows", async () => {
+			const p = profile("steer-10-goal"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-silent] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "/goal x", streamingBehavior: "steer" });
+			await followed(p, pi, "AGY would run /goal as its own command.", 2);
+			expect(p.prompts()).toEqual(["[steer-silent] ms=4000 Run it", "Next one"]);
+		}, 60000);
+
+		it("A21.15-10: a message over 256 KiB shows today's line and AGY's work follows", async () => {
+			const p = profile("steer-10-big"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-silent] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "x".repeat(270 * 1024), streamingBehavior: "steer" });
+			await followed(p, pi, "AGY needs nonempty text of at most 256 KiB.", 2);
+			expect(p.prompts()).toEqual(["[steer-silent] ms=4000 Run it", "Next one"]);
+		}, 60000);
+
+		it.each([["after two frames of the old command", "With a picture"], ["with no frames", "With a picture noframes"]])("A21.15-10: an image AGY refuses with -32602 %s shows today's line, and AGY's work follows", async (_name, text) => {
+			const p = profile("steer-10-img"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-refused] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: text, streamingBehavior: "steer", images: [{ type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }] });
+			await followed(p, pi, "AGY refused this message:", 2, "agy");
+			expect(p.prompts()).toEqual(["[steer-refused] ms=4000 Run it", text, "Next one"]);
+			if (!text.includes("noframes")) expect(toolFrames(p, "call_silent").filter(f => f.rawOutput?.output?.startsWith("tick"))).toHaveLength(2);
+		}, 60000);
+
+		it("A21.15-10: an Alt+Enter message waiting behind the refused one is refused with the still-working line, and AGY never gets it", async () => {
+			const p = profile("steer-10-follow"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-silent] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Then push it", streamingBehavior: "followUp" });
+			await sleep(100);
+			pi.fire({ type: "prompt", message: "/goal x", streamingBehavior: "steer" });
+			await pi.settled(2);
+			await quiet(pi);
+			expect(answers(p).map(a => a.error).filter(Boolean)).toEqual([
+				expect.stringContaining("AGY would run /goal as its own command."),
+				"AGY is still working. Your message was not sent. Send it again when AGY finishes.",
+			]);
+			expect(p.prompts()).toEqual(["[steer-silent] ms=4000 Run it"]);
+			expect(answers(p).at(-1)!.text).toBe("Silent command finished.");
+		}, 60000);
+
+		it("A21.15-10: with the settings file changed instead, AGY is stopped and the conversation ends, as before", async () => {
+			const p = profile("steer-10-policy"), file = join(p.root, "agy-settings.json");
+			writeFileSync(file, '{"enableTerminalSandbox":false}', { mode: 0o600 });
+			const pi = new Pi(p, {}, undefined, ["--agy-settings", file]);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-silent] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			writeFileSync(file, '{"enableTerminalSandbox":true}', { mode: 0o600 });
+			pi.fire({ type: "prompt", message: "Go on", streamingBehavior: "steer" });
+			await pi.settled(1);
+			await quiet(pi);
+			expect(answers(p).at(-1)!.error).toContain("AGY session settings changed. Your message was not sent.");
+			expect(p.acp().filter(r => r.in?.method === "session/close").length + p.acp().filter(r => r.eof).length, "AGY was stopped").toBeGreaterThan(0);
+			expect(p.prompts()).toEqual(["[steer-silent] ms=4000 Run it"]);
+		}, 60000);
+	});
+
+	describe("A21.15-11: which message goes when", () => {
+		it("A21.15-11: three Enter messages and one Alt+Enter reach AGY once each, Enter ones first, in the order typed", async () => {
+			const p = profile("steer-11-four"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "E1", streamingBehavior: "steer" });
+			await sleep(150);
+			pi.fire({ type: "prompt", message: "F", streamingBehavior: "followUp" });
+			await sleep(150);
+			pi.fire({ type: "prompt", message: "E2", streamingBehavior: "steer" });
+			await sleep(150);
+			pi.fire({ type: "prompt", message: "E3", streamingBehavior: "steer" });
+			await reached(p, "F");
+			await quiet(pi);
+			expect(p.prompts()).toEqual(["[steer-command] ms=4000 Run it", "E1", "E2", "E3", "F"]);
+			expect(replyTo(p, "E3"), "F waited for the end of AGY's turn").toBeLessThan(promptAt(p, "F"));
+			expect(saved(p).filter(r => r === "completion")).toHaveLength(5);
+		}, 60000);
+
+		it("A21.15-11: with `steer-two`, two Enter messages 0.2 s apart both reach AGY during its command, the first one's answer is empty, and the chat resumes", async () => {
+			const p = profile("steer-11-two"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-two] ms=6000 Run it" });
+			await pi.waitFor(x => started(x));
+			await sleep(500);
+			pi.fire({ type: "prompt", message: "Say PLUM", streamingBehavior: "steer" });
+			await sleep(200);
+			pi.fire({ type: "prompt", message: "Say FIG", streamingBehavior: "steer" });
+			await reached(p, "Say FIG");
+			const done = index(outs(p), o => o.params?.update?.toolCallId === "call_steer_1" && o.params.update.status === "completed");
+			expect(done, "both went before the command finished").toBe(-1);
+			await pi.settled(1);
+			await quiet(pi);
+			const all = answers(p);
+			expect(all.map(a => a.text)).toEqual(["STARTED", "", "Got: Say PLUM | Say FIG"]);
+			expect(all[1].usage.totalTokens, "the message that ended early carries none of message 1's counts").toBe(0);
+			expect(all[0].usage.totalTokens, "message 1 carries AGY's last turnUsage").toBe(29150);
+			await pi.close();
+			const reopened = new Pi(p, {}, p.sessionFile());
+			await reopened.ready();
+			await reopened.send({ type: "prompt", message: "After restart" });
+			await reopened.settled(1);
+			expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+			expect(p.acp().filter(r => r.in?.method === "session/resume")).toHaveLength(1);
+		}, 90000);
+
+		it("A21.15-11: Enter, Alt+Up, then the same text with Alt+Enter waits for the end", async () => {
+			const p = profile("steer-11-back"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-text] Write it out" });
+			await pi.waitFor(x => x.type === "message_update" && String(x.assistantMessageEvent?.delta ?? "").startsWith("p3"));
+			pi.fire({ type: "prompt", message: "Shorter", streamingBehavior: "steer" });
+			await sleep(100);
+			expect((await pi.send({ type: "clear_queue" })).data.steering).toEqual(["Shorter"]);
+			pi.fire({ type: "prompt", message: "Shorter", streamingBehavior: "followUp" });
+			await reached(p, "Shorter");
+			await quiet(pi);
+			expect(replyTo(p, "[steer-text] Write it out")).toBeLessThan(promptAt(p, "Shorter"));
+			expect(answers(p)[0].text).toContain("p19 done");
+		}, 60000);
+
+		it("A21.15-11: three Enter messages, the first refused: the other two still go mid-turn", async () => {
+			const p = profile("steer-11-refused"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-silent] ms=5000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "/goal x", streamingBehavior: "steer" });
+			await sleep(100);
+			pi.fire({ type: "prompt", message: "E2", streamingBehavior: "steer" });
+			await sleep(100);
+			pi.fire({ type: "prompt", message: "E3", streamingBehavior: "steer" });
+			await reached(p, "E3");
+			expect(index(outs(p), o => o.params?.update?.toolCallId === "call_silent" && o.params.update.status === "completed"), "both went mid-turn").toBe(-1);
+			await quiet(pi);
+			expect(p.prompts()).toEqual(["[steer-silent] ms=5000 Run it", "E2", "E3"]);
+			expect(answers(p).at(-1)!.text).toBe("Got: E2 | E3");
+		}, 60000);
+
+		it("A21.15-11: a second Enter typed as the first one's message starts still goes mid-turn", async () => {
+			const p = profile("steer-11-between"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "E1", streamingBehavior: "steer" });
+			await pi.waitFor(x => x.type === "message_start" && x.message?.role === "user" && JSON.stringify(x.message.content).includes("E1"));
+			pi.fire({ type: "prompt", message: "E2", streamingBehavior: "steer" });
+			await reached(p, "E2");
+			expect(index(outs(p), o => o.params?.update?.toolCallId === "call_steer_1" && o.params.update.status === "completed"), "E2 went mid-turn").toBe(-1);
+			await quiet(pi);
+			expect(p.prompts()).toEqual(["[steer-command] ms=4000 Run it", "E1", "E2"]);
+		}, 60000);
+	});
+
+	describe("A21.15-12: AGY carries on by itself", () => {
+		const wakeOf = (p: Profile) => lines(p.sessionFile()).filter(e => e.type === "custom_message" && e.customType === "rbf-agy-wake");
+		const reopens = async (p: Profile) => {
+			const reopened = new Pi(p, {}, p.sessionFile());
+			await reopened.ready();
+			await reopened.send({ type: "prompt", message: "After restart" });
+			await reopened.settled(1);
+			expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+		};
+
+		it("A21.15-12: Enter during the wake's turn reaches AGY, earlier output shows once and in order, and the chat resumes", async () => {
+			const p = profile("steer-12-during"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-wake] gap=300 ms=3000 Start it" });
+			await pi.settled(1);
+			await pi.waitFor(x => x.type === "agent_start", 10000);
+			await sleep(800); // the wake's run shows AGY's second command
+			pi.fire({ type: "prompt", message: "Reply MANGO", streamingBehavior: "steer" });
+			await reached(p, "Reply MANGO");
+			expect(index(outs(p), o => o.params?.update?.toolCallId === "call_after" && o.params.update.status === "completed"), "it went during AGY's own work").toBe(-1);
+			await pi.settled(2);
+			await quiet(pi);
+			expect(wakeOf(p)).toHaveLength(1);
+			expect(answers(p).map(a => a.text)).toEqual(["STARTED", "", "Got: Reply MANGO"]);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toEqual([]);
+			const acts = lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-activity/v1").map(e => e.data.toolCallId);
+			expect(acts).toEqual(["call_daemon", "call_after"]);
+			await pi.close();
+			await reopens(p);
+		}, 90000);
+
+		it("A21.15-12: Enter before the wake's marker is sent takes the wake over: no marker, AGY's output once, in order", async () => {
+			const p = profile("steer-12-before"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-wake] gap=50 ms=3000 Start it" });
+			await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+			pi.fire({ type: "prompt", message: "Reply MANGO", streamingBehavior: "steer" });
+			await reached(p, "Reply MANGO");
+			await pi.settled(1);
+			await quiet(pi);
+			expect(wakeOf(p), "the message took the wake over").toEqual([]);
+			expect(answers(p).map(a => a.text)).toEqual(["STARTED", "Got: Reply MANGO"]);
+			expect(lines(p.sessionFile()).filter(e => e.customType === "rbf-agy-acp-activity/v1").map(e => e.data.toolCallId)).toEqual(["call_daemon", "call_after"]);
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toEqual([]);
+			await pi.close();
+			await reopens(p);
+		}, 90000);
+
+		it("A21.15-12: Enter between the wake's marker and its run's provider call reaches AGY", async () => {
+			const p = profile("steer-12-marker"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-wake] gap=300 ms=4000 Start it" });
+			await pi.settled(1);
+			await pi.waitFor(x => x.type === "message_start" && x.message?.role === "custom", 10000);
+			pi.fire({ type: "prompt", message: "Reply MANGO", streamingBehavior: "steer" });
+			await reached(p, "Reply MANGO");
+			await pi.settled(2);
+			await quiet(pi);
+			expect(wakeOf(p)).toHaveLength(1);
+			expect(answers(p).at(-1)!.text).toBe("Got: Reply MANGO");
+			expect(p.acp().filter(r => r.in?.method === "session/cancel")).toEqual([]);
+			await pi.close();
+			await reopens(p);
+		}, 90000);
+
+		it("A21.15-12: an Alt+Enter message waits for the wake's 3 s of silence", async () => {
+			const p = profile("steer-12-follow"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-wake] gap=300 ms=1500 Start it" });
+			await pi.settled(1);
+			await pi.waitFor(x => x.type === "agent_start", 10000);
+			await sleep(300);
+			pi.fire({ type: "prompt", message: "Afterwards", streamingBehavior: "followUp" });
+			const done = await pi.waitFor(x => x.type === "message_update" && String(x.assistantMessageEvent?.delta ?? "") === "DONE", 15000);
+			await reached(p, "Afterwards");
+			expect(Date.now() - done.t, "it waited for 3 s of silence").toBeGreaterThan(2800);
+		}, 60000);
+	});
+
+	describe("A21.15-13: model change, images and token counts", () => {
+		it("A21.15-13: a model changed mid-turn waits: Enter goes to the model AGY runs, with no settings call, and the next fresh turn sets the new one", async () => {
+			const p = profile("steer-13-model"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=2500 Run it" });
+			await pi.waitFor(x => started(x));
+			const sets = () => p.acp().filter(r => r.in?.method === "session/set_config_option").length;
+			const before = sets();
+			expect((await pi.send({ type: "set_model", provider: "agy-harness", modelId: "gemini-4-neon" })).success).toBe(true);
+			pi.fire({ type: "prompt", message: "Go on", streamingBehavior: "steer" });
+			await reached(p, "Go on");
+			expect(sets(), "no set_config_option for the message that took the turn over").toBe(before);
+			await pi.settled(1);
+			await quiet(pi);
+			expect(answers(p).map(a => a.model)).toEqual(["gemini-3.8-flash", "gemini-3.8-flash"]);
+			await pi.send({ type: "prompt", message: "Fresh turn" });
+			await reached(p, "Fresh turn");
+			const rows = p.acp(), setModel = index(rows, r => r.in?.method === "session/set_config_option" && r.in.params.value === "gemini-4-neon");
+			expect(setModel).toBeGreaterThan(-1);
+			expect(setModel).toBeLessThan(promptAt(p, "Fresh turn"));
+		}, 60000);
+
+		it("A21.15-13: when AGY finishes between the two messages, the new model is set before the second", async () => {
+			const p = profile("steer-13-between"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-background] Start it" });
+			const start = await pi.waitFor(x => started(x));
+			expect((await pi.send({ type: "set_model", provider: "agy-harness", modelId: "gemini-4-neon" })).success).toBe(true);
+			await sleep(Math.max(0, start.t + 4500 - Date.now()));
+			pi.fire({ type: "prompt", message: "Go on", streamingBehavior: "steer" });
+			await reached(p, "Go on");
+			const rows = p.acp(), setModel = index(rows, r => r.in?.method === "session/set_config_option" && r.in.params.value === "gemini-4-neon");
+			expect(replyTo(p, "[steer-background] Start it"), "AGY had finished").toBeLessThan(promptAt(p, "Go on"));
+			expect(setModel).toBeGreaterThan(replyTo(p, "[steer-background] Start it"));
+			expect(setModel).toBeLessThan(promptAt(p, "Go on"));
+			await quiet(pi);
+			expect(answers(p).at(-1)!.text, "AGY's last words show under the second message").toContain("Background finished.");
+		}, 60000);
+
+		it("A21.15-13: AGY changing its own model after the handover ends the message with today's line", async () => {
+			const p = profile("steer-13-diverge"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=2500 diverge Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Go on", streamingBehavior: "steer" });
+			await pi.settled(1);
+			await quiet(pi);
+			expect(answers(p).at(-1)!.error).toContain("AGY reported different settings for this turn.");
+		}, 60000);
+
+		it("A21.15-13: a waiting message with an image sends the image block", async () => {
+			const p = profile("steer-13-image"), pi = new Pi(p);
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=2500 Run it" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "prompt", message: "Look at this", streamingBehavior: "steer", images: [{ type: "image", mimeType: "image/png", data: pngBytes(6, 5, true).toString("base64") }] });
+			await reached(p, "Look at this");
+			await quiet(pi);
+			expect(imagesOf(p, "Look at this")).toEqual(["6x5"]);
+			expect(answers(p).at(-1)!.text).toBe("Got: Look at this");
+		}, 60000);
+	});
+
+	it("A21.15-14: the link breaks between two messages with a third waiting: both are refused with today's line, nothing is sent, and after a restart the next message resumes", async () => {
+		const p = profile("steer-14-lost"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500" });
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-command] ms=6000 Run it" });
+		await pi.waitFor(x => started(x));
+		pi.fire({ type: "prompt", message: "Second", streamingBehavior: "steer" });
+		pi.fire({ type: "prompt", message: "Third", streamingBehavior: "steer" });
+		await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+		const pid = Number(String(outs(p).find(o => typeof o.result?.sessionId === "string")!.result.sessionId).replace("fake-acp-", ""));
+		process.kill(pid, "SIGKILL");
+		await pi.settled(1);
+		await quiet(pi);
+		const refused = answers(p).slice(1);
+		expect(refused.map(a => a.error)).toEqual(["AGY context has ended. Your message was not sent. Use /new, select an AGY model, and send a new task.", "AGY context has ended. Your message was not sent. Use /new, select an AGY model, and send a new task."]);
+		expect(p.prompts()).toEqual(["[steer-command] ms=6000 Run it"]);
+		const users = lines(p.sessionFile()).filter(e => e.type === "message" && e.message.role === "user").map(e => e.message.content[0].text);
+		expect(users, "their text stays in the chat").toEqual(["[steer-command] ms=6000 Run it", "Second", "Third"]);
+		await pi.close();
+		const reopened = new Pi(p, {}, p.sessionFile());
+		await reopened.ready();
+		await reopened.send({ type: "prompt", message: "After restart" });
+		await reopened.settled(1);
+		expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+		expect(p.acp().filter(r => r.in?.method === "session/resume")).toHaveLength(1);
+	}, 90000);
+
+	describe("A21.15-18: a message held from an idle moment reaches AGY mid-turn", () => {
+		const scene = async (pi: Pi, p: Profile, c: string, onLive?: () => Promise<void>) => {
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-cancel] A" });
+			await pi.waitFor(x => started(x));
+			pi.fire({ type: "abort" });
+			await sleep(200);
+			pi.fire({ type: "prompt", message: "[steer-command] ms=5000 B", streamingBehavior: "steer" });
+			await pi.settled(1); // A has stopped: Pi is idle until B's run starts
+			const answer = pi.send({ type: "prompt", message: c }); // no streamingBehavior, while B's run starts
+			await reached(p, "[steer-command] ms=5000 B");
+			if (onLive) return void await onLive();
+			expect(await answer, "no `Agent is already processing`").toMatchObject({ success: true });
+			await sleep(300);
+			pi.fire({ type: "prompt", message: "D", streamingBehavior: "steer" });
+		};
+		const commandDone = (p: Profile) => index(p.acp(), r => r.out?.params?.update?.toolCallId === "call_steer_1" && r.out.params.update.status === "completed");
+
+		it("A21.15-18: C typed with no key marker as B's run starts, and D typed with Enter, both reach AGY during B's command, C first, each once", async () => {
+			const p = profile("steer-18"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000" });
+			await scene(pi, p, "C");
+			await reached(p, "D");
+			await quiet(pi);
+			const done = commandDone(p);
+			expect(done).toBeGreaterThan(-1);
+			expect(promptAt(p, "C"), "C before the command's end").toBeLessThan(done);
+			expect(promptAt(p, "D"), "D before the command's end").toBeLessThan(done);
+			expect(promptAt(p, "C")).toBeLessThan(promptAt(p, "D"));
+			expect(replyTo(p, "[steer-command] ms=5000 B"), "D only after B's reply, which marks C accepted").toBeLessThan(promptAt(p, "D"));
+			const entries = lines(p.sessionFile()), userOf = (text: string) => entries.filter(e => e.type === "message" && e.message.role === "user" && e.message.content[0].text === text);
+			for (const text of ["C", "D"]) {
+				expect(userOf(text), `${text} has one user record`).toHaveLength(1);
+				expect(entries.filter(e => e.customType === "rbf-agy-acp-dispatch/v1" && e.data.userId === userOf(text)[0].id), `${text} has one dispatch`).toHaveLength(1);
+				expect(p.prompts().filter(t => t === text)).toHaveLength(1);
+			}
+		}, 90000);
+
+		it("A21.15-18: C is `/skill:x hello`: AGY gets C with its skill block", async () => {
+			const skills = mkdtempSync(join(process.env.PI214_TEST_ROOT!, "skill-"));
+			mkdirSync(join(skills, "x"));
+			writeFileSync(join(skills, "x", "SKILL.md"), "---\nname: x\ndescription: A test skill.\n---\nSay the skill word.\n");
+			const p = profile("steer-18-skill"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000" }, undefined, ["--skill", join(skills, "x", "SKILL.md")]);
+			await scene(pi, p, "/skill:x hello");
+			await reached(p, "D");
+			await quiet(pi);
+			const c = p.prompts().find(t => t.startsWith('<skill name="x"'));
+			expect(c, "AGY got C with its skill block").toBeDefined();
+			expect(c).toContain("hello");
+			expect(index(p.acp(), r => r.in?.params?.prompt?.[0]?.text === c)).toBeLessThan(commandDone(p));
+		}, 90000);
+
+		it("A21.15-18: Esc while an input handler that loads before the provider's is slow over the re-sent C: C never reaches AGY", async () => {
+			const p = profile("steer-18-esc"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000", PI2115_SLOW_INPUT_BEFORE_MS: "800" });
+			await scene(pi, p, "C", async () => {
+				await sleep(300); // the provider has sent C again; the slow handler holds it
+				pi.fire({ type: "abort" });
+			});
+			await pi.settled(2);
+			await quiet(pi);
+			await sleep(1000);
+			expect(p.prompts()).not.toContain("C");
 		}, 90000);
 	});
 });

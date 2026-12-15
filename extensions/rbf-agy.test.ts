@@ -3618,25 +3618,24 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(h.sent, "no second wake").toHaveLength(1);
 	}, 30000);
 
-	// A wake that starts while Tom's typed prompt is still setting AGY's model or effort: the prompt holds the provider (acpActive) with the owner idle, so the owner starts the wake, and the provider used to give it
-	// up on the spot, dropping what AGY said and answering a woken permission request `cancelled` with no record. It waits like any busy moment; the prompt meets the waking owner and is refused as busy.
-	it("keeps a wake that starts while a typed prompt is setting AGY's model or effort, refuses the prompt as busy, and then runs the wake turn", async () => {
+	// A wake that starts while Tom's typed prompt is still setting AGY's model or effort: the prompt holds the provider (acpActive) with the owner idle, so the owner starts the wake and the provider defers its marker.
+	// Since pi-21.15.2 the prompt takes the wake over: what AGY said shows first under Tom's message, then its answer, and no marker follows.
+	it("lets a typed prompt take over a wake that starts while it sets AGY's model or effort, with AGY's output first and no marker", async () => {
 		const h = wakeHarness("wake-hold,slow-set:500");
 		await afterTurn(h, "wake");
 		const typed = run(h, "Typed while AGY wakes", { reasoning: "low" }); // a new effort: two settings calls, slow
 		await vi.waitFor(() => expect(received(h, "session/set_config_option").length).toBeGreaterThan(2), { timeout: 15000 }); // the typed prompt's first call is out
 		await wakeNow(h); // AGY wakes inside it
-		const refused = await typed;
-		expect(shown(refused.message)).toBe(AGY_COPY.busy);
-		expect(prompts(h)).toEqual(["[wake] go"]); // nothing of Tom's went to AGY
-		await h.persist(refused.message); // the refusal is saved, and turn_end records it
+		const taken = await typed;
+		expect(taken.message.stopReason).toBe("stop");
+		expect(streamedText(taken.message)).toBe("Background job finished.Hello from ACP."); // AGY's work was not lost, and shows before its answer
+		expect(prompts(h)).toEqual(["[wake] go", "Typed while AGY wakes"]);
+		await h.persist(taken.message);
 		await h.emit("agent_settled", { aborted: false });
-		const { message, marker } = await wakeTurn(h);
-		expect(streamedText(message)).toBe("Background job finished."); // AGY's work was not lost
-		await endTurn(h, message);
-		expect(recordsOf(h, AGY_ACP_REFUSAL)).toHaveLength(1);
-		const [wake] = recordsOf(h, AGY_ACP_WAKE);
-		expect(wake.data).toMatchObject({ markerEntryId: marker.id });
+		await pause(500);
+		expect(h.sent, "no marker for a wake the message took over").toEqual([]);
+		expect(recordsOf(h, AGY_ACP_REFUSAL)).toEqual([]);
+		expect(recordsOf(h, AGY_ACP_COMPLETION)).toHaveLength(2);
 		const reopened = harness("normal", { root: h.root, acp: "", wakeQuietMs: QUIET });
 		await h.close(); await reopened.ready;
 		expect((await finished(reopened, "After restart")).message.stopReason).toBe("stop");
@@ -3665,9 +3664,9 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(recordsOf(h, AGY_ACP_COMPLETION)).toHaveLength(2);
 	});
 
-	// A wake that starts while Tom's prompt is in its settings step is kept (the previous change), but the step itself can still fail: an effort AGY will not take, a command list that never arrives, a name that is an
-	// AGY command. Each refuses the prompt before anything is sent, and the provider used to retire the owner for it because it was no longer idle, which lost the wake. Tom's prompt gets the busy refusal instead.
-	it("refuses a prompt whose settings step fails after AGY woke as busy, keeps the owner, and still runs the wake turn", async () => {
+	// A wake that starts while Tom's prompt is in its settings step is kept, but the step itself can still fail: an effort AGY will not take, a command list that never arrives, a name that is an AGY command. Each refuses
+	// the prompt before anything is sent with its own line (pi-21.15.2: no busy refusal), the owner is kept, and the wake runs after it.
+	it("refuses a prompt whose settings step fails after AGY woke with that step's own line, keeps the owner, and still runs the wake turn", async () => {
 		const h = wakeHarness("no-commands,wake-hold");
 		await afterTurn(h, "wake");
 		const typed = run(h, "/goal now"); // the command list never arrives: the step waits 2 s for it, and AGY wakes meanwhile
@@ -3675,7 +3674,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await pause(200);
 		await wakeNow(h);
 		const refused = await typed;
-		expect(shown(refused.message)).toBe(AGY_COPY.busy); // not "AGY's command list didn't arrive"
+		expect(shown(refused.message)).toBe(ACP_COPY.listMissing("goal"));
 		expect(received(h, "session/close"), "the owner was kept").toEqual([]);
 		await h.persist(refused.message);
 		await h.emit("agent_settled", { aborted: false });
@@ -4472,5 +4471,193 @@ describe("pi-21.13 images in an AGY chat", () => {
 		expect(refreshed.map((m: any) => [m.id, m.input])).toEqual([[rows[0].id, ["text", "image"]]]);
 		expect(refreshed[0]).not.toHaveProperty("inputLimits");
 		expect(h.logs()).toEqual([]);
+	});
+});
+
+// pi-21.15.2 in the Pi double: what needs no real Pi loop. Pi's own order (a steering message taken in the same run, message_start, agent_settled) is played by hand here; rbf-agy-steer-rpc.test.ts runs it on real Pi.
+describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { timeout: 40000 }, () => {
+	const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
+	const prompts = (h: Harness) => received(h, "session/prompt").map(m => m.params.prompt[0].text);
+	const rowAt = (h: Harness, match: (row: any) => boolean) => h.logs().findIndex(match);
+	/**
+	 * Message 1's run, its stream read in the background. `enter` is Tom typing while it runs: the provider's input handler sees it, then Pi queues it. `next` is Pi's loop when message 1 ends: it saves
+	 * message 1, takes the queued message off and calls the provider for it, after `gap` if given. `end` saves the last message and lets the run settle.
+	 */
+	async function running(h: Harness, text: string) {
+		await h.ready;
+		h.state.busy = true;
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const stream = await h.stream(text), events: any[] = [];
+		let ended = false;
+		const first = (async () => { for await (const e of stream) events.push(e); ended = true; return stream.result(); })();
+		return {
+			events, first, queue, ended: () => ended,
+			deltas: () => events.filter(e => e.type === "text_delta").map(e => e.delta as string),
+			async enter(t: string, streamingBehavior: "steer" | "followUp" = "steer") { await h.emit("input", { text: t, source: "interactive", streamingBehavior }); queue.push(t); },
+			async next(gap?: () => Promise<void>) {
+				const m1 = await first;
+				await h.emit("message_end", { message: m1 });
+				h.append({ type: "message", message: m1 });
+				await h.emit("turn_end", { message: m1, toolResults: [] });
+				await gap?.();
+				const t = queue.shift()!;
+				await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text: t }], timestamp: Date.now() } });
+				return run(h, t);
+			},
+			async end(message: any) { await h.persist(message); h.state.busy = false; await h.emit("agent_settled", { aborted: false }); },
+		};
+	}
+	const pieces = Array.from({ length: 20 }, (_, i) => `p${i} `).join("");
+
+	describe("A21.15-6: no cut sentences, no early handover, no closed dialogs", () => {
+		it("A21.15-6: (a) Enter at piece 5 of 20: message 1 holds all 20 pieces, then the message is sent", async () => {
+			const h = harness("normal", { acp: "" });
+			const r = await running(h, "[steer-text] Write it out");
+			await vi.waitFor(() => expect(r.deltas().some(d => d.startsWith("p5"))).toBe(true), { timeout: 10000 });
+			await r.enter("Shorter");
+			const second = await r.next();
+			const m1 = await r.first;
+			expect(streamedText(m1)).toBe(pieces);
+			expect(m1.stopReason).toBe("stop");
+			expect(streamedText(second.message), "AGY answered it in the same work").toBe("Got: Shorter");
+			expect(prompts(h)).toEqual(["[steer-text] Write it out", "Shorter"]);
+			await r.end(second.message);
+		});
+
+		it("A21.15-6: (b) Enter 10 ms after the first prompt leaves, with only settings, command-list, title and zero-count frames come: nothing is handed over before the first step ends", async () => {
+			const h = harness("normal", { acp: "" });
+			const r = await running(h, "[steer-text] Write it out");
+			await vi.waitFor(() => expect(prompts(h)).toHaveLength(1), { timeout: 10000 });
+			await pause(10);
+			await r.enter("Shorter");
+			await pause(300);
+			expect(r.ended(), "not handed over on frames that end no step").toBe(false);
+			const second = await r.next();
+			expect(streamedText(await r.first)).toBe(pieces);
+			expect(streamedText(second.message)).toBe("Got: Shorter");
+			await r.end(second.message);
+		});
+
+		it("A21.15-6: (c) a tool call 3 ms after the text and its approval 12 ms later, with Enter waiting: the dialog opens above Tom's message, its answer reaches AGY, then the message is sent", async () => {
+			let openedWhileFirst: boolean | undefined;
+			// Tom takes 0.6 s to answer, longer than a step takes to settle.
+			const h: Harness = harness("normal", { acp: "", presentApproval: async () => { openedWhileFirst = !r.ended(); await pause(600); return "accept"; } });
+			const r = await running(h, "[steer-text] perm Write it out");
+			await vi.waitFor(() => expect(r.deltas().some(d => d.startsWith("p5"))).toBe(true), { timeout: 10000 });
+			await r.enter("Shorter");
+			const second = await r.next();
+			expect(openedWhileFirst, "the dialog opened in message 1").toBe(true);
+			const answered = rowAt(h, x => x.permissionReply), joined = rowAt(h, x => x.steerJoin === "Shorter");
+			expect(h.logs()[answered].permissionReply).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+			expect(answered).toBeLessThan(joined);
+			expect(streamedText(await r.first)).toBe(pieces);
+			expect(streamedText(second.message)).toBe("Got: Shorter");
+			await r.end(second.message);
+		});
+
+		it.each([["before", "askAt=600"], ["after", "after"]])("A21.15-6: (d) an approval in the moment after the handover, %s the second prompt goes out: the dialog opens below Tom's message, and the message reaches AGY once", async (_when, flag) => {
+			let openedWhileFirst: boolean | undefined;
+			const h: Harness = harness("normal", { acp: "", presentApproval: async () => { openedWhileFirst = !r.ended(); return "accept"; } });
+			const r = await running(h, `[steer-approval] ${flag} Go`);
+			await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+			await r.enter("Go on");
+			const asked = () => h.logs().some(x => x.out?.method === "session/request_permission");
+			const second = await r.next(flag === "after" ? undefined : () => vi.waitFor(() => expect(asked()).toBe(true), { timeout: 5000 }));
+			expect(openedWhileFirst, "the dialog opened in message 2").toBe(false);
+			expect(h.logs().find(x => x.permissionReply)?.permissionReply).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+			expect(streamedText(second.message)).toBe("Got: Go on");
+			expect(second.message.stopReason).toBe("stop");
+			const refused = h.logs().filter(x => x.out?.error?.code === -32603).length, joins = h.logs().filter(x => x.steerJoin === "Go on").length;
+			if (flag === "after") expect(refused, "AGY refused it once, while it asked").toBe(1);
+			expect(joins - refused, "AGY took it once").toBe(1);
+			expect(rowAt(h, x => x.permissionReply)).toBeLessThan(h.logs().map((x, i) => x.steerJoin === "Go on" ? i : -1).filter(i => i >= 0).at(-1)!);
+			await r.end(second.message);
+		});
+	});
+
+	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-7: a command approved under message 1 that finishes under message 2 is saved once, after dispatch 2, with its approval (%s)", async (_name, flag) => {
+		const h = harness("normal", { acp: "", presentApproval: async () => "accept" });
+		const r = await running(h, `[steer-command] perm ${flag} ms=1500 Run it`);
+		await vi.waitFor(() => expect(h.logs().some(x => x.permissionReply)).toBe(true), { timeout: 10000 });
+		await r.enter("Stop after this one");
+		const second = await r.next();
+		expect(streamedText(second.message)).toBe("Got: Stop after this one");
+		await r.end(second.message);
+		const acts = recordsOf(h, AGY_ACP_ACTIVITY), dispatch2 = recordsOf(h, AGY_ACP_DISPATCH)[1]!, user2 = h.entries.filter(e => e.type === "message" && e.message.role === "user")[1]!;
+		expect(acts).toHaveLength(1);
+		expect(h.entries.indexOf(acts[0])).toBeGreaterThan(h.entries.indexOf(dispatch2));
+		expect(acts[0].data).toMatchObject({ toolCallId: "call_steer_1", inputEntryId: user2.id, name: "run_command", state: "completed", command: { text: "sleep 5 && echo one" }, approval: { reply: "allow_once", reason: "user" } });
+		const reopened = harness("normal", { root: h.root, acp: "" });
+		await h.close(); await reopened.ready;
+		expect((await finishedTurn(reopened, "After restart")).message.stopReason).toBe("stop");
+	});
+
+	it("A21.15-10: an approval AGY asks in the moment after a message Pi refuses shows in AGY's work that follows, and its answer reaches AGY", async () => {
+		let dialogs = 0;
+		const h: Harness = harness("normal", { acp: "", wakeQuietMs: 200, presentApproval: async () => { dialogs++; return "accept"; } });
+		const r = await running(h, "[steer-approval] askAt=600 Go");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("/goal x");
+		const asked = () => h.logs().some(x => x.out?.method === "session/request_permission");
+		const refused = await r.next(() => vi.waitFor(() => expect(asked()).toBe(true), { timeout: 5000 }));
+		expect(shown(refused.message)).toContain("AGY would run /goal as its own command.");
+		expect(dialogs, "nothing shown under the refused message").toBe(0);
+		await r.end(refused.message);
+		// Nothing took the turn over: Pi shows it as AGY's own work.
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		const call = h.sent[0]!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const wake = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+		for await (const _ of wake) { /* drain */ }
+		const shownWake = await wake.result();
+		expect(dialogs).toBe(1);
+		expect(h.logs().find(x => x.permissionReply)?.permissionReply).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+		expect(streamedText(shownWake)).toBe("done");
+		expect(prompts(h)).toEqual(["[steer-approval] askAt=600 Go"]);
+	});
+
+	it("A21.15-17: a held /convo-is-very-best waits while a turn nobody took over is left, and goes once AGY's work shown after it settles", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 200, presentQuestion: vi.fn<FormPresenter>(async () => ({ kind: "challenge", notes: "hi" })) });
+		const r = await running(h, "[steer-command] ask ms=1500 Run it");
+		await vi.waitFor(() => expect(h.logs().some(x => x.elicitationReply)).toBe(true), { timeout: 10000 });
+		await r.enter("/goal x");
+		const refused = await r.next();
+		expect(shown(refused.message)).toContain("AGY would run /goal as its own command.");
+		await r.end(refused.message);
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		expect(h.userMessages, "not sent while AGY's turn is left").toEqual([]);
+		const call = h.sent[0]!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		h.state.busy = true;
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const wake = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+		for await (const _ of wake) { /* drain */ }
+		const shownWake = await wake.result();
+		expect(h.userMessages).toEqual([]);
+		h.state.busy = false;
+		await r.end(shownWake);
+		expect(h.userMessages).toEqual([{ text: "/skill:convo-is-very-best hi", options: { expandPromptTemplates: true } }]);
+	});
+
+	it("A21.15-13: a model picked in Pi's model dialog mid-turn waits: Enter goes to the model AGY runs with no settings call, message 1 carries AGY's last count and message 2 none of it", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await running(h, "[steer-command] ms=1500 Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		const sets = received(h, "session/set_config_option").length;
+		const neon = full(toAgyProviderModel(parseAgyCatalogue(inventory).find(m => m.id === "gemini-4-neon")!));
+		await h.select(neon);
+		await r.enter("Go on");
+		const second = await r.next();
+		const m1 = await r.first;
+		expect(received(h, "session/set_config_option"), "no settings call for the message that took the turn over").toHaveLength(sets);
+		expect([m1.model, second.message.model]).toEqual(["gemini-3.8-flash", "gemini-3.8-flash"]);
+		expect(m1.usage.totalTokens, "AGY's last turnUsage").toBe(29150);
+		expect(second.message.usage.totalTokens, "none of message 1's").not.toBe(29150);
+		await r.end(second.message);
+		const fresh = await finishedTurn(h, "Fresh turn");
+		expect(fresh.message.model).toBe("gemini-4-neon");
+		expect(received(h, "session/set_config_option").some(x => x.params.value === "gemini-4-neon")).toBe(true);
 	});
 });
