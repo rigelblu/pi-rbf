@@ -126,12 +126,14 @@ interface Released {
 	prompt: PromptSlot | undefined;
 	ended: boolean;
 	lastFrameAt: number;
-	/** Frames reach the handlers of a prompt that is answering a buffered request before it sends. */
+	/** Frames reach the handlers of a prompt that is answering a buffered request before it sends. A request that arrives meanwhile still waits in the buffer, for the retry after AGY's `-32603`. */
 	live?: boolean;
 	/** `stopReleased()` is waiting for the reply: a request that arrives now is answered as cancelled. */
 	stopping?: boolean;
 	timer?: ReturnType<typeof setTimeout>;
 	onPromptReply?: () => void;
+	/** Called once when the owner forgets this turn (a retire, a lost link): `stopReleased()` has no reply left to wait for. */
+	onDropped?: () => void;
 }
 /** How long AGY has to refuse a prompt sent while it works before Pi counts it accepted: 1 s, 3 s with images (real AGY refused images in 0.3 and 1.0 s, pi-21.13). */
 const ACCEPT_MS = 1_000, ACCEPT_IMAGES_MS = 3_000;
@@ -429,7 +431,7 @@ export class AcpOwner {
 		const own = isObject(params) && params.sessionId === this.acpSessionId;
 		if (own && (method === "session/request_permission" || method === "elicitation/create")) {
 			const rel = this.rel;
-			if (rel && !rel.live) {
+			if (rel) {
 				rel.lastFrameAt = Date.now();
 				if (rel.stopping) return cancelledReply(method);
 				return await new Promise<unknown>((resolve, reject) => { rel.buffer.push({ kind: "request", method, params, id, resolve, reject }); });
@@ -461,7 +463,7 @@ export class AcpOwner {
 		throw new AcpRpcError(-32601);
 	}
 
-	/** The pair AGY holds now, for the record of a wake turn: a wake sends no `set_config_option`, so nothing was confirmed for it. `effort` is null where AGY shows no thinking level. */
+	/** The pair AGY holds now, for the record of a turn that sends no `set_config_option` (a wake, or a message that takes AGY's running turn over), so nothing was confirmed for it. `effort` is null where AGY shows no thinking level. */
 	heldPair(): { model: string; effort: string | null } { const p = this.pairOf(this.snapshot); return { model: p.model, effort: p.thought || null }; }
 
 	/**
@@ -479,7 +481,6 @@ export class AcpOwner {
 			if (wake.prompt) {
 				this.wake = undefined;
 				this.newReleased(wake.prompt, wake.buffer);
-				void this.stopReleased();
 			}
 			else this.abandonWake();
 			try { this.wakeDropped?.(); } catch { /* the wake is gone either way */ }
@@ -530,6 +531,7 @@ export class AcpOwner {
 		clearTimeout(rel.timer);
 		this.rel = undefined;
 		this.dropBuffer(rel.buffer);
+		rel.onDropped?.();
 	}
 
 	private newReleased(prompt: PromptSlot | undefined, buffer: BufferedFrame[] = []): Released {
@@ -541,7 +543,9 @@ export class AcpOwner {
 			// A released wake has no prompt to reply to: it ends after the quiet time, as a wake does. A request still waiting keeps it going.
 			const tick = () => {
 				if (this.rel !== rel || rel.ended) return;
-				if (rel.buffer.some(f => f.kind === "request") || Date.now() - rel.lastFrameAt < this.releasedQuietMs) { rel.timer = setTimeout(tick, 50); rel.timer.unref?.(); return; }
+				// While a request waits or the next message is being accepted (its dialog may be open), the silence starts again when that is over.
+				if (rel.buffer.some(f => f.kind === "request") || this._state === "accepting") rel.lastFrameAt = Date.now();
+				if (Date.now() - rel.lastFrameAt < this.releasedQuietMs) { rel.timer = setTimeout(tick, 50); rel.timer.unref?.(); return; }
 				this.endReleased(rel);
 			};
 			rel.timer = setTimeout(tick, 50);
@@ -611,7 +615,7 @@ export class AcpOwner {
 		if (!rel.prompt || rel.ended) { stopped(); return "stopped"; }
 		const replied = await new Promise<boolean>(resolve => {
 			const timer = setTimeout(() => resolve(false), graceMs);
-			rel.onPromptReply = () => { clearTimeout(timer); resolve(true); };
+			rel.onPromptReply = rel.onDropped = () => { clearTimeout(timer); resolve(true); };
 		});
 		if (replied) { stopped(); return "stopped"; }
 		if (this.rel === rel) { this.dropReleased(); this.move("released", "ineligible"); }
@@ -625,7 +629,7 @@ export class AcpOwner {
 		if (rel?.prompt === slot) {
 			rel.prompt = undefined;
 			this.armed = true;
-			if (this._state === "released") this.endReleased(rel);
+			this.endReleased(rel);
 			rel.onPromptReply?.();
 			return;
 		}
@@ -809,8 +813,9 @@ export class AcpOwner {
 	 * Sends one `session/prompt`. Resolves with AGY's own result, or as released (`release()`); rejects on connection loss or cancel grace timeout (the outcome is then unknown), and with `AcpRpcError` on a refusal.
 	 * From `idle`, a `-32602` before AGY sent anything of the turn is a known refusal, and the owner stays idle; after that it is an unknown outcome like any other error.
 	 * From `released`, or `waking` before a run attached, it takes AGY's running turn over: frames keep buffering until AGY has accepted the message (the earlier prompt's reply, or 1 s, 3 s with images, without
-	 * a refusal), then play to `handlers`. A `-32602` or `-32603` before that shows nothing and leaves the turn released. An approval or question in the buffer is answered under this message before the prompt
-	 * goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once.
+	 * a refusal), then play to `handlers`. A `-32602` before that, or a `-32603` with no request buffered, shows nothing and leaves the turn released. An approval or question in the buffer is answered under this
+	 * message before the prompt goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once. A second `-32603`
+	 * also leaves the turn released, with what was played already shown.
 	 */
 	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
 		if (this._state === "released" && this.rel?.ended && !this.rel.prompt && this.rel.buffer.length === 0) { this.dropReleased(); this._state = "idle"; }
@@ -912,9 +917,13 @@ export class AcpOwner {
 			}
 			req.then(() => { const r = endResult; if (r) done(() => resolve(r)); }, error => {
 				if (settled) return;
-				if (cancelling && stopAccepting) return stopAccepting();
+				if (cancelling && stopAccepting) {
+					// Refused after Esc: the turn it was to take over may still be open, and only that prompt's reply says AGY stopped.
+					if (this.rel === rel && rel?.prompt) { rel.onPromptReply = stopAccepting; return; }
+					return stopAccepting();
+				}
 				if (accepting() && error instanceof AcpRpcError && (error.code === -32602 || error.code === -32603)) {
-					if (error.code === -32603 && !retried && rel!.buffer.some(f => f.kind === "request")) { retried = true; return void answerThenSend(); }
+					if (error.code === -32603 && !retried && rel!.buffer.some(f => f.kind === "request")) { retried = true; sent = false; clearTimeout(acceptTimer); rel!.onPromptReply = undefined; return void answerThenSend(); }
 					return refused(error);
 				}
 				// From idle, a refusal before AGY sent anything leaves the owner usable. Anything else leaves the outcome unknown.
@@ -974,15 +983,7 @@ export class AcpOwner {
 		}
 		if (!settled && !cancelling) {
 			if (rel?.buffer.some(f => f.kind === "request")) void answerThenSend();
-			else {
-				try { send(); }
-				catch (error) {
-					// The frame did not fit: nothing went out.
-					if (rel) { this._state = "released"; this.active = undefined; }
-					else { this.turnOpen = false; this.move("prompting", "idle"); }
-					done(() => reject(error));
-				}
-			}
+			else send();
 		}
 		return await result;
 	}
