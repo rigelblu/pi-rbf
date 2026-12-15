@@ -480,7 +480,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		/** A message typed while Pi was idle, held, and sent again as an Enter message once AGY's call is live: its own `input` event skips the hold's queue once. */
 		let acpResend: { text: string; timer: ReturnType<typeof setTimeout> } | undefined;
 		const RESEND_WAIT_MS = 1000;
-		/** The running prompt's or wake's check for letting AGY's turn go to a waiting Enter message, looked at every 25 ms while one waits. */
+		/** The running prompt's or wake's check for letting AGY's turn go to a waiting Enter message. */
 		let acpHandOver: (() => void) | undefined, acpHandOverPoll: ReturnType<typeof setInterval> | undefined;
 		const HANDOVER_POLL_MS = 25;
 		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
@@ -652,7 +652,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		/**
 		 * One way to get an ACP owner that is ready to be prompted: the one in memory, a resumed one (the saved chain says this chat has an ACP conversation), or a new one.
-		 * Pi's pair is then set and confirmed. Throws the copy to show; nothing has been sent. The caller holds `acpActive` and has checked the host, the policy and that no turn is running.
+		 * Pi's pair is then set and confirmed, unless AGY works on, when the message goes to the pair AGY holds. Throws the copy to show; nothing has been sent. The caller holds `acpActive` and has checked the host,
+		 * the policy and that no turn is running.
 		 * An owner that was lost earlier in this Pi session stays retired: only a reload, a restart or `/resume` starts a new Pi session, and so starts a resume.
 		 */
 		async function acquireAcpOwner(a: AcpAcquire): Promise<{ owner: AcpOwner; acked: { model: string; effort: string | null }; created: boolean }> {
@@ -660,7 +661,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const o = acpOwner ?? await startAcpOwner(a);
 			a.verify();
 			await a.beforePair?.(o);
-			// AGY works on: the message goes to the pair AGY holds, without the settings step.
 			if (o.working) return { owner: o, acked: o.heldPair(), created };
 			try { return { owner: o, acked: await o.configure(a.wanted), created }; }
 			catch (error) {
@@ -771,11 +771,15 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		 * has no run coming, so Pi stops AGY here and saves the line once. `triggerTurn: false` is deliberate: Pi 1.6.0 steers a message sent with no `triggerTurn` into a run in progress, and `false` holds it until that run ends.
 		 */
 		function onAcpWakeDropped(o: AcpOwner) {
-			if (acpWakeMarkerOwner === o || acpWakeDeferred !== o) return;
-			acpWakeDeferred = undefined; stopWakePoll();
+			const unsent = acpWakeMarkerOwner !== o && acpWakeDeferred === o;
+			if (unsent) { acpWakeDeferred = undefined; stopWakePoll(); }
 			if (o !== acpOwner) return;
+			const gone = () => { try { pi.sendMessage({ customType: AGY_WAKE_GONE, content: ACP_COPY.wakeGone, display: true }, { triggerTurn: false }); } catch { /* the chat continues without the line */ } };
+			// A wake that showed a turn whose prompt is still open is that turn again: stopped as Esc in the moment between two messages stops it.
+			if (o.state === "released") return void stopReleasedTurn(o).then(stopped => { if (stopped && unsent) gone(); });
+			if (!unsent) return;
 			try { o.stopAbandonedWake(); } catch { /* a lost owner is retired by its own handler */ }
-			try { pi.sendMessage({ customType: AGY_WAKE_GONE, content: ACP_COPY.wakeGone, display: true }, { triggerTurn: false }); } catch { /* the chat continues without the line */ }
+			gone();
 		}
 		function stopWakePoll() {
 			if (acpWakePoll) clearInterval(acpWakePoll);
@@ -956,15 +960,17 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try { if (ctx?.mode === "tui") ctx.ui.setWidget("rbf-agy-activity", undefined); } catch { }
 		}
 		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. */
-		async function stopReleasedTurn(o: AcpOwner) {
+		async function stopReleasedTurn(o: AcpOwner): Promise<boolean> {
 			acpStopping = true;
 			try {
-				if (await o.stopReleased(options.cancelGraceMs ?? 3000) === "timeout" && o === acpOwner) {
+				if (await o.stopReleased(options.cancelGraceMs ?? 3000) === "stopped") return true;
+				if (o === acpOwner) {
 					await retireAcp(o, false);
 					notice(ACP_COPY.cancelTimeout);
 				}
+				return false;
 			}
-			catch { /* a lost owner is retired by its own handler */ }
+			catch { return false; /* a lost owner is retired by its own handler */ }
 			finally { acpStopping = false; dropCarried(); }
 		}
 		/** Looks again at a deferred wake: sends its marker once Pi is idle and no typed prompt is being checked, gives it up when it can no longer be shown. Runs every WAKE_RECHECK_MS while one waits, and when the hold times out. */
@@ -1274,7 +1280,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			/**
 			 * A wake turn (Decisions 2026-11-22). AGY woke between turns, Pi saved the marker and started this run, and the owner holds what AGY said since. Nothing is sent to AGY: no `set_config_option`, no
 			 * `session/prompt`. Pi saves `rbf-agy-acp-wake/v1` before anything streams, attaches, and the owner replays the held frames in order and then the live ones. The turn ends after AGY has been
-			 * silent for 3 s with no approval dialog open. Esc sends `session/cancel` and ends it as aborted. The completion that names the wake is written at turn_end, as for a prompt.
+			 * silent for 3 s with no approval dialog open, or, for a turn nobody took over whose prompt is still open, on that prompt's reply; an Enter message can take it over as it takes a prompt's turn over. Esc sends
+			 * `session/cancel` and ends it as aborted. The completion that names the wake is written at turn_end, as for a prompt.
 			 */
 			const runWake = async (admission?: string) => {
 				const o = acpOwner, markerOwner = acpWakeMarkerOwner;
@@ -1396,8 +1403,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						throw new Error(AGY_COPY.busy);
 					if (acpOwner && !acpOwner.takesPrompt)
 						throw new Error(AGY_COPY.ended);
-					// Pi offers an Alt+Enter message at the end of each of its turns, also when that turn let AGY's work go and nobody took it over. AGY isn't done: sent now, it would reach AGY mid-turn.
-					if (acpOwner?.state === "released" && acpOwner.working && acpLastKey === "followUp")
+					// Pi offers an Alt+Enter message at the end of each of its turns, also when that turn let AGY's work go and nobody took it over, or AGY went on by itself just after it. AGY isn't done: sent now,
+					// it would reach AGY mid-turn.
+					if (acpOwner?.working && acpLastKey === "followUp")
 						throw new Error(AGY_COPY.stillWorking);
 					const sm = ctx!.sessionManager;
 					if (!sm.getSessionFile())
@@ -1489,9 +1497,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					}
 					finally {
 						if (acpTurn === turnCtx) acpTurn = undefined;
-						if (result?.released) mapping.carry(); else mapping.cleanup();
+						if (o.state === "released") mapping.carry(); else mapping.cleanup();
 					}
-					// AGY refused the message before any model ran (the owner kept idle, or the turn it was to take over stayed released): it ends as AGY's own refusals do, a completion with outcome refusal.
+					// AGY refused the message (`-32602` from idle, or a refusal that left the turn it was to take over released): it ends as AGY's own refusals do, a completion with outcome refusal.
 					if (failure && failure.error instanceof AcpRpcError && (isAcpUpFrontRefusal(failure.error) && o.state === "idle" || o.state === "released")) {
 						result = { stopReason: "refusal", diverged: false, usage: undefined };
 						refusedUpFront = agyRefusedLine(failure.error.wireMessage);
