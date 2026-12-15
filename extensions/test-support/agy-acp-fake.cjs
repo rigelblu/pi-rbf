@@ -78,6 +78,70 @@ module.exports = function run(cfg) {
 	const later = (fn, ms) => { echoTimers++; setTimeout(() => { echoTimers--; fn(); }, ms); };
 	let pendingModelEcho = null, beforeReplyDone = false;
 	let activePrompt = null;
+	// pi-21.15.2: one AGY turn that later prompts join, as real AGY 1.5.30 did on 2026-12-13 (rb-drive agents/v0.x/pi-21.15/agy-steer-test-2026-12-13). A prompt sent while the turn runs closes the prompt open
+	// before it 4 ms later with a bare `end_turn`, and AGY answers every message it got in its next reply. While a permission request is open it refuses the new prompt with -32603, and the turn goes on.
+	// The `steer-*` scenarios run on it. `st.open` is the prompt AGY answers last; none while AGY carries on by itself after its turn's reply.
+	let steer = null, countSent = false;
+	const steerTurn = (turn, sid) => {
+		turn.settled = true; // session/cancel and the reply belong to the steer turn now, not to this prompt alone
+		if (activePrompt === turn) activePrompt = null;
+		// Real AGY's first count of a session is 0, sent after the first prompt: Pi compares the next count with it.
+		if (!countSent) { countSent = true; notify(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 }); }
+		return steer = { sid, open: turn.id, inbox: [], answered: 0, asking: 0, cancelled: false, done: false, used: 29000, poke: null, cancelDelay: 0, onJoin: null };
+	};
+	// A step's end, as AGY marks it: a `usage_update` with a changed count. AGY's own steps after its turn carry no `turnUsage`.
+	const stepEnd = (st, withTurn = true) => {
+		st.used += 150;
+		notify(st.sid, { sessionUpdate: "usage_update", used: st.used, size: 1048576, ...(withTurn ? { _meta: { antigravity: { turnUsage: { inputTokens: st.used - 100, outputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 50, totalTokens: st.used } } } } : {}) });
+	};
+	// Waits `ms`, less on a cancel, and with `forMessage` less when a message AGY hasn't answered arrives.
+	const steerWait = (st, ms, forMessage = false) => new Promise(resolve => {
+		let timer;
+		const done = () => { clearTimeout(timer); if (st.poke === poke) st.poke = null; resolve(); };
+		const poke = () => { if (st.cancelled || (forMessage && st.inbox.length > st.answered)) done(); };
+		timer = setTimeout(done, Math.max(0, ms));
+		st.poke = poke;
+		poke();
+	});
+	const steerAnswer = (st, withTurn = true) => {
+		const fresh = st.inbox.slice(st.answered);
+		st.answered = st.inbox.length;
+		notify(st.sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Got: " + fresh.join(" | ") } });
+		stepEnd(st, withTurn);
+	};
+	const steerEnd = st => {
+		if (st.done) return;
+		st.done = true;
+		if (steer === st) steer = null;
+		if (st.open !== null) { const open = st.open; st.open = null; result(open, { stopReason: "end_turn", usage: fixture.usage }); }
+	};
+	const cmdStart = (st, toolCallId, cmd, extra = {}) => {
+		notify(st.sid, { sessionUpdate: "tool_call", toolCallId, name: "run_command", args: { CommandLine: cmd, ...extra }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd, ...extra } });
+		notify(st.sid, { sessionUpdate: "tool_call_update", toolCallId, name: "run_command", args: { CommandLine: cmd, ...extra }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd, ...extra } });
+	};
+	// The closing frame repeats the name and command, as real AGY's did; `idOnly` leaves them out.
+	const cmdDone = (st, toolCallId, cmd, output, idOnly = false) => notify(st.sid, idOnly ? { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: { output, exit_code: 0 } }
+		: { sessionUpdate: "tool_call_update", toolCallId, name: "run_command", args: { CommandLine: cmd }, status: "completed", kind: "execute", title: cmd, rawInput: { CommandLine: cmd }, rawOutput: { output, exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: output } }] });
+	const askCommand = async (st, askId, toolCallId, cmd) => {
+		notify(st.sid, { sessionUpdate: "tool_call_update", toolCallId, name: "run_command", args: { CommandLine: cmd }, status: "pending", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
+		st.asking++;
+		const reply = await ask(askId, "session/request_permission", commandRequest(st.sid, toolCallId, cmd));
+		st.asking--;
+		record({ permissionReply: reply, toolCallId });
+		return reply;
+	};
+	const REFUSED_WHILE_ASKING = sid => `Can't add this prompt to session ${sid}: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again`;
+	/** A prompt sent while a steer turn runs joins it. `onJoin` returning false has answered the prompt itself. */
+	function steerJoin(st, id, text, images) {
+		record({ steerJoin: text, images: images.length });
+		if (st.onJoin && st.onJoin(id, text, images) === false) return;
+		if (st.asking > 0) return error(id, -32603, REFUSED_WHILE_ASKING(st.sid));
+		const before = st.open;
+		st.open = id;
+		st.inbox.push(text);
+		if (before !== null) setTimeout(() => result(before, { stopReason: "end_turn" }), 4);
+		st.poke?.();
+	}
 	// AGY 1.5.14 sends `usage_update` (a context meter, not a token count) at session start, after each model call and after a model or effort change; mode `usage-updates` makes the fake do the same.
 	const usageOn = modes.has("usage-updates"), usage = sid => { if (usageOn) notify(sid, fixture.usageUpdate); };
 	const flushEchoes = () => { while (heldEchoes.length) heldEchoes.shift()(); };
@@ -88,6 +152,7 @@ module.exports = function run(cfg) {
 		const images = (params.prompt || []).filter(b => b && b.type === "image").map(imageRow);
 		const scenario = (/^\[([\w-]+)\]/.exec(text) || [])[1];
 		const sid = params.sessionId;
+		if (steer && !steer.done && steer.sid === sid) return steerJoin(steer, id, text, images);
 		const turn = { id, sid, cancelled: false, settled: false, onCancel: null };
 		activePrompt = turn;
 		const chunk = t => notify(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
@@ -139,19 +204,183 @@ module.exports = function run(cfg) {
 					if (turn.settled) return;
 					chunk("Released.");
 					return end();
-				// pi-21.15.1: `steer-background` says STARTED and keeps the turn open for 5 s (or until a cancel; rbf-agy-steer-rpc.test.ts times its messages and its 4500 ms check on this 5 s), as AGY does while a background command runs; `steer-cancel` says STARTED and, once cancelled, takes 1.8 s to reply.
+				// pi-21.15: `steer-background` says STARTED, ends a step and keeps the turn open for 5 s (rbf-agy-steer-rpc.test.ts times its messages on this 5 s), as AGY does while a background command runs, and answers a
+				// message that joins at once. `steer-cancel` says STARTED and, once cancelled, takes 1.8 s to reply.
 				case "steer-background": {
+					const st = steerTurn(turn, sid);
 					chunk("STARTED");
-					await new Promise(resolve => { turn.onCancel = resolve; setTimeout(resolve, 5000); });
-					if (turn.settled || turn.cancelled) return;
+					stepEnd(st);
+					const until = Date.now() + 5000;
+					while (!st.cancelled && Date.now() < until) {
+						await steerWait(st, until - Date.now(), true);
+						if (!st.cancelled && st.inbox.length > st.answered) steerAnswer(st);
+					}
+					if (st.cancelled) return;
 					chunk("Background finished.");
-					return end();
+					stepEnd(st);
+					return steerEnd(st);
 				}
-				case "steer-cancel":
+				case "steer-cancel": {
+					const st = steerTurn(turn, sid);
+					st.cancelDelay = 1800;
 					chunk("STARTED");
-					turn.cancelDelay = 1800;
-					await new Promise(resolve => { turn.onCancel = resolve; });
+					stepEnd(st);
+					while (!st.cancelled) {
+						await steerWait(st, 120000, true);
+						if (!st.cancelled && st.inbox.length > st.answered) steerAnswer(st);
+					}
 					return;
+				}
+				// A command AGY was already allowed to run (`ms=` long, 3 s by default, 10 s for `steer-two`). With a message waiting when it finishes, AGY answers it and starts nothing else; without, its plan goes on with a
+				// second command. `ask` asks a question first, `perm` asks for approval first, `idonly` sends a closing frame with only the id, `diverge` has AGY change its own model just after a message joins.
+				case "steer-command": case "steer-two": {
+					const st = steerTurn(turn, sid);
+					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || (scenario === "steer-two" ? 10000 : 3000)), cmd = "sleep 5 && echo one";
+					if (/\bdiverge\b/.test(text)) st.onJoin = () => { setTimeout(() => notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) }), 20); };
+					chunk("STARTED");
+					stepEnd(st);
+					if (/\bask\b/.test(text)) {
+						st.asking++;
+						record({ elicitationReply: await ask("steer-q-1", "elicitation/create", oneQuestion(sid, "call_steer_q")) });
+						st.asking--;
+						if (st.cancelled) return;
+					}
+					cmdStart(st, "call_steer_1", cmd);
+					if (/\bperm\b/.test(text)) {
+						await askCommand(st, "steer-perm-1", "call_steer_1", cmd);
+						if (st.cancelled) return;
+						notify(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_steer_1", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd });
+					}
+					await steerWait(st, ms);
+					if (st.cancelled) return;
+					cmdDone(st, "call_steer_1", cmd, "one\n", /\bidonly\b/.test(text));
+					if (st.inbox.length > st.answered) { steerAnswer(st); return steerEnd(st); }
+					chunk("Next.");
+					stepEnd(st);
+					cmdStart(st, "call_steer_2", "sleep 1 && echo two");
+					await steerWait(st, 300);
+					if (st.cancelled) return;
+					cmdDone(st, "call_steer_2", "sleep 1 && echo two", "two\n");
+					if (st.inbox.length > st.answered) steerAnswer(st);
+					else { chunk("All done."); stepEnd(st); }
+					return steerEnd(st);
+				}
+				// 20 pieces of text over 2 s, with a title frame and a background command's update after piece 10, then the step's end. Before the first piece: the command list, a title and a zero count, none of them a
+				// step, then a quick `ls` whose tool call ends one 50 ms before the text starts. `perm`: after the text, a tool call 3 ms later and its approval request 12 ms after that, as real AGY sends them.
+				case "steer-text": {
+					const st = steerTurn(turn, sid);
+					notify(sid, commandsUpdate());
+					notify(sid, { sessionUpdate: "session_info_update", title: "Twenty pieces" });
+					notify(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 });
+					await steerWait(st, 400);
+					if (st.cancelled) return;
+					cmdStart(st, "call_text_ls", "ls");
+					cmdDone(st, "call_text_ls", "ls", "a.txt\n");
+					await steerWait(st, 50);
+					for (let i = 0; i < 20 && !st.cancelled; i++) {
+						chunk(`p${i} `);
+						if (i === 9) {
+							notify(sid, { sessionUpdate: "session_info_update", title: "Twenty pieces, half way" });
+							notify(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_bg_text", status: "in_progress", rawOutput: { output: "tick" } });
+						}
+						await steerWait(st, 100);
+					}
+					if (st.cancelled) return;
+					stepEnd(st);
+					if (/\bperm\b/.test(text)) {
+						const cmd = "echo after-text";
+						await sleep(3);
+						notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_text_perm", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
+						await sleep(12);
+						await askCommand(st, "steer-text-perm", "call_text_perm", cmd);
+						if (st.cancelled) return;
+						cmdDone(st, "call_text_perm", cmd, "after-text\n");
+					}
+					await steerWait(st, 3000, true);
+					if (st.cancelled) return;
+					if (st.inbox.length > st.answered) steerAnswer(st);
+					else { chunk("done"); stepEnd(st); }
+					return steerEnd(st);
+				}
+				// An approval in the moment after Pi lets the turn go. `before`: AGY asks `askAt=` ms (600) after its command starts, so the request waits for the next message. `after`: AGY asks as the next message
+				// arrives and refuses that message with -32603, as real AGY did; once the answer is in, the message is sent again and taken.
+				case "steer-approval": {
+					const st = steerTurn(turn, sid);
+					const cmd = "sleep 1 && echo two";
+					chunk("STARTED");
+					stepEnd(st);
+					cmdStart(st, "call_steer_run", "sleep 3 && echo one");
+					let asked;
+					if (/\bafter\b/.test(text)) {
+						st.onJoin = (joinId) => {
+							if (asked) return;
+							notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_steer_perm", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
+							asked = askCommand(st, "steer-approval-1", "call_steer_perm", cmd); // the request is on the wire before the refusal
+							error(joinId, -32603, REFUSED_WHILE_ASKING(sid));
+							return false;
+						};
+						await steerWait(st, 30000, true);
+					}
+					else {
+						await steerWait(st, Number((/\baskAt=(\d+)/.exec(text) || [])[1] || 600));
+						notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_steer_perm", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
+						asked = askCommand(st, "steer-approval-1", "call_steer_perm", cmd);
+					}
+					if (st.cancelled) return;
+					await asked;
+					if (st.cancelled) return;
+					cmdDone(st, "call_steer_perm", cmd, "two\n");
+					await steerWait(st, 3000, true);
+					if (st.cancelled) return;
+					if (st.inbox.length > st.answered) steerAnswer(st);
+					else { chunk("done"); stepEnd(st); }
+					return steerEnd(st);
+				}
+				// After its turn's reply AGY carries on by itself, as in round 2's (d): its background command finishes `gap=` ms (300) later, it ends a step with no `turnUsage`, and it runs a second command `ms=` long (3 s).
+				// A message that arrives meanwhile is answered after that command, with its own reply.
+				case "steer-wake": {
+					const st = steerTurn(turn, sid);
+					const gap = Number((/\bgap=(\d+)/.exec(text) || [])[1] || 300), ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 3000);
+					cmdStart(st, "call_daemon", "sleep 15 && echo finished", { IsDaemon: true });
+					chunk("STARTED");
+					stepEnd(st);
+					if (st.open !== null) { const open = st.open; st.open = null; result(open, { stopReason: "end_turn", usage: fixture.usage }); }
+					await steerWait(st, gap);
+					if (st.cancelled) return;
+					cmdDone(st, "call_daemon", "sleep 15 && echo finished", "finished\n");
+					await steerWait(st, 100);
+					if (st.cancelled) return;
+					stepEnd(st, false);
+					cmdStart(st, "call_after", "sleep 10 && echo after");
+					await steerWait(st, ms);
+					if (st.cancelled) return;
+					cmdDone(st, "call_after", "sleep 10 && echo after", "after\n");
+					if (st.inbox.length > st.answered) { steerAnswer(st); return steerEnd(st); }
+					chunk("DONE");
+					stepEnd(st, false);
+					return steerEnd(st);
+				}
+				// A command that says nothing for `ms=` (10 s), then ends AGY's turn on the newest prompt. `steer-refused` also refuses a message with an image (-32602), after two frames of that command unless its text says
+				// `noframes`.
+				case "steer-silent": case "steer-refused": {
+					const st = steerTurn(turn, sid);
+					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 10000), cmd = "sleep 10";
+					if (scenario === "steer-refused") st.onJoin = (joinId, joined, imgs) => {
+						if (!imgs.length) return;
+						if (!/\bnoframes\b/.test(joined)) for (const n of [1, 2]) notify(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_silent", name: "run_command", status: "in_progress", kind: "execute", title: cmd, rawOutput: { output: `tick ${n}` } });
+						setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), 30);
+						return false;
+					};
+					chunk("STARTED");
+					stepEnd(st);
+					cmdStart(st, "call_silent", cmd);
+					await steerWait(st, ms);
+					if (st.cancelled) return;
+					cmdDone(st, "call_silent", cmd, "");
+					if (st.inbox.length > st.answered) steerAnswer(st);
+					else { chunk("Silent command finished."); stepEnd(st); }
+					return steerEnd(st);
+				}
 				case "cancel-wait":
 					await new Promise(resolve => { turn.onCancel = resolve; });
 					return;
@@ -750,6 +979,16 @@ module.exports = function run(cfg) {
 				return result(m.id, {});
 			}
 			case "session/cancel": {
+				if (steer && !steer.done) {
+					const st = steer, open = st.open;
+					st.cancelled = true; st.done = true; st.open = null; steer = null;
+					st.poke?.();
+					if (open === null) { record({ cancelWithNoPrompt: true }); return; }
+					if (modes.has("cancel-timeout")) return;
+					const reply = () => result(open, { stopReason: "cancelled", usage: fixture.usage });
+					if (st.cancelDelay) setTimeout(reply, st.cancelDelay); else reply();
+					return;
+				}
 				if (!activePrompt || activePrompt.settled) { record({ cancelWithNoPrompt: true }); if (wakes.current) wakes.current.cancelled = true; }
 				if (activePrompt && !activePrompt.settled) {
 					activePrompt.cancelled = true;

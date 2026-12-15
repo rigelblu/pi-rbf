@@ -574,3 +574,47 @@ describe("pi-21.3 ACP recovery chain: wake turns", () => {
 		expect(failure(() => selectAcpRecoveryAnchor(c.saved(), next.id))).toBe("mismatch");
 	});
 });
+
+// pi-21.15.2: a message that takes AGY's turn over mid-turn saves the same records as two turns in a row (14_design-technical-system.md, "Saved order for one mid-turn message"). A command that started under
+// the first message and finished under the second is saved once, under the second.
+describe("pi-21.15.2 ACP recovery chain: a mid-turn chat", () => {
+	/** user 1, dispatch 1, answer 1 (AGY's text so far), completion 1, user 2, dispatch 2, the crossed command's activity under 2, answer 2, completion 2: `cut` keeps the first `cut` of those. */
+	function midTurn(cut: number) {
+		const c = chat(), steps: Array<() => void> = [];
+		let u1: any, d1: any, a1: any, u2: any, d2: any, a2: any;
+		steps.push(() => { u1 = c.user("Run the checks"); c.conversation(); });
+		steps.push(() => { d1 = c.dispatch(u1); });
+		steps.push(() => { a1 = c.assistant("STARTED"); });
+		steps.push(() => { c.completion(d1, a1); });
+		steps.push(() => { u2 = c.user("Stop after this one"); });
+		steps.push(() => { d2 = c.dispatch(u2); });
+		steps.push(() => { c.record(AGY_ACP_ACTIVITY, { inputEntryId: u2.id, sequence: 1, toolCallId: "call_steer_1", name: "run_command", command: "sleep 5 && echo one", state: "completed" }); });
+		steps.push(() => { a2 = c.assistant("BANANA"); });
+		steps.push(() => { c.completion(d2, a2); });
+		steps.slice(0, cut).forEach(step => step());
+		return c;
+	}
+
+	it("A21.15-14: resumes after a stop at each record of a mid-turn chat, except with a dispatch open or a message saved but not sent, which are refused as for any turn", () => {
+		const outcomes = Array.from({ length: 9 }, (_, i) => { const c = midTurn(i + 1), next = c.user("After restart"); return failure(() => selectAcpRecoveryAnchor(c.saved(), next.id)) ?? "resumes"; });
+		expect(outcomes).toEqual([
+			"mismatch", // user 1 saved, never dispatched: two user messages after the anchor, as after any message Pi saved but didn't send
+			"unknown", "unknown", // dispatch 1 open
+			"resumes", // completion 1
+			"mismatch", // user 2 saved, never dispatched: the same
+			"unknown", "unknown", "unknown", // dispatch 2 open
+			"resumes", // completion 2
+		]);
+	});
+
+	it("A21.15-14: still resumes chats saved by v0.33.7, with a busy refusal between turns and one inside a turn", () => {
+		const c = chat(), u1 = c.user("first"); c.conversation(); const d = c.dispatch(u1), a = c.assistant();
+		const busyInside = { user: c.user("typed while it works"), error: c.assistant("AGY is busy. Your message was not sent. Wait for the current request to finish.", "error") };
+		c.refusal(busyInside.user, busyInside.error, { dispatchId: d.id });
+		const done = c.completion(d, a);
+		const busyAfter = { user: c.user("typed as it woke"), error: c.assistant("AGY is busy. Your message was not sent. Wait for the current request to finish.", "error") };
+		c.refusal(busyAfter.user, busyAfter.error);
+		const next = c.user("after restart");
+		expect(selectAcpRecoveryAnchor(c.saved(), next.id)!.completion.id).toBe(done.id);
+	});
+});

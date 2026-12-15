@@ -1158,6 +1158,25 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 	});
 });
 
+// pi-21.15.2: a turn the owner let go (`release()`) that no message took over. Pi shows it as a wake on its prompt's reply; closing the owner first is a stop in the middle of a turn.
+describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
+	it("A21.15-9: quitting Pi while a released turn is shown, with its prompt still open, is not a clean stop", async () => {
+		const f = fake(""), owner = await f.open([]);
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		const first = owner.prompt("[steer-silent] ms=8000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		expect(await first).toMatchObject({ released: true });
+		owner.showReleased();
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 2000 });
+		void owner.attachWake(collect().handlers, { quietMs: 100 }).catch(() => undefined);
+		await new Promise(r => setTimeout(r, 600)); // AGY's command is silent past the quiet time: only its prompt's reply ends the turn
+		expect(owner.state).toBe("waking");
+		expect((await owner.close()).classification).not.toBe("clean");
+	});
+});
+
 describe("pi-21.13 ACP owner: images", () => {
 	const png = pngBytes(8, 4).toString("base64"), jpeg = jpegBytes(30, 20).toString("base64");
 	const blocks: AcpPromptBlock[] = [{ type: "text", text: "look at these" }, { type: "image", mimeType: "image/png", data: png }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
