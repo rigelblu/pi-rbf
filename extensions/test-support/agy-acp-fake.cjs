@@ -307,7 +307,7 @@ module.exports = function run(cfg) {
 				}
 				// An approval in the moment after Pi lets the turn go. By default AGY asks `askAt=` ms (600) after its command starts, so the request waits for the next message. `after`: AGY asks as the next message
 				// arrives and refuses that message with -32603, as real AGY did; once the answer is in, the message is sent again and taken.
-				// `second=` ms: AGY asks for a second command's approval that long after the first, while the first may still be open.
+				// `second=` ms: AGY asks for a second command's approval that long after the first, while the first may still be open. `move`: AGY changes its own model just before it asks. `refimg`: a message with an image is refused.
 				case "steer-approval": {
 					const st = steerTurn(turn, sid);
 					const cmd = "sleep 1 && echo two";
@@ -326,7 +326,9 @@ module.exports = function run(cfg) {
 						await steerWait(st, 30000, true);
 					}
 					else {
+						if (/\brefimg\b/.test(text)) st.onJoin = refuseImages;
 						await steerWait(st, Number((/\baskAt=(\d+)/.exec(text) || [])[1] || 600));
+						if (/\bmove\b/.test(text)) notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) });
 						notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_steer_perm", name: "run_command", args: { CommandLine: cmd }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd } });
 						asked = askCommand(st, "steer-approval-1", "call_steer_perm", cmd);
 					}

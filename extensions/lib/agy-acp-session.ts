@@ -965,7 +965,7 @@ export class AcpOwner {
 				this.armed = true;
 				this.move("accepting", "idle");
 				this.move("prompting", "idle");
-				done(() => resolve({ stopReason: "cancelled", diverged: false, usage: undefined }));
+				done(() => resolve({ stopReason: "cancelled", diverged: this._diverged, usage: undefined }));
 			};
 			if (sent) slot.onReply = stopAccepting;
 			else if (rel!.prompt) rel!.onPromptReply = stopAccepting;
