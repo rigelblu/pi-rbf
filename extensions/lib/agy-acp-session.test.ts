@@ -1211,6 +1211,26 @@ describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
 		await expect(shown).rejects.toBeInstanceOf(AcpCancelTimeoutError);
 		expect((await owner.close()).classification).not.toBe("clean");
 	});
+	/** A turn released before AGY moves its own model and asks for approval: both wait in the buffer for the next message. */
+	async function releasedBeforeMove(f: ReturnType<typeof fake>, owner: AcpOwner, flags = "") {
+		owner.setWakeListener(() => {});
+		const first = owner.prompt(`[steer-approval] move ${flags} askAt=600 Go`, collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await vi.waitFor(() => expect(f.rows().some(r => r.out?.method === "session/request_permission")).toBe(true), { timeout: 5000 });
+		await new Promise(r => setTimeout(r, 50));
+	}
+
+	it("A21.15-8: Esc while the approval held under the next message is open, after AGY changed its own model: the message ends as diverged", async () => {
+		const f = fake(""), owner = await f.open([], { permission: () => new Promise(() => {}) });
+		await releasedBeforeMove(f, owner);
+		const esc = new AbortController();
+		const next = owner.prompt("Next", collect().handlers, { signal: esc.signal });
+		await new Promise(r => setTimeout(r, 100)); // the approval is open under the message
+		esc.abort();
+		expect(await next).toMatchObject({ stopReason: "cancelled", diverged: true });
+	});
 });
 
 describe("pi-21.13 ACP owner: images", () => {
