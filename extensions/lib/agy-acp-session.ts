@@ -730,7 +730,7 @@ export class AcpOwner {
 		catch (error) {
 			this.move("waking", "ineligible"); // before abandonWake, which would put an owner back to idle
 			this.abandonWake();
-			if (wake.prompt) this.turnOpen = true; // its reply never came, so the prompt is still open and the stop cannot be verified
+			this.turnOpen = true; // a wake that fails has no reply to say AGY stopped
 			throw error;
 		}
 		finally {

@@ -1231,6 +1231,18 @@ describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
 		esc.abort();
 		expect(await next).toMatchObject({ stopReason: "cancelled", diverged: true });
 	});
+
+	it("A21.15-9: a wake whose link breaks is not a clean stop, also when AGY exits with code 0", async () => {
+		const f = fake("exit-zero"), owner = await f.open([]);
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[wake-question-link-lost] go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		writeFileSync(f.release, "");
+		await expect(shown).rejects.toBeInstanceOf(AcpLostError);
+		expect((await owner.close()).classification).not.toBe("clean");
+	});
 });
 
 describe("pi-21.13 ACP owner: images", () => {
