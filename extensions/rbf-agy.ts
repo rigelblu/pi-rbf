@@ -1463,6 +1463,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						},
 					});
 					used = o;
+					// AGY can carry on by itself while the settings step runs.
+					if (o.working && acpLastKey === "followUp")
+						throw new Error(AGY_COPY.stillWorking);
 					// AGY works on: the message goes to the model and effort AGY holds, and a new selection applies from the next turn AGY starts.
 					if (o.working && acked.model) message.model = acked.model;
 					// A newer selection while the pair was being checked cancels this send before anything is written.

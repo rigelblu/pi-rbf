@@ -3664,6 +3664,21 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect(recordsOf(h, AGY_ACP_COMPLETION)).toHaveLength(2);
 	});
 
+	// Pi hands over an Alt+Enter message as AGY's turn ends, with AGY done; AGY carries on by itself while the message sets AGY's effort.
+	it("refuses an Alt+Enter message with the still-working line when AGY carries on by itself while the message sets AGY's model or effort", async () => {
+		const h = wakeHarness("wake-hold,slow-set:500");
+		await afterTurn(h, "wake");
+		const text = "Queued with Alt+Enter";
+		await h.emit("input", { text, source: "interactive", streamingBehavior: "followUp" });
+		await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() } });
+		const queued = run(h, text, { reasoning: "low" }); // a new effort: two settings calls, slow
+		await vi.waitFor(() => expect(received(h, "session/set_config_option").length).toBeGreaterThan(2), { timeout: 15000 });
+		await wakeNow(h); // AGY carries on inside the settings step
+		const refused = await queued;
+		expect(shown(refused.message)).toBe(AGY_COPY.stillWorking);
+		expect(prompts(h), "the message never reached AGY").toEqual(["[wake] go"]);
+	}, 20000);
+
 	// A wake that starts while Tom's prompt is in its settings step is kept, but the step itself can still fail: an effort AGY will not take, a command list that never arrives, a name that is an AGY command. Each refuses
 	// the prompt before anything is sent with its own line (pi-21.15.2: no busy refusal), the owner is kept, and the wake runs after it.
 	it("refuses a prompt whose settings step fails after AGY woke with that step's own line, keeps the owner, and still runs the wake turn", async () => {
