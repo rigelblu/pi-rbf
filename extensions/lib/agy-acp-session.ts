@@ -82,16 +82,30 @@ export interface AcpOwnerRequestHandlers {
 }
 export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
 const promptBlocks = (input: string | readonly AcpPromptBlock[]): readonly AcpPromptBlock[] => typeof input === "string" ? [{ type: "text", text: input }] : input;
-export interface AcpPromptResult { stopReason: string; /** AGY changed model or thinking level during this turn, and no call of Pi's explains it. */ diverged: boolean; usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number } | undefined }
-export type AcpState = "idle" | "prompting" | "waking" | "ineligible" | "retired";
-/** How a wake turn ended: AGY went quiet, or Pi cancelled it (Esc). */
-export interface AcpWakeResult { ended: "quiet" | "cancelled"; /** AGY changed model or thinking level during the wake, and no call of Pi's explains it. */ diverged: boolean }
+export type AcpUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number };
+export interface AcpPromptResult {
+	stopReason: string;
+	/** AGY changed model or thinking level during this turn, and no call of Pi's explains it. */
+	diverged: boolean;
+	usage: AcpUsage | undefined;
+	/** Pi let go of the turn with `release()`: AGY is still working, and the next prompt takes it over. `usage` is AGY's last `turnUsage` for it. */
+	released?: boolean;
+}
+/**
+ * `released`: a turn AGY is still running that no Pi message shows; its frames wait in a buffer until the next prompt takes it over (`prompt()`), or Pi shows (`showReleased()`) or stops it (`stopReleased()`).
+ * `accepting`: a prompt sent from `released` or `waking` that AGY hasn't accepted yet; frames keep buffering, so a refusal shows nothing.
+ */
+export type AcpState = "idle" | "prompting" | "waking" | "released" | "accepting" | "ineligible" | "retired";
+/** How a wake turn ended: AGY went quiet, Pi cancelled it (Esc), or Pi let go of it for the next prompt (`release()`). */
+export interface AcpWakeResult { ended: "quiet" | "cancelled" | "released"; /** AGY changed model or thinking level during the wake, and no call of Pi's explains it. */ diverged: boolean }
 export interface AcpWakeOptions {
 	signal?: AbortSignal;
 	/** How long AGY must stay silent before the wake ends. 3 s unless a test shortens it. */
 	quietMs?: number;
 	/** True while something that must finish first is open (an approval dialog): the wake does not end then. */
 	busy?: () => boolean;
+	/** For a wake that shows a released turn's open prompt: how long Esc waits for that prompt's reply. 3 s unless a test shortens it. */
+	cancelGraceMs?: number;
 }
 /** The default silence that ends a wake turn (Decisions 2026-11-22). */
 export const WAKE_QUIET_MS = 3_000;
@@ -104,6 +118,25 @@ const NOT_A_WAKE_UPDATE = new Set(["usage_update", "config_option_update", "avai
 type BufferedFrame =
 	| { kind: "update"; update: any }
 	| { kind: "request"; method: string; params: any; id: RpcId; resolve(value: unknown): void; reject(error: unknown): void };
+/** One `session/prompt` on the wire. `onReply` belongs to the `prompt()` still waiting for it; a reply that finds none changes nothing. */
+interface PromptSlot { onReply?: (value: unknown) => void }
+/** A released turn: `prompt` is its open prompt (none for a released wake, which ends after the quiet time instead). */
+interface Released {
+	buffer: BufferedFrame[];
+	prompt: PromptSlot | undefined;
+	ended: boolean;
+	lastFrameAt: number;
+	/** Frames reach the handlers of a prompt that is answering a buffered request before it sends. */
+	live?: boolean;
+	/** `stopReleased()` is waiting for the reply: a request that arrives now is answered as cancelled. */
+	stopping?: boolean;
+	timer?: ReturnType<typeof setTimeout>;
+	onPromptReply?: () => void;
+}
+/** How long AGY has to refuse a prompt sent while it works before Pi counts it accepted: 1 s, 3 s with images (real AGY refused images in 0.3 and 1.0 s, pi-21.13). */
+const ACCEPT_MS = 1_000, ACCEPT_IMAGES_MS = 3_000;
+/** Between AGY's steps: how long after a step's end Pi waits for its tool call and approval request (1 to 16 ms in the recordings), and how long silence after text counts as one. */
+const STEP_SETTLE_MS = 250, TEXT_STEP_MS = 2_000;
 
 /** A selection AGY does not offer (`unsupported`) or one its replies did not confirm (`not-confirmed`). Nothing was sent. */
 export class AcpConfigError extends Error {
@@ -122,6 +155,15 @@ export class AcpCancelTimeoutError extends Error {
 	}
 }
 
+function answerCancelled(frame: Extract<BufferedFrame, { kind: "request" }>): void {
+	if (frame.method === "session/request_permission") frame.resolve({ outcome: { outcome: "cancelled" } });
+	else frame.reject(new AcpRpcError(-32603, "Pi could not show the question"));
+}
+function cancelledReply(method: string): unknown {
+	if (method === "session/request_permission") return { outcome: { outcome: "cancelled" } };
+	throw new AcpRpcError(-32603, "Pi could not show the question");
+}
+
 export function isAcpSignInError(error: unknown): boolean {
 	return error instanceof AcpRpcError
 		&& error.code === -32000
@@ -136,6 +178,12 @@ export function isAcpUpFrontRefusal(error: unknown): error is AcpRpcError {
 
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const tokens = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+const usageOf = (u: unknown): AcpUsage | undefined => {
+	if (!isObject(u)) return undefined;
+	const whole = (v: unknown) => v === undefined || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
+	if (![u.inputTokens, u.outputTokens, u.cachedReadTokens, u.cachedWriteTokens, u.totalTokens].every(whole)) return undefined;
+	return { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) };
+};
 
 function readConfig(value: unknown): AcpConfigOption[] | undefined {
 	if (!Array.isArray(value)) return undefined;
@@ -185,12 +233,22 @@ export class AcpOwner {
 	/** Called once when the attach timer drops a wake no turn picked up: the provider stops AGY and says so when it never sent the marker. */
 	private wakeDropped: (() => void) | undefined;
 	/** A wake turn in progress. Its frames wait in `buffer` until the provider attaches, then flow as in a prompt. */
-	private wake: { buffer: BufferedFrame[]; attached: boolean; lastFrameAt: number; frames: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+	private wake: { buffer: BufferedFrame[]; attached: boolean; lastFrameAt: number; frames: number; timer?: ReturnType<typeof setTimeout>; /** A released turn's open prompt: the wake ends on its reply, not on silence. */ prompt?: PromptSlot; onPromptReply?: () => void } | undefined;
 	/** A wake can only follow a turn: set when the first prompt's result arrives. Frames that follow `session/new` or `session/resume` are not AGY waking. */
 	private armed = false;
 	private wakeHoldUntil = 0;
 	/** How long a wake waits for the provider's turn before the owner gives it up. WAKE_ATTACH_MS in use; a test seam otherwise. */
 	wakeAttachMs = WAKE_ATTACH_MS;
+	/** How long a released wake, which has no prompt to reply to, must be silent to count as ended. WAKE_QUIET_MS in use; a test seam otherwise. */
+	releasedQuietMs = WAKE_QUIET_MS;
+	/** The newest prompt AGY accepted and hasn't replied to. Only its reply ends a turn; an earlier prompt's reply only means AGY accepted the newer one. */
+	private openPrompt: PromptSlot | undefined;
+	private rel: Released | undefined;
+	/** Resolves the running `prompt()` or wake as released; set only while one runs. */
+	private releaseRun: (() => void) | undefined;
+	/** AGY's steps, read as frames arrive, also while they wait in a buffer. A step belongs to AGY's turn, so a prompt that takes a turn over keeps it. */
+	private steps = { lastUsed: undefined as number | undefined, endedAt: 0, toolAt: 0, lastFrameAt: 0, textSince: false, pending: new Set<string>() };
+	private lastTurnUsage: AcpUsage | undefined;
 
 	private constructor(readonly child: ChildProcessWithoutNullStreams, private readonly seen: ChildWatch, readonly cwd: string, readonly acpSessionId: string, snapshot: AcpConfigOption[], private readonly client: AcpClient, readonly onLost: (error: AcpLostError) => void, requests?: AcpOwnerRequestHandlers, private readonly offersClose = false) {
 		this.snapshot = snapshot;
@@ -201,7 +259,50 @@ export class AcpOwner {
 	/** True from AGY's first between-turn frame until the wake turn has ended. */
 	get waking(): boolean { return this._state === "waking"; }
 	/** True while a turn (a prompt or a wake) is running: its frames reach the handlers. */
-	private get inTurn(): boolean { return this._state === "prompting" || this._state === "waking"; }
+	private get inTurn(): boolean { return this._state === "prompting" || this._state === "waking" || (this._state === "accepting" && !!this.rel?.live); }
+	/** AGY works on with no Pi message showing it, or a wake is going: a message sent now skips the settings step. */
+	get working(): boolean { return (this._state === "released" && !!this.rel && !this.rel.ended) || this._state === "waking"; }
+	/** A message can take the owner now: idle, a released turn, or a wake no run has attached to yet. */
+	get takesPrompt(): boolean { return this._state === "idle" || this._state === "released" || (this._state === "waking" && !this.wake?.attached); }
+	get diverged(): boolean { return this._diverged; }
+	/** The token counts AGY last reported for the prompt sent last, or undefined. */
+	get turnUsage(): AcpUsage | undefined { return this.lastTurnUsage; }
+	/**
+	 * True between two of AGY's steps, when a running prompt or wake can be let go: a step ended this turn with no text or thought since (or 2 s of silence after text), 250 ms passed since it and since the last
+	 * new tool call, no tool is waiting for approval, and the prompt sent last has been accepted.
+	 */
+	handOverReady(now = Date.now()): boolean {
+		if (this._state !== "prompting" && !(this._state === "waking" && this.wake?.attached)) return false;
+		const s = this.steps;
+		let ended = s.endedAt;
+		if (s.textSince) {
+			if (now - s.lastFrameAt < TEXT_STEP_MS) return false;
+			ended = s.lastFrameAt + TEXT_STEP_MS;
+		}
+		return ended > 0 && now - Math.max(ended, s.toolAt) >= STEP_SETTLE_MS && s.pending.size === 0;
+	}
+	private resetSteps(): void { Object.assign(this.steps, { endedAt: 0, toolAt: 0, lastFrameAt: 0, textSince: false }); this.steps.pending.clear(); }
+	/** Settings, command-list and title frames, and a `usage_update` that repeats the count, mean nothing here. After a resume the first count only sets the one to compare with. */
+	private noteStep(u: any): void {
+		const s = this.steps, now = Date.now();
+		switch (u.sessionUpdate) {
+			case "usage_update": {
+				const turn = usageOf(u._meta?.antigravity?.turnUsage);
+				if (turn) this.lastTurnUsage = turn;
+				if (typeof u.used !== "number") return;
+				if (s.lastUsed !== undefined && u.used !== s.lastUsed) { s.endedAt = now; s.textSince = false; s.lastFrameAt = now; }
+				s.lastUsed = u.used;
+				return;
+			}
+			case "agent_message_chunk": case "agent_thought_chunk": s.textSince = true; s.lastFrameAt = now; return;
+			case "tool_call": s.endedAt = s.toolAt = s.lastFrameAt = now; s.textSince = false; break;
+			case "tool_call_update": s.lastFrameAt = now; break;
+			default: return;
+		}
+		if (typeof u.toolCallId !== "string") return;
+		if (u.status === "pending") s.pending.add(u.toolCallId);
+		else if (u.status !== undefined) s.pending.delete(u.toolCallId);
+	}
 	get lostError(): AcpLostError | undefined { return this.lostReason; }
 	config(): readonly AcpConfigOption[] { return this.snapshot; }
 	setRequestHandlers(handlers: AcpOwnerRequestHandlers | undefined): void { this.requestHandlers = handlers; }
@@ -262,14 +363,21 @@ export class AcpOwner {
 		if (this._state === "retired") return; // AGY may still talk while it answers session/close; none of it reaches Pi's turn, config or UI
 		if (method !== "session/update" || !isObject(params) || params.sessionId !== this.acpSessionId || !isObject(params.update)) return;
 		const u = params.update;
-		if (this.wake) {
+		if (!this.rel && !this.wake && this._state === "idle" && this.canWake() && typeof u.sessionUpdate === "string" && !NOT_A_WAKE_UPDATE.has(u.sessionUpdate)) {
+			this.resetSteps();
+			this.noteStep(u);
+			this.startWake([{ kind: "update", update: u }]);
+			return;
+		}
+		this.noteStep(u);
+		if (this.rel) {
+			this.rel.lastFrameAt = Date.now();
+			if (!this.rel.live) { this.rel.buffer.push({ kind: "update", update: u }); return; }
+		}
+		else if (this.wake) {
 			this.wake.lastFrameAt = Date.now();
 			this.wake.frames++;
 			if (!this.wake.attached) { this.wake.buffer.push({ kind: "update", update: u }); return; } // every frame from the wake's first one waits for the provider
-		}
-		else if (this._state === "idle" && this.canWake() && typeof u.sessionUpdate === "string" && !NOT_A_WAKE_UPDATE.has(u.sessionUpdate)) {
-			this.startWake().buffer.push({ kind: "update", update: u });
-			return;
 		}
 		this.applyUpdate(u);
 	}
@@ -320,9 +428,15 @@ export class AcpOwner {
 		}
 		const own = isObject(params) && params.sessionId === this.acpSessionId;
 		if (own && (method === "session/request_permission" || method === "elicitation/create")) {
+			const rel = this.rel;
+			if (rel && !rel.live) {
+				rel.lastFrameAt = Date.now();
+				if (rel.stopping) return cancelledReply(method);
+				return await new Promise<unknown>((resolve, reject) => { rel.buffer.push({ kind: "request", method, params, id, resolve, reject }); });
+			}
 			// A request between turns is AGY waking too: it waits, with the frames after it, for the provider to attach. Its reply goes out once the wake turn handles it.
 			if (this.wake) { this.wake.lastFrameAt = Date.now(); this.wake.frames++; }
-			const wake = this.wake ?? (this._state === "idle" && this.canWake() ? this.startWake() : undefined);
+			const wake = this.wake ?? (this._state === "idle" && this.canWake() ? (this.resetSteps(), this.startWake()) : undefined);
 			if (wake && !wake.attached) return await new Promise<unknown>((resolve, reject) => { wake.buffer.push({ kind: "request", method, params, id, resolve, reject }); });
 		}
 		return await this.handleRequest(method, params, id, own);
@@ -358,11 +472,16 @@ export class AcpOwner {
 
 	private canWake(): boolean { return this.armed && this.wakeListener !== undefined && Date.now() >= this.wakeHoldUntil && this.lostReason === undefined; }
 
-	private startWake() {
-		const wake: NonNullable<typeof this.wake> = { buffer: [], attached: false, lastFrameAt: Date.now(), frames: 0 };
+	private startWake(buffer: BufferedFrame[] = [], prompt?: PromptSlot) {
+		const wake: NonNullable<typeof this.wake> = { buffer, attached: false, lastFrameAt: Date.now(), frames: 0, prompt };
 		wake.timer = setTimeout(() => {
 			if (this.wake !== wake || wake.attached) return;
-			this.abandonWake();
+			if (wake.prompt) {
+				this.wake = undefined;
+				this.newReleased(wake.prompt, wake.buffer);
+				void this.stopReleased();
+			}
+			else this.abandonWake();
 			try { this.wakeDropped?.(); } catch { /* the wake is gone either way */ }
 		}, this.wakeAttachMs);
 		wake.timer.unref?.();
@@ -390,19 +509,139 @@ export class AcpOwner {
 		this.wake = undefined;
 		this.turnOpen = false;
 		this.move("waking", "idle");
-		for (const frame of wake.buffer.splice(0)) {
-			// No turn owns a settings or command-list update that arrived between turns, so it takes effect even though the wake that held it never ran: a snapshot that kept an old pair would let the next
-			// send skip its settings calls while AGY runs another one. The answer chunks and tool frames are dropped with the wake.
+		this.dropBuffer(wake.buffer);
+	}
+
+	/**
+	 * No turn owns a settings or command-list update that arrived between turns, so it takes effect even though the turn that held it never ran: a snapshot that kept an old pair would let the next send skip its
+	 * settings calls while AGY runs another one. Requests are answered as for a turn that is over. The answer chunks and tool frames are dropped.
+	 */
+	private dropBuffer(buffer: BufferedFrame[]): void {
+		for (const frame of buffer.splice(0)) {
 			if (frame.kind === "update" && (frame.update.sessionUpdate === "config_option_update" || frame.update.sessionUpdate === "available_commands_update")) { this.applyUpdate(frame.update); continue; }
-			if (frame.kind !== "request") continue;
-			if (frame.method === "session/request_permission") frame.resolve({ outcome: { outcome: "cancelled" } });
-			else frame.reject(new AcpRpcError(-32603, "Pi could not show the question"));
+			if (frame.kind === "request") answerCancelled(frame);
 		}
+	}
+
+	/** Forgets a released turn: its timer, and its buffer as `dropBuffer` does. */
+	private dropReleased(): void {
+		const rel = this.rel;
+		if (!rel) return;
+		clearTimeout(rel.timer);
+		this.rel = undefined;
+		this.dropBuffer(rel.buffer);
+	}
+
+	private newReleased(prompt: PromptSlot | undefined, buffer: BufferedFrame[] = []): Released {
+		const rel: Released = { buffer, prompt, ended: false, lastFrameAt: Date.now() };
+		this.rel = rel;
+		this._state = "released";
+		this.turnOpen = true;
+		if (!prompt) {
+			// A released wake has no prompt to reply to: it ends after the quiet time, as a wake does. A request still waiting keeps it going.
+			const tick = () => {
+				if (this.rel !== rel || rel.ended) return;
+				if (rel.buffer.some(f => f.kind === "request") || Date.now() - rel.lastFrameAt < this.releasedQuietMs) { rel.timer = setTimeout(tick, 50); rel.timer.unref?.(); return; }
+				this.endReleased(rel);
+			};
+			rel.timer = setTimeout(tick, 50);
+			rel.timer.unref?.();
+		}
+		return rel;
+	}
+
+	private endReleased(rel: Released): void {
+		rel.ended = true;
+		clearTimeout(rel.timer);
+		if (this.rel === rel && this._state === "released") this.turnOpen = false;
+	}
+
+	/**
+	 * Lets go of the running prompt or attached wake without stopping AGY: the `prompt()` or `attachWake()` waiting on it resolves as released, and every later frame and request waits in a buffer until the next
+	 * prompt takes the turn over. Sends nothing and starts no timer but a released wake's quiet time. False when there is nothing to let go.
+	 */
+	release(): boolean {
+		const run = this.releaseRun;
+		if (!run) return false;
+		if (this._state === "prompting") {
+			const open = this.openPrompt;
+			this.openPrompt = undefined;
+			this.newReleased(open);
+		}
+		else if (this._state === "waking" && this.wake?.attached) {
+			const wake = this.wake;
+			clearTimeout(wake.timer);
+			this.wake = undefined;
+			this.newReleased(wake.prompt);
+		}
+		else return false;
+		this.active = undefined;
+		run();
+		return true;
+	}
+
+	/**
+	 * For a released turn no message took over, once Pi has nothing left to run. With its prompt open, the wake listener is called at once and that wake ends on the prompt's reply. Ended, it is shown as a wake
+	 * only when it has frames to show. A released wake goes on as a wake, or back to idle with nothing buffered.
+	 */
+	showReleased(): void {
+		const rel = this.rel;
+		if (!rel || this._state !== "released") return;
+		clearTimeout(rel.timer);
+		const shows = rel.buffer.some(f => f.kind === "request" || !NOT_A_WAKE_UPDATE.has(f.update?.sessionUpdate));
+		if (!rel.prompt && !shows) { this.dropReleased(); this._state = "idle"; this.turnOpen = false; this.armed = true; return; }
+		this.rel = undefined;
+		this._state = "idle";
+		this.startWake(rel.buffer, rel.prompt);
+	}
+
+	/**
+	 * Esc in the moment between two messages: `session/cancel`. With a prompt open, up to `graceMs` for its reply: `idle` on it, otherwise `ineligible` and `"timeout"`, for the provider to retire.
+	 * With none open, no reply will come: buffered requests are answered as cancelled, and the owner is idle at once.
+	 */
+	async stopReleased(graceMs = 3_000): Promise<"stopped" | "timeout"> {
+		const rel = this.rel;
+		if (!rel || this._state !== "released") return "stopped";
+		this.client.notify("session/cancel", { sessionId: this.acpSessionId });
+		this.wakeHoldUntil = Date.now() + WAKE_HOLDOFF_MS;
+		rel.stopping = true;
+		for (const frame of rel.buffer.filter(f => f.kind === "request")) answerCancelled(frame);
+		rel.buffer = rel.buffer.filter(f => f.kind !== "request");
+		const stopped = () => { if (this.rel !== rel) return; this.dropReleased(); this.turnOpen = false; this.armed = true; this.move("released", "idle"); };
+		if (!rel.prompt || rel.ended) { stopped(); return "stopped"; }
+		const replied = await new Promise<boolean>(resolve => {
+			const timer = setTimeout(() => resolve(false), graceMs);
+			rel.onPromptReply = () => { clearTimeout(timer); resolve(true); };
+		});
+		if (replied) { stopped(); return "stopped"; }
+		if (this.rel === rel) { this.dropReleased(); this.move("released", "ineligible"); }
+		return "timeout";
+	}
+
+	/** A prompt's reply, read in wire order. The released turn's own prompt ends it; any other reply but the one its `prompt()` waits for changes nothing. */
+	private onPromptReply(slot: PromptSlot, value: unknown): void {
+		if (this.openPrompt === slot) this.openPrompt = undefined;
+		const rel = this.rel;
+		if (rel?.prompt === slot) {
+			rel.prompt = undefined;
+			this.armed = true;
+			if (this._state === "released") this.endReleased(rel);
+			rel.onPromptReply?.();
+			return;
+		}
+		if (this.wake?.prompt === slot) {
+			this.wake.prompt = undefined;
+			this.armed = true;
+			this.wake.onPromptReply?.();
+			return;
+		}
+		slot.onReply?.(value);
 	}
 
 	/**
 	 * The provider's side of a wake turn: replays what AGY sent since it started talking, in order, then maps every later frame as during a prompt (answer chunks, tool calls, requests).
 	 * Ends when AGY has been silent for `quietMs` and nothing is `busy`, or when `signal` aborts (Esc: `session/cancel` goes to AGY, and no result comes back). Sends AGY nothing else.
+	 * A wake that shows a released turn's open prompt ends on that prompt's reply instead, and Esc waits up to `cancelGraceMs` for it.
 	 */
 	async attachWake(handlers: AcpPromptHandlers, options: AcpWakeOptions = {}): Promise<AcpWakeResult> {
 		const wake = this.wake;
@@ -418,7 +657,7 @@ export class AcpOwner {
 		const quietMs = options.quietMs ?? WAKE_QUIET_MS, busy = options.busy ?? (() => false), signal = options.signal;
 		let timer: ReturnType<typeof setTimeout> | undefined, immediate: ReturnType<typeof setImmediate> | undefined, onAbort: (() => void) | undefined;
 		try {
-			const ended = await new Promise<"quiet" | "cancelled">((resolve, reject) => {
+			const ended = await new Promise<AcpWakeResult["ended"]>((resolve, reject) => {
 				let settled = false;
 				const done = (fn: () => void) => {
 					if (settled) return;
@@ -429,8 +668,12 @@ export class AcpOwner {
 					fn();
 				};
 				this.failPrompt = error => done(() => reject(error));
+				this.releaseRun = () => done(() => resolve("released"));
+				let cancelling = false;
+				wake.onPromptReply = () => done(() => resolve(cancelling ? "cancelled" : "quiet"));
 				const check = () => {
 					if (settled) return;
+					if (wake.prompt) { timer = setTimeout(check, 50); return; }
 					// While something is open (an approval dialog) the wake cannot end, and the silence starts again when it closes: AGY answers within moments of the reply.
 					if (busy()) { wake.lastFrameAt = Date.now(); timer = setTimeout(check, 50); return; }
 					const silent = Date.now() - wake.lastFrameAt;
@@ -446,7 +689,14 @@ export class AcpOwner {
 					}); });
 				};
 				if (signal) {
-					onAbort = () => { if (settled) return; this.cancel(); done(() => resolve("cancelled")); };
+					onAbort = () => {
+						if (settled || cancelling) return;
+						this.cancel();
+						if (!wake.prompt) return done(() => resolve("cancelled"));
+						cancelling = true;
+						clearTimeout(timer);
+						timer = setTimeout(() => done(() => reject(new AcpCancelTimeoutError())), options.cancelGraceMs ?? 3000);
+					};
 					if (signal.aborted) {
 						// Esc came before the provider got here. The requests AGY held still go through the handler, which answers them for a stopped turn and records a permission as rejected because the turn stopped. Only the
 						// requests leave the buffer: the settings and command-list updates in it belong to nobody, and abandonWake applies them below. The answer chunks and tool frames are dropped with the wake.
@@ -464,9 +714,10 @@ export class AcpOwner {
 				}
 				check();
 			});
+			const diverged = this._diverged;
+			if (ended === "released") return { ended, diverged };
 			if (ended === "cancelled") this.wakeHoldUntil = Date.now() + WAKE_HOLDOFF_MS;
 			this.expectedEchoes = [];
-			const diverged = this._diverged;
 			this.abandonWake(); // a request still waiting (Esc came before it was handled) gets the reply for a stopped turn; the owner is idle again
 			return { ended, diverged };
 		}
@@ -478,8 +729,10 @@ export class AcpOwner {
 		finally {
 			clearTimeout(timer);
 			clearImmediate(immediate);
-			this.active = undefined;
+			if (this.active === handlers) this.active = undefined;
 			this.failPrompt = undefined;
+			this.releaseRun = undefined;
+			wake.onPromptReply = undefined;
 			this.turnPair = undefined;
 		}
 	}
@@ -553,82 +806,185 @@ export class AcpOwner {
 	}
 
 	/**
-	 * Sends one `session/prompt`. Resolves with AGY's own result; rejects on connection loss or cancel grace timeout (the outcome is then unknown), and with `AcpRpcError` on `-32602`.
-	 * A `-32602` before AGY sent anything of the turn is a known refusal, and the owner stays idle; after that it is an unknown outcome like any other error.
+	 * Sends one `session/prompt`. Resolves with AGY's own result, or as released (`release()`); rejects on connection loss or cancel grace timeout (the outcome is then unknown), and with `AcpRpcError` on a refusal.
+	 * From `idle`, a `-32602` before AGY sent anything of the turn is a known refusal, and the owner stays idle; after that it is an unknown outcome like any other error.
+	 * From `released`, or `waking` before a run attached, it takes AGY's running turn over: frames keep buffering until AGY has accepted the message (the earlier prompt's reply, or 1 s, 3 s with images, without
+	 * a refusal), then play to `handlers`. A `-32602` or `-32603` before that shows nothing and leaves the turn released. An approval or question in the buffer is answered under this message before the prompt
+	 * goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once.
 	 */
 	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
-		if (this._state !== "idle") throw new AcpLostError("not idle");
-		this._state = "prompting";
+		if (this._state === "released" && this.rel?.ended && !this.rel.prompt && this.rel.buffer.length === 0) { this.dropReleased(); this._state = "idle"; }
+		if (this._state === "waking" && this.wake && !this.wake.attached) {
+			const wake = this.wake;
+			clearTimeout(wake.timer);
+			this.wake = undefined;
+			this.newReleased(wake.prompt, wake.buffer);
+		}
+		const rel = this._state === "released" ? this.rel : undefined;
+		if (this._state !== "idle" && !rel) throw new AcpLostError("not idle");
+		const blocks = promptBlocks(input), images = blocks.some(b => b.type === "image");
+		const signal = options?.signal, cancelGraceMs = options?.cancelGraceMs ?? 3000;
 		this.turnOpen = true;
 		this._diverged = false;
 		this.turnSpoke = false;
-		this.turnPair = this.ack && { model: this.ack.model, thought: this.ack.thought };
-		this.active = handlers;
-		const signal = options?.signal;
-		const cancelGraceMs = options?.cancelGraceMs ?? 3000;
-		let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-		let onAbort: (() => void) | undefined;
-		let diverged = false;
-		const onResult = (value: unknown) => {
-			if (!isObject(value) || typeof value.stopReason !== "string") return;
-			diverged = this._diverged;
+		// A takeover skipped the settings step, so divergence is measured against the pair AGY holds.
+		this.turnPair = this.ack ? { model: this.ack.model, thought: this.ack.thought } : rel ? this.pairOf(this.snapshot) : undefined;
+		if (rel) this._state = "accepting";
+		else { this.resetSteps(); this._state = "prompting"; this.active = handlers; }
+		const slot: PromptSlot = {};
+		let settled = false, sent = false, retried = false, cancelling = false, endResult: AcpPromptResult | undefined;
+		let acceptTimer: ReturnType<typeof setTimeout> | undefined, cancelTimer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, stopAccepting: (() => void) | undefined;
+		const fail = (error: AcpLostError) => { if (!settled) this.turnOpen = true; done(() => reject(error)); }, released = () => done(() => resolve({ stopReason: "end_turn", diverged: this._diverged, usage: this.lastTurnUsage, released: true }));
+		let resolve!: (result: AcpPromptResult) => void, reject!: (error: unknown) => void;
+		const result = new Promise<AcpPromptResult>((res, rej) => { resolve = res; reject = rej; });
+		const done = (fn: () => void) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(acceptTimer);
+			clearTimeout(cancelTimer);
+			if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+			slot.onReply = undefined;
+			if (rel && rel.onPromptReply !== undefined && this.rel === rel) rel.onPromptReply = undefined;
+			if (this.failPrompt === fail) this.failPrompt = undefined;
+			if (this.releaseRun === released) this.releaseRun = undefined;
+			if (this.active === handlers && this._state !== "prompting") this.active = undefined;
+			if (this.active === undefined && this._state !== "prompting" && this._state !== "waking") this.turnPair = undefined;
+			fn();
+		};
+		const accepting = () => rel !== undefined && this.rel === rel && this._state === "accepting";
+		const play = (buffer: BufferedFrame[]) => {
+			const answers: Promise<void>[] = [];
+			for (const frame of buffer.splice(0)) {
+				if (frame.kind === "update") this.applyUpdate(frame.update);
+				else answers.push(this.handleRequest(frame.method, frame.params, frame.id, true).then(frame.resolve, frame.reject));
+			}
+			return answers;
+		};
+		const goLive = () => {
+			if (!accepting() || cancelling) return;
+			clearTimeout(acceptTimer);
+			clearTimeout(rel!.timer);
+			this.rel = undefined;
+			this._state = "prompting";
+			this.openPrompt = slot;
+			this.active = handlers;
+			void play(rel!.buffer);
+		};
+		const ended = (value: unknown) => {
+			if (!isObject(value) || typeof value.stopReason !== "string") { this.move("prompting", "ineligible"); this.move("accepting", "ineligible"); return done(() => reject(new AcpLostError("invalid prompt result"))); }
+			goLive(); // its own reply inside the wait: what AGY sent before it shows first
+			if (this.openPrompt === slot) this.openPrompt = undefined;
+			const diverged = this._diverged;
 			this.active = undefined;
-			this.turnPair = undefined;
 			this.turnOpen = false;
 			this.armed = true; // from here on, frames between turns can be AGY waking
 			this.expectedEchoes = []; // an echo that lands after the result is an update nobody asked for
 			this.move("prompting", "idle");
+			const u = value.usage;
+			// Resolved when the request settles, after the rest of the read: a link that breaks right behind the reply still fails the turn.
+			endResult = { stopReason: value.stopReason, diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
 		};
-		try {
-			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: promptBlocks(input) }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes, onResult });
-			const result = await new Promise<any>((resolve, reject) => {
-				let settled = false;
-				const done = (fn: () => void) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(cancelTimer);
-					cancelTimer = undefined;
-					if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-					fn();
-				};
-				req.then(v => done(() => resolve(v)), e => done(() => reject(e)));
-				this.failPrompt = error => done(() => reject(error));
-				if (signal) {
-					onAbort = () => {
-						if (settled || cancelTimer !== undefined) return;
-						this.cancel();
-						cancelTimer = setTimeout(() => done(() => reject(new AcpCancelTimeoutError())), cancelGraceMs);
-					};
-					if (signal.aborted) onAbort();
-					else signal.addEventListener("abort", onAbort, { once: true });
-				}
-			});
-			if (!isObject(result) || typeof result.stopReason !== "string") throw new AcpLostError("invalid prompt result");
-			const u = result.usage;
-			return { stopReason: result.stopReason, diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
-		}
-		catch (error) {
-			// Nothing started, so nothing is uncertain and the owner stays usable.
-			if (isAcpUpFrontRefusal(error) && !this.turnSpoke && !this._diverged) {
-				this.turnOpen = false;
-				this.expectedEchoes = [];
-				this.move("prompting", "idle");
-			}
+		const refused = (error: AcpRpcError) => {
+			rel!.live = false;
+			this.active = undefined;
+			this._state = "released";
+			this.turnOpen = !!rel!.prompt || !rel!.ended;
+			done(() => reject(error));
+		};
+		const answerThenSend = async () => {
+			rel!.live = true;
+			this.active = handlers;
+			await Promise.allSettled(play(rel!.buffer));
+			await new Promise(r => setImmediate(r)); // the replies are written before the prompt
+			if (!settled && !cancelling && accepting()) send();
+		};
+		const send = () => {
+			sent = true;
+			this.lastTurnUsage = undefined;
+			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: blocks }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes, onResult: value => this.onPromptReply(slot, value) });
+			if (!rel) this.openPrompt = slot;
 			else {
-				this.turnOpen = true;
-				this.move("prompting", "ineligible");
-			}
-			throw error;
-		}
-		finally {
-			clearTimeout(cancelTimer);
-			if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-			if (!this.wake?.attached) {
+				rel.live = false;
 				this.active = undefined;
-				this.failPrompt = undefined;
-				this.turnPair = undefined;
+				acceptTimer = setTimeout(goLive, images ? ACCEPT_IMAGES_MS : ACCEPT_MS);
+				// A reply to the earlier prompt can cross a message with images on the wire, and AGY refuses images after it: only the wait accepts one.
+				rel.onPromptReply = images ? () => { this.lastTurnUsage = undefined; } : () => { this.lastTurnUsage = undefined; goLive(); };
+			}
+			req.then(() => { const r = endResult; if (r) done(() => resolve(r)); }, error => {
+				if (settled) return;
+				if (cancelling && stopAccepting) return stopAccepting();
+				if (accepting() && error instanceof AcpRpcError && (error.code === -32602 || error.code === -32603)) {
+					if (error.code === -32603 && !retried && rel!.buffer.some(f => f.kind === "request")) { retried = true; return void answerThenSend(); }
+					return refused(error);
+				}
+				// From idle, a refusal before AGY sent anything leaves the owner usable. Anything else leaves the outcome unknown.
+				if (!rel && isAcpUpFrontRefusal(error) && !this.turnSpoke && !this._diverged) {
+					this.turnOpen = false;
+					this.expectedEchoes = [];
+					if (this.openPrompt === slot) this.openPrompt = undefined;
+					this.move("prompting", "idle");
+				}
+				else {
+					this.turnOpen = true;
+					this.move("prompting", "ineligible");
+					this.move("accepting", "ineligible");
+				}
+				done(() => reject(error));
+			});
+		};
+		onAbort = () => {
+			if (settled || cancelling) return;
+			cancelling = true;
+			if (!accepting()) {
+				this.cancel();
+				cancelTimer = setTimeout(() => { this.move("prompting", "ineligible"); done(() => reject(new AcpCancelTimeoutError())); }, cancelGraceMs);
+				return;
+			}
+			// Not accepted yet: buffered requests are answered as cancelled, AGY is told to stop, and Pi waits for the reply of the newest prompt it has open.
+			for (const frame of rel!.buffer) if (frame.kind === "request") answerCancelled(frame);
+			rel!.buffer = rel!.buffer.filter(f => f.kind !== "request");
+			rel!.stopping = true;
+			this.client.notify("session/cancel", { sessionId: this.acpSessionId });
+			this.wakeHoldUntil = Date.now() + WAKE_HOLDOFF_MS;
+			stopAccepting = () => {
+				if (this.rel === rel) this.dropReleased();
+				this.active = undefined;
+				this.turnOpen = false;
+				this.armed = true;
+				this.move("accepting", "idle");
+				this.move("prompting", "idle");
+				done(() => resolve({ stopReason: "cancelled", diverged: false, usage: undefined }));
+			};
+			if (sent) slot.onReply = stopAccepting;
+			else if (rel!.prompt) rel!.onPromptReply = stopAccepting;
+			else return stopAccepting();
+			cancelTimer = setTimeout(() => {
+				if (this.rel === rel) this.dropReleased();
+				this.move("accepting", "ineligible");
+				this.move("prompting", "ineligible");
+				done(() => reject(new AcpCancelTimeoutError()));
+			}, cancelGraceMs);
+		};
+		this.failPrompt = fail;
+		this.releaseRun = released;
+		slot.onReply = ended;
+		if (signal) {
+			if (signal.aborted) onAbort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		}
+		if (!settled && !cancelling) {
+			if (rel?.buffer.some(f => f.kind === "request")) void answerThenSend();
+			else {
+				try { send(); }
+				catch (error) {
+					// The frame did not fit: nothing went out.
+					if (rel) { this._state = "released"; this.active = undefined; }
+					else { this.turnOpen = false; this.move("prompting", "idle"); }
+					done(() => reject(error));
+				}
 			}
 		}
+		return await result;
 	}
 
 	/** Marks the owner unusable without touching the child (an uncertain outcome, a failed save). */
@@ -647,6 +1003,7 @@ export class AcpOwner {
 		this._state = "retired";
 		this.failPrompt?.(new AcpLostError("closed by Pi"));
 		this.abandonWake();
+		this.dropReleased();
 		// Deferred one tick so `closing` is set before anything below can call back into close() (a write that fails reports the loss).
 		return this.closing = Promise.resolve().then(async () => {
 			const deadline = performance.now() + BOUNDS.SETTLEMENT_DEADLINE_MS;

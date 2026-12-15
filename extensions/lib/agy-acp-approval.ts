@@ -780,9 +780,11 @@ export class AcpApprovalQueue {
 		return this.live.size;
 	}
 
-	beginTurn(inputEntryId: string, signal?: AbortSignal, present?: ApprovalPresenter): void {
+	/** `keep`: tools still running from the turn the last message let go of; their approvals stay for the records saved when they finish. */
+	beginTurn(inputEntryId: string, signal?: AbortSignal, present?: ApprovalPresenter, keep: Iterable<string> = []): void {
 		if (this.turnSignal) this.turnSignal.removeEventListener("abort", this.onTurnAbort);
-		this.approvalsByToolCall.clear();
+		const kept = new Set(keep);
+		for (const id of [...this.approvalsByToolCall.keys()]) if (!kept.has(id)) this.approvalsByToolCall.delete(id);
 		this.turnRunning = true;
 		this.turnInputEntryId = inputEntryId;
 		this.turnSignal = signal;

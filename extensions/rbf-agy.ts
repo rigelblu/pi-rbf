@@ -21,6 +21,8 @@ export const AGY_COPY = {
 	branch: "AGY context for this branch cannot be verified. Your message was not sent. Use /new and send a new task.",
 	policy: "AGY session settings changed. Your message was not sent. Use /new to load the settings for a new conversation.",
 	busy: "AGY is busy. Your message was not sent. Wait for the current request to finish.",
+	/** An Alt+Enter message Pi offers while AGY still works on a turn an Enter message let go of and nobody took over. */
+	stillWorking: "AGY is still working. Your message was not sent. Send it again when AGY finishes.",
 	textAndImagesOnly: "AGY takes text and images only. Your message was not sent.",
 	cold: "AGY starts with new context. Earlier Pi messages are not transferred.",
 	stopUnknown: "AGY stop could not be verified. Commands it started may still be running.",
@@ -469,8 +471,23 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let acpInputHold: ReturnType<typeof setTimeout> | undefined, acpWakePoll: ReturnType<typeof setInterval> | undefined;
 		const INPUT_HOLD_MS = 2000, WAKE_RECHECK_MS = 250;
 		// Hold a typed message until Pi can give it a provider call of its own: the provider sends only the last user message. Pi joins one typed while a run is starting into that run's first call, leaves one typed after Esc for the next prompt, and throws "Agent is already processing" on one typed while it was idle that meets a live run.
-		interface HeldInput { text: string; afterEsc: boolean; plain: boolean; followUp: boolean; resolve(result?: { action: "handled" }): void }
+		// `counted`: a re-sent message held again was counted when it was first let go.
+		interface HeldInput { text: string; images?: any[]; afterEsc: boolean; plain: boolean; followUp: boolean; counted?: boolean; resolve(result?: { action: "handled" }): void }
 		const acpHeld: HeldInput[] = [];
+		// The messages Pi may be holding, by key: every typed message starts both from zero when Pi holds none, a user message's `message_start` takes one off, Enter first. `acpLastKey` is the key of the message Pi
+		// handed over last. Extensions can't read Pi's queue; they can ask whether anything waits (`hasPendingMessages`).
+		let acpEnter = 0, acpFollow = 0, acpLastKey: "enter" | "followUp" = "enter";
+		/** A message typed while Pi was idle, held, and sent again as an Enter message once AGY's call is live: its own `input` event skips the hold's queue once. */
+		let acpResend: { text: string; timer: ReturnType<typeof setTimeout> } | undefined;
+		const RESEND_WAIT_MS = 1000;
+		/** The running prompt's or wake's check for letting AGY's turn go to a waiting Enter message, looked at every 25 ms while one waits. */
+		let acpHandOver: (() => void) | undefined, acpHandOverPoll: ReturnType<typeof setInterval> | undefined;
+		const HANDOVER_POLL_MS = 25;
+		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
+		interface LiveTool { name: string; kind: string; title: string; rawInput?: Record<string, unknown>; status: "starting" | "waiting" | "running" }
+		const acpCarried = new Map<string, LiveTool>();
+		/** Esc in the moment between two messages: AGY is being stopped, and a message typed meanwhile waits for it. */
+		let acpStopping = false;
 		let acpCalled = false, acpRunOpen = false, acpLeavingUntil = 0, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
 		const HELD_RECHECK_MS = 50, IDLE_RELEASE_WAIT_MS = 2000;
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
@@ -599,7 +616,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				acpQueue?.endTurn();
 				if (closePublication) revokeAcpPublication?.();
 				generation++;
-				acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
+				acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll(); watchHandOver(undefined); dropCarried();
 				acpAwaiting = false;
 				acpPending = undefined;
 			}
@@ -643,6 +660,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const o = acpOwner ?? await startAcpOwner(a);
 			a.verify();
 			await a.beforePair?.(o);
+			// AGY works on: the message goes to the pair AGY holds, without the settings step.
+			if (o.working) return { owner: o, acked: o.heldPair(), created };
 			try { return { owner: o, acked: await o.configure(a.wanted), created }; }
 			catch (error) {
 				if (error instanceof AcpConfigError) throw new Error(error.kind === "unsupported" ? ACP_COPY.unsupported : ACP_COPY.notConfirmed);
@@ -691,6 +710,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (outcome.retirement === "complete" && seal.owner === lease) seal.owner = undefined;
 				throw new Error(AGY_COPY.ended);
 			}
+			if (options.wakeQuietMs !== undefined) started.releasedQuietMs = options.wakeQuietMs;
 			acpLeases.set(started, lease);
 			acpOwner = started;
 			acpPiSession = a.sid;
@@ -861,7 +881,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		const piStopping = (c: ExtensionContext) => c.signal?.aborted === true || acpCallSignal?.aborted === true;
 		// Pi counts itself idle before its agent_settled handlers run, so a run is over only once this file's own handler has run.
-		const piCannotTake = (c: ExtensionContext) => Date.now() < acpLeavingUntil || (acpRunOpen && c.isIdle()) || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
+		const piCannotTake = (c: ExtensionContext) => acpStopping || Date.now() < acpLeavingUntil || (acpRunOpen && c.isIdle()) || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) || (!c.isIdle() && (!acpCalled || piStopping(c)));
 		/** Retires AGY before Pi leaves this chat. Nothing goes on into the chat from here to session_shutdown; after 2 s what waits goes back to the editor, because Pi doesn't report a switch that is refused, fails or stalls. */
 		async function leaveChat() {
 			acpLeavingUntil = Infinity;
@@ -895,14 +915,57 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (!acpHeld.length) { if (acpHeldPoll) clearInterval(acpHeldPoll); acpHeldPoll = undefined; return; }
 				if (Date.now() < acpLeavingUntil) return;
 				if (acpLeavingUntil) { acpLeavingUntil = 0; return handBackHeldInputs(c, true); } // AGY is retired: a run started now would lose the message
+				if (acpResend) return; // a message sent again goes first
 				const idle = c.isIdle();
 				const next = Math.max(0, acpHeld.findIndex(h => !h.followUp)); // Pi hands over Enter messages before Alt+Enter ones
-				if (acpHeld[next]!.plain ? !idle || acpRunOpen || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) : selected() && piCannotTake(c)) return;
+				const held = acpHeld[next]!;
+				if (held.plain && !idle && selected() && acpCalled && !piStopping(c) && !acpStopping) {
+					// Typed while Pi was idle, it carries no key marker, and Pi throws on such a message in a live run: it goes again as an Enter message, so it reaches AGY at its next step.
+					acpHeld.splice(next, 1);
+					countKey("enter");
+					const timer = setTimeout(() => { if (acpResend?.timer === timer) acpResend = undefined; }, RESEND_WAIT_MS);
+					timer.unref?.();
+					acpResend = { text: held.text, timer };
+					held.resolve({ action: "handled" });
+					try { pi.sendUserMessage(held.images?.length ? [{ type: "text", text: held.text }, ...held.images] : held.text, { deliverAs: "steer", expandPromptTemplates: true }); }
+					catch { acpResend = undefined; }
+					return;
+				}
+				if (held.plain ? !idle || acpStopping || acpRunOpen || (acpIdleRelease !== undefined && !acpCalled && Date.now() < acpIdleRelease) : selected() && piCannotTake(c)) return;
 				// Hold the next message until this one's run starts: Pi still counts itself idle until then, so both would go out together.
 				if (idle && selected()) acpIdleRelease = Date.now() + IDLE_RELEASE_WAIT_MS;
-				acpHeld.splice(next, 1)[0]!.resolve();
+				acpHeld.splice(next, 1);
+				if (!held.counted) countKey(held.followUp ? "followUp" : "enter");
+				held.resolve();
 			}
 			catch { dropHeldInputs(); }
+		}
+		const countKey = (key: "enter" | "followUp") => { if (key === "followUp") acpFollow++; else acpEnter++; };
+		const piHolds = (c: ExtensionContext) => { try { return typeof c.hasPendingMessages === "function" && c.hasPendingMessages(); } catch { return false; } };
+		function watchHandOver(check: (() => void) | undefined) {
+			acpHandOver = check;
+			if (acpHandOverPoll) clearInterval(acpHandOverPoll);
+			acpHandOverPoll = undefined;
+			if (!check) return;
+			acpHandOverPoll = setInterval(() => { if (acpEnter > 0) acpHandOver?.(); }, HANDOVER_POLL_MS);
+			acpHandOverPoll.unref?.();
+		}
+		function dropCarried() {
+			if (!acpCarried.size) return;
+			acpCarried.clear();
+			try { if (ctx?.mode === "tui") ctx.ui.setWidget("rbf-agy-activity", undefined); } catch { }
+		}
+		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. */
+		async function stopReleasedTurn(o: AcpOwner) {
+			acpStopping = true;
+			try {
+				if (await o.stopReleased(options.cancelGraceMs ?? 3000) === "timeout" && o === acpOwner) {
+					await retireAcp(o, false);
+					notice(ACP_COPY.cancelTimeout);
+				}
+			}
+			catch { /* a lost owner is retired by its own handler */ }
+			finally { acpStopping = false; dropCarried(); }
 		}
 		/** Looks again at a deferred wake: sends its marker once Pi is idle and no typed prompt is being checked, gives it up when it can no longer be shown. Runs every WAKE_RECHECK_MS while one waits, and when the hold times out. */
 		function pumpWake() {
@@ -1045,13 +1108,25 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				})();
 			};
 			/**
+			 * Lets AGY's turn go to the Enter message Pi holds, between two of AGY's steps: no dialog open or waiting, no reply unwritten, and this message not finished, stopped, over its limit or diverged.
+			 * Pi then ends this message and hands the next one over, and its prompt takes the turn over.
+			 */
+			const handOver = (o: AcpOwner) => () => {
+				const c = ctx;
+				if (!c || acpEnter <= 0 || !piHolds(c)) return;
+				if (finished || revoked || limitExceeded || streamOptions?.signal?.aborted || o.diverged) return;
+				if ((acpQueue?.liveCount ?? 0) > 0 || acpQuestionsOpen > 0 || acpReplyWrites > 0 || !o.handOverReady()) return;
+				o.release();
+			};
+			/**
 			 * Maps AGY's frames for one turn: a tool call becomes the activity line and its saved record, a permission wait shows in the widget. `inputId` is the entry that owns the turn: the user's message for a prompt,
 			 * the marker for a wake. `branchFp` is the branch the turn expects to find; each saved record moves it.
 			 */
 			const mapTurn = (m: { o: AcpOwner; sm: ExtensionContext["sessionManager"]; sid: string; cwd: string; inputId: string; branchFp: { get(): string; set(fp: string): void } }) => {
 				const { o, sm, sid, cwd } = m;
 				const activityBudget = newAgyActivityBudget();
-				const liveTools = new Map<string, { name: string; kind: string; title: string; rawInput?: Record<string, unknown>; status: "starting" | "waiting" | "running" }>();
+				const liveTools = new Map<string, LiveTool>(acpCarried);
+				acpCarried.clear();
 				const waitingToolIds = new Set<string>();
 				let lastWidgetKey = "";
 				const refreshActivityWidget = () => {
@@ -1187,6 +1262,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 							refreshActivityWidget();
 						}
 					},
+					/** At a handover: the line stays up, and the next message takes the tools still running. */
+					carry() {
+						for (const [id, tool] of liveTools) acpCarried.set(id, tool);
+						liveTools.clear();
+						waitingToolIds.clear();
+					},
 				};
 			};
 
@@ -1226,19 +1307,23 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				const held = o.heldPair();
 				if (held.model) message.model = held.model; // the pair AGY holds, which may not be what Pi has selected since
 				const tuple = acpTuple(o, { model: held.model, effort: held.effort });
+				const carried = [...acpCarried.keys()];
 				const mapping = mapTurn({ o, sm, sid, cwd, inputId: marker.id, branchFp: { get: () => expectedBranch, set: fp => { expectedBranch = requestBranch = fp; } } });
 				const turnCtx = mapping.turnCtx;
 				acpTurn = turnCtx;
 				// A refused run attaches with a signal that is already aborted, so attachWake does what Esc does: session/cancel, the holdoff, and the held requests answered for a stopped turn.
 				const runSignal = refusal !== undefined && !gone ? AbortSignal.abort() : streamOptions?.signal;
-				acpQueue?.beginTurn(marker.id, runSignal);
+				acpQueue?.beginTurn(marker.id, runSignal, undefined, carried);
 				let result!: AcpWakeResult, failure: { error: unknown } | undefined;
+				const check = handOver(o);
+				if (refusal === undefined && !gone) watchHandOver(check);
 				try {
 					// A wake the owner had given up on has nothing to attach to: it ends as a stopped wake (Decisions 2026-11-23), as Esc before the claim does. AGY gets session/cancel and the holdoff, the chat continues.
 					if (gone) { o.stopAbandonedWake(); result = { ended: "cancelled", diverged: false }; }
-					else result = await o.attachWake({ text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: runSignal, quietMs: options.wakeQuietMs ?? WAKE_QUIET_MS, busy: () => (acpQueue?.liveCount ?? 0) > 0 || acpQuestionsOpen > 0 });
+					else result = await o.attachWake({ text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: runSignal, quietMs: options.wakeQuietMs ?? WAKE_QUIET_MS, cancelGraceMs: options.cancelGraceMs ?? 3000, busy: () => (acpQueue?.liveCount ?? 0) > 0 || acpQuestionsOpen > 0 });
 				}
 				catch (error) { failure = { error }; }
+				finally { if (acpHandOver === check) watchHandOver(undefined); }
 				try {
 					acpQueue?.endTurn();
 					// However the wake ended, the dialogs it closed write their replies, and their permission and question records are saved under the marker, only after the current tick. The answer, and a lost link's line,
@@ -1247,9 +1332,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				}
 				finally {
 					if (acpTurn === turnCtx) acpTurn = undefined;
-					mapping.cleanup();
+					if (result?.ended === "released") mapping.carry(); else mapping.cleanup();
 				}
 				if (failure) {
+					if (failure.error instanceof AcpCancelTimeoutError) {
+						const tail = await disclosure(o);
+						finish(incomplete(ACP_COPY.cancelTimeout + tail), true, false);
+						return;
+					}
 					if (!(failure.error instanceof AcpLostError)) throw failure.error;
 					const tail = await disclosure(o);
 					finish(incomplete(limitExceeded ? "AGY response exceeded the supported output limit. The answer is incomplete." + tail : streamOptions?.signal?.aborted ? "AGY request cancelled." + tail : ACP_COPY.lost + tail), true, !!streamOptions?.signal?.aborted);
@@ -1274,7 +1364,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					finish(streamed() + "\n\n" + tail.trim());
 					return;
 				}
-				const outcome: "stop" | "cancelled" = result.ended === "quiet" ? "stop" : "cancelled";
+				const outcome: "stop" | "cancelled" = result.ended === "cancelled" ? "cancelled" : "stop";
 				acpAwaiting = true;
 				if (outcome === "stop") finish("", false, false, "stop");
 				else if (gone) finish(ACP_COPY.wakeGone, true, true);
@@ -1301,11 +1391,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						admission = ACP_COPY.wakeRefused;
 					}
 					if (wakeRun) { await runWake(admission); return; }
-					if (acpActive || acpAwaiting || acpOwner?.waking) {
+					// Only Pi calling the provider twice at once meets this.
+					if (acpActive || acpAwaiting)
 						throw new Error(AGY_COPY.busy);
-					}
-					if (acpOwner && acpOwner.state !== "idle")
+					if (acpOwner && !acpOwner.takesPrompt)
 						throw new Error(AGY_COPY.ended);
+					// Pi offers an Alt+Enter message at the end of each of its turns, also when that turn let AGY's work go and nobody took it over. AGY isn't done: sent now, it would reach AGY mid-turn.
+					if (acpOwner?.state === "released" && acpOwner.working && acpLastKey === "followUp")
+						throw new Error(AGY_COPY.stillWorking);
 					const sm = ctx!.sessionManager;
 					if (!sm.getSessionFile())
 						throw new Error("AGY needs Pi session history. Your message was not sent. Start a new Pi session with saving enabled.");
@@ -1351,8 +1444,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						},
 					});
 					used = o;
-					// AGY woke while the pair was being set: the owner is no longer idle and its wake waits for Pi's turn. This message meets a busy AGY, with nothing written; the wake runs after it.
-					if (o.waking) throw new Error(AGY_COPY.busy);
+					// AGY works on: the message goes to the model and effort AGY holds, and a new selection applies from the next turn AGY starts.
+					if (o.working && acked.model) message.model = acked.model;
 					// A newer selection while the pair was being checked cancels this send before anything is written.
 					// First, because Pi saves a model_change entry for the selection, which also moves the branch.
 					if (acpSelectionGeneration !== selectionAtStart) throw new Error(ACP_COPY.changeCancelled);
@@ -1373,15 +1466,22 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					attempted.add(latestUser.id);
 					nativeAttempted = true;
 					setChecking(false);
+					if (o.state === "idle") dropCarried();
+					const carried = [...acpCarried.keys()];
 					const mapping = mapTurn({ o, sm, sid, cwd, inputId: latestUser.id, branchFp: { get: () => expectedBranch, set: fp => { expectedBranch = requestBranch = fp; } } });
 					const turnCtx = mapping.turnCtx;
 					acpTurn = turnCtx;
-					acpQueue?.beginTurn(latestUser.id, streamOptions?.signal);
+					acpQueue?.beginTurn(latestUser.id, streamOptions?.signal, undefined, carried);
+					// This message takes over a wake that was still waiting for its marker's run.
+					if (acpWakeDeferred === o) { acpWakeDeferred = undefined; stopWakePoll(); }
 					let result!: Awaited<ReturnType<typeof o.prompt>>, failure: { error: unknown } | undefined, refusedUpFront: string | undefined;
+					const check = handOver(o);
+					watchHandOver(check);
 					try {
 						result = await o.prompt(blocks, { text: delta => chunk("text", delta), thought: delta => chunk("thinking", delta), tool: mapping.handleToolUpdate }, { signal: streamOptions?.signal, cancelGraceMs: options.cancelGraceMs ?? 3000 });
 					}
 					catch (error) { failure = { error }; }
+					finally { if (acpHandOver === check) watchHandOver(undefined); }
 					try {
 						acpQueue?.endTurn();
 						// The dialogs the end closed write their replies, and their records are saved while the turn is open, before the reply's end and the completion that follows it.
@@ -1389,10 +1489,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					}
 					finally {
 						if (acpTurn === turnCtx) acpTurn = undefined;
-						mapping.cleanup();
+						if (result?.released) mapping.carry(); else mapping.cleanup();
 					}
-					// AGY refused the message before any model ran (the owner kept idle, which it does only if AGY had sent nothing): it ends as AGY's own refusals do, a completion with outcome refusal.
-					if (failure && isAcpUpFrontRefusal(failure.error) && o.state === "idle") {
+					// AGY refused the message before any model ran (the owner kept idle, or the turn it was to take over stayed released): it ends as AGY's own refusals do, a completion with outcome refusal.
+					if (failure && failure.error instanceof AcpRpcError && (isAcpUpFrontRefusal(failure.error) && o.state === "idle" || o.state === "released")) {
 						result = { stopReason: "refusal", diverged: false, usage: undefined };
 						refusedUpFront = agyRefusedLine(failure.error.wireMessage);
 						failure = undefined;
@@ -1456,14 +1556,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						: error instanceof Error ? error.message : "AGY request failed."]);
 					// A newer selection cancelled the change and AGY was lost too (acquireAcpOwner turns the loss into the lost-before-send copy): the table's "Cancel after the conversation was lost".
 					const lostText = baseText === ACP_COPY.lostBeforeSend && !nativeAttempted && acpSelectionGeneration !== selectionAtStart ? ACP_COPY.changeCancelledLost : baseText;
-					// AGY woke while this prompt was in its settings step, and the step then refused it before anything was sent (a setting AGY will not take, a command list that never came, an AGY command's name). AGY's output
-					// wins the race: the prompt gets the busy refusal and the owner keeps its wake, which runs after it. A lost owner, a moved branch or a changed settings file still end the conversation as before.
-					const wakingBusy = !wakeRun && !nativeAttempted && !!used && used === acpOwner && used.waking && lostText.includes("Your message was not sent")
-						&& lostText !== AGY_COPY.branch && lostText !== AGY_COPY.ended && lostText !== AGY_COPY.policy && lostText !== ACP_COPY.lostBeforeSend && lostText !== ACP_COPY.changeCancelledLost;
-					const text = wakingBusy ? AGY_COPY.busy : lostText;
-					// A refusal before the dispatch keeps a healthy owner: the conversation stays open and nothing was sent. A wake run whose saved chain does not hold is the exception (design 14:165): the owner retires, as it already did when the wake was still waiting.
-					if (claimed && used && (nativeAttempted || (streamOptions?.signal?.aborted && createdOwner) || !selected() || ctx?.sessionManager.getSessionId() !== callSession || used !== acpOwner || (used.state !== "idle" && !(used.waking && text === AGY_COPY.busy)) || (createdOwner && !acpAnchor) || text === AGY_COPY.branch || (wakeRun && error instanceof RecoveryError)))
+					const text = lostText;
+					// A refusal before the dispatch keeps a healthy owner: the conversation stays open and nothing was sent, and AGY's work on a released turn or a wake goes on. A wake run whose saved chain does not
+					// hold is the exception (design 14:165): the owner retires, as it already did when the wake was still waiting.
+					if (claimed && used && (nativeAttempted || (streamOptions?.signal?.aborted && createdOwner) || !selected() || ctx?.sessionManager.getSessionId() !== callSession || used !== acpOwner || !used.takesPrompt || (createdOwner && !acpAnchor) || text === AGY_COPY.branch || (wakeRun && error instanceof RecoveryError)))
 						await retireAcp(used, false);
+					// A changed settings file ends the conversation while AGY works, as a moved branch does.
+					else if (!wakeRun && text === AGY_COPY.policy && acpOwner?.working) await retireAcp(acpOwner, false);
 					// A wake run refused before its record (the branch moved, no session file, an owner that cannot take it) leaves the owner waking and AGY working: stop both as Esc would, or the next burst of AGY's starts
 					// another wake every 15 s. An owner the lines above retired is stopped already, and a prompt that is running is never touched.
 					if (wakeRun && !nativeAttempted && acpOwner && (acpActive === undefined || acpActive === reservation) && (acpOwner.waking || acpOwner.state === "idle")) { acpOwner.abandonWake(); acpOwner.stopAbandonedWake(); }
@@ -1560,6 +1659,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
 			}
 			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpLeavingUntil = 0; acpCallSignal = undefined; acpIdleRelease = undefined;
+			acpEnter = 0; acpFollow = 0; acpLastKey = "enter"; acpStopping = false; dropCarried(); watchHandOver(undefined);
+			if (acpResend) { clearTimeout(acpResend.timer); acpResend = undefined; }
 			policyFile = pi.getFlag("agy-settings");
 			try {
 				policy = readAgyPolicy(policyFile);
@@ -1592,10 +1693,19 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		// An idle Pi is about to check the prompt Tom typed: hold wakes until that prompt's run starts or INPUT_HOLD_MS passes. A prompt that never becomes a run (another extension handles it) is covered by the timeout.
 		onPiEvent("input", async (event, c) => {
 			ctx = c;
+			const typed = event.source === "interactive" || event.source === "rpc";
+			const resend = event.source === "extension" && acpResend?.text === event.text ? acpResend : undefined;
+			if (resend) { clearTimeout(resend.timer); acpResend = undefined; }
+			if (typed && !piHolds(c)) { acpEnter = 0; acpFollow = 0; }
+			// A held message is counted when the hold lets it go; an extension's message never is, and a re-sent one was counted when it was let go.
+			let counted = !typed;
 			try {
-				if (acpHeld.length || (selected() && piCannotTake(c))) {
+				if ((!resend && acpHeld.length) || (selected() && piCannotTake(c))) {
+					counted = true;
 					const result = await new Promise<{ action: "handled" } | undefined>(resolve => {
-						acpHeld.push({ text: event.text, afterEsc: piStopping(c), plain: event.streamingBehavior === undefined, followUp: event.streamingBehavior === "followUp", resolve });
+						// A re-sent message that can't go yet goes back to the front, as typed before the rest.
+						const held: HeldInput = resend ? { text: event.text, images: event.images, afterEsc: false, plain: false, followUp: false, counted: true, resolve } : { text: event.text, images: event.images, afterEsc: piStopping(c), plain: event.streamingBehavior === undefined, followUp: event.streamingBehavior === "followUp", resolve };
+						if (resend) acpHeld.unshift(held); else acpHeld.push(held);
 						acpHeldPoll ??= setInterval(pumpHeldInputs, HELD_RECHECK_MS);
 						acpHeldPoll.unref?.();
 					});
@@ -1603,6 +1713,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				}
 			}
 			catch { }
+			if (!counted) countKey(event.streamingBehavior === "followUp" ? "followUp" : "enter");
 			try {
 				if (!acpOwner || !c.isIdle()) return;
 				releaseInputHold();
@@ -1612,11 +1723,22 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			catch { /* The hold is a courtesy to Tom's prompt; without it the old race is back, nothing else changes. */ }
 		});
 		pi.on("agent_start", async () => { acpRunOpen = true; });
+		onPiEvent("message_start", async event => {
+			if (event?.message?.role !== "user") return;
+			if (acpEnter > 0) { acpEnter--; acpLastKey = "enter"; }
+			else if (acpFollow > 0) { acpFollow--; acpLastKey = "followUp"; }
+			else acpLastKey = "enter";
+		});
 		// After an error Pi can start its loop again in the same run, and joins what is typed before that loop's first call into it, as at the start of a run.
 		pi.on("agent_end", async () => { acpCalled = false; });
 		onPiEvent("agent_settled", async (event, c) => {
 			ctx = c;
-			settleChallenge(event?.aborted === true, c);
+			const aborted = event?.aborted === true;
+			// AGY's turn was let go and no message took it over (Alt+Up in the gap, or the message was refused): Esc stops it, and otherwise Pi shows it and stays busy until AGY ends it. A message still held takes it over.
+			const left = acpOwner?.state === "released" ? acpOwner : undefined;
+			if (left && aborted) void stopReleasedTurn(left);
+			else if (left && !acpHeld.length) left.showReleased();
+			if (aborted || !(acpOwner?.state === "released" || acpOwner?.waking)) settleChallenge(aborted, c);
 			// Hand messages back here too: Esc while a run is starting ends it as soon as its start hooks return, faster than pumpHeldInputs looks.
 			if (event?.aborted === true) handBackHeldInputs(c);
 			for (const held of acpHeld) held.afterEsc = false;
