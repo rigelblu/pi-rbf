@@ -793,6 +793,23 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 	});
 
 	describe("A21.15-11: which message goes when", () => {
+		// An input handler after the provider's is slow, so Enter's message is not in Pi's queue yet when Alt+Enter's arrives.
+		it("A21.15-11: Enter then Alt+Enter 0.1 s apart, with a slow input handler after the provider's: the Enter message still goes mid-turn", async () => {
+			const p = profile("steer-11-slow-input"), pi = new Pi(p, { PI2115_SLOW_INPUT_MS: "600" });
+			await pi.ready();
+			pi.fire({ type: "prompt", message: "[steer-command] ms=4000 Run it" });
+			await pi.waitFor(x => started(x));
+			await sleep(300);
+			pi.fire({ type: "prompt", message: "E1", streamingBehavior: "steer" });
+			await sleep(100);
+			pi.fire({ type: "prompt", message: "F", streamingBehavior: "followUp" });
+			await reached(p, "E1");
+			expect(index(outs(p), o => o.params?.update?.toolCallId === "call_steer_1" && o.params.update.status === "completed"), "E1 went mid-turn").toBe(-1);
+			await reached(p, "F");
+			await quiet(pi);
+			expect(p.prompts()).toEqual(["[steer-command] ms=4000 Run it", "E1", "F"]);
+		}, 60000);
+
 		it("A21.15-11: three Enter messages and one Alt+Enter reach AGY once each, Enter ones first, in the order typed", async () => {
 			const p = profile("steer-11-four"), pi = new Pi(p);
 			await pi.ready();
