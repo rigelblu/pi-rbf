@@ -826,11 +826,11 @@ module.exports = function run(cfg) {
 							else wakeChunk("Not allowed.");
 							return;
 						}
-						// AGY asks, and drops its link once the test writes the release file, with the question still open.
+						// AGY asks, and drops its link once the test writes the release file, with the question still open. Mode `exit-zero`: AGY exits with code 0 as it drops it.
 						if (scenario === "wake-question-link-lost") {
 							void ask("wake-q-1", "elicitation/create", oneQuestion(sid, "call_wake_q")).then(reply => record({ wakeElicitationReply: reply }));
 							while (!fs.existsSync(cfg.release)) await sleep(10);
-							process.exit(2);
+							process.exit(modes.has("exit-zero") ? 0 : 2);
 						}
 						if (scenario === "wake-question") {
 							const reply = await ask("wake-q-1", "elicitation/create", { sessionId: sid, toolCallId: "call_wake_q", mode: "form", message: "The agent has a question.", requestedSchema: { type: "object", properties: { q0: { type: "string", title: "Which colors do you like?", oneOf: [{ const: "0", title: "Red" }, { const: "1", title: "Blue" }] } } } });
