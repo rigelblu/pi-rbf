@@ -486,8 +486,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		/** The running prompt's or wake's check for letting AGY's turn go to a waiting Enter message. */
 		let acpHandOver: (() => void) | undefined, acpHandOverPoll: ReturnType<typeof setInterval> | undefined;
 		const HANDOVER_POLL_MS = 25;
-		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
+		/** One of AGY's tools while it runs. */
 		interface LiveTool { name: string; kind: string; title: string; rawInput?: Record<string, unknown>; status: "starting" | "waiting" | "running" }
+		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
 		const acpCarried = new Map<string, LiveTool>();
 		/** Esc in the moment between two messages: AGY is being stopped, and a message typed meanwhile waits for it. */
 		let acpStopping = false;
@@ -1575,7 +1576,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					const lostText = baseText === ACP_COPY.lostBeforeSend && !nativeAttempted && acpSelectionGeneration !== selectionAtStart ? ACP_COPY.changeCancelledLost : baseText;
 					const text = lostText;
 					// A refusal before the dispatch keeps a healthy owner: the conversation stays open and nothing was sent, and AGY's work on a released turn or a wake goes on. A wake run whose saved chain does not
-					// hold is the exception (design 14:165): the owner retires, as it already did when the wake was still waiting.
+					// hold is the exception: the owner retires, as it already did when the wake was still waiting.
 					if (claimed && used && (nativeAttempted || (streamOptions?.signal?.aborted && createdOwner) || !selected() || ctx?.sessionManager.getSessionId() !== callSession || used !== acpOwner || !used.takesPrompt || (createdOwner && !acpAnchor) || text === AGY_COPY.branch || (wakeRun && error instanceof RecoveryError)))
 						await retireAcp(used, false);
 					// A changed settings file ends the conversation while AGY works, as a moved branch does.

@@ -1195,6 +1195,22 @@ describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
 		expect(owner.state).toBe("waking");
 		expect((await owner.close()).classification).not.toBe("clean");
 	});
+
+	it("A21.15-9: Esc on a shown released turn that AGY doesn't answer in time is not a clean stop, as for a running prompt", async () => {
+		const f = fake("cancel-timeout"), owner = await f.open();
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-silent] ms=8000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		const esc = new AbortController();
+		const shown = owner.attachWake(collect().handlers, { quietMs: 100, signal: esc.signal, cancelGraceMs: 300 });
+		await new Promise(r => setTimeout(r, 200));
+		esc.abort();
+		await expect(shown).rejects.toBeInstanceOf(AcpCancelTimeoutError);
+		expect((await owner.close()).classification).not.toBe("clean");
+	});
 });
 
 describe("pi-21.13 ACP owner: images", () => {

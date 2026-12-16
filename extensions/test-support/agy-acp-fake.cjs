@@ -305,7 +305,7 @@ module.exports = function run(cfg) {
 					else { chunk("done"); stepEnd(st); }
 					return steerEnd(st);
 				}
-				// An approval in the moment after Pi lets the turn go. `before`: AGY asks `askAt=` ms (600) after its command starts, so the request waits for the next message. `after`: AGY asks as the next message
+				// An approval in the moment after Pi lets the turn go. By default AGY asks `askAt=` ms (600) after its command starts, so the request waits for the next message. `after`: AGY asks as the next message
 				// arrives and refuses that message with -32603, as real AGY did; once the answer is in, the message is sent again and taken.
 				// `second=` ms: AGY asks for a second command's approval that long after the first, while the first may still be open.
 				case "steer-approval": {
