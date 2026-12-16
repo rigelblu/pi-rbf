@@ -144,18 +144,20 @@ module.exports = function run(cfg) {
 		if (before !== null) setTimeout(() => result(before, { stopReason: "end_turn" }), 4);
 		st.poke?.();
 	}
-	// AGY 1.5.14 sends `usage_update` (a context meter, not a token count) at session start, after each model call and after a model or effort change; mode `usage-updates` makes the fake do the same.
+	// AGY 1.5.14 sends `usage_update` at session start, after each model call and after a model or effort change; mode `usage-updates` makes the fake do the same.
 	const usageOn = modes.has("usage-updates");
-	// Mode `context-counts`: each session opens with `{ used: 0, size: 1048576 }`, as real AGY 1.5.30 does. A plain prompt (one model call) then gets the next count, the n-th being `{ used: 30000 + 1000 * n, size: 1048576 }`.
-	// The count after the turn is held until the file `after-turn` appears beside `release` (the test writes it once Pi has saved the turn). `[no-count]` gets none, `[repeat-count]` sends the same count twice.
-	// Leave `usage-updates` alone: the pi-21.3 and pi-21.15 step tests depend on it.
+	// Mode `context-counts`: each session opens with `{ used: 0, size: 1048576 }`, as real AGY 1.5.30 does. A plain prompt (one model call) then gets the next count.
+	// Send the count after a turn only once the test writes `after-turn` beside `release`, which it does after Pi has saved the turn. Only the newest turn waits: if a second turn ends before `after-turn` is written, the earlier turn's after-turn count is never sent. `[no-count]` gets none, `[repeat-count]` sends the same count twice.
 	const countsOn = modes.has("context-counts");
 	let countN = 0;
 	const nextCount = (sid, n = ++countN) => notify(sid, { sessionUpdate: "usage_update", used: 30000 + 1000 * n, size: 1048576 });
 	const afterTurnFile = require("node:path").join(require("node:path").dirname(cfg.release), "after-turn");
+	let afterWaiter = 0;
 	const countAfterTurn = async sid => {
-		while (!fs.existsSync(afterTurnFile)) await sleep(10);
-		fs.unlinkSync(afterTurnFile);
+		const mine = ++afterWaiter;
+		while (afterWaiter === mine && !fs.existsSync(afterTurnFile)) await sleep(10);
+		if (afterWaiter !== mine) return;
+		try { fs.unlinkSync(afterTurnFile); } catch { return; }
 		nextCount(sid);
 		record({ countAfterTurn: true });
 	};
@@ -909,6 +911,8 @@ module.exports = function run(cfg) {
 				case "rpc-32603": turn.settled = true; return error(id, -32603);
 				case "rpc-429": case "rpc-500": case "rpc-503": turn.settled = true; return error(id, Number(scenario.slice(4)));
 				case "no-count": turn.noCount = true; chunk("No count."); return end();
+				// Answers with a count, then exits once the test writes the release file: AGY lost while Pi is idle.
+				case "exit-idle": { chunk("Hello"); nextCount(sid); end(); while (!fs.existsSync(cfg.release)) await sleep(10); process.exit(2); return; }
 				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
 				case "unknown-id": send({ jsonrpc: "2.0", id: 9999, result: {} }); return;

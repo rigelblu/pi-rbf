@@ -1,14 +1,17 @@
-// AGY's context count in the footer of an actual Pi under a pseudo-terminal. The provider is the host extension's, behind agy-host-shim.cjs and the fake ACP server in mode `context-counts`.
-// Run with a Pi 1.9.1 or newer: RBF_PI_BIN=<path to pi>. Without it the test uses node_modules/.bin/pi, and it is skipped when that binary is missing.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { MIN_PI_VERSION, parseVersion, versionAtLeast } from "./lib/agy-native.js";
 import { replayScreen } from "./test-support/rbf-pty-screen.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PI = process.env.RBF_PI_BIN ?? join(ROOT, "node_modules", ".bin", "pi");
-const READY = existsSync(PI) && spawnSync("python3", ["--version"]).status === 0;
+const piVersion = existsSync(PI) ? parseVersion(spawnSync(PI, ["--version"], { encoding: "utf8" }).stdout) : null;
+const piOk = !!piVersion && versionAtLeast(piVersion, parseVersion(MIN_PI_VERSION)!), pythonOk = spawnSync("python3", ["--version"]).status === 0;
+const READY = piOk && pythonOk;
+if (!piOk) console.info(`pi-21.12 terminal test skipped: ${PI} is ${piVersion ? piVersion.join(".") : "missing or has no version"}, below ${MIN_PI_VERSION}. Set RBF_PI_BIN to a newer Pi.`);
+else if (!pythonOk) console.info("pi-21.12 terminal test skipped: python3 is not available.");
 const submit = (paste: string) => [{ paste }, { key: "enter" }];
 const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
 
@@ -46,7 +49,11 @@ function profile() {
 		const rowAt = (mark: string) => screenAt(mark).find(line => line.includes("AGY context:")) ?? "";
 		return { rowAt, screenAt };
 	};
-	const sessionFile = () => join(sessions, readdirSync(sessions).find(x => x.endsWith(".jsonl"))!);
+	const sessionFile = () => {
+		const holding = readdirSync(sessions).filter(x => x.endsWith(".jsonl")).map(x => join(sessions, x)).filter(f => readFileSync(f, "utf8").includes("rbf-agy-acp-completion/v1"));
+		expect(holding, "exactly one saved session holds the completion").toHaveLength(1);
+		return holding[0];
+	};
 	const file = (name: string) => existsSync(join(root, name)) ? lines(join(root, name)) : [];
 	return { root, run, sessionFile, acp: () => file("acp.jsonl"), launches: () => file("launches.jsonl") };
 }
@@ -54,12 +61,11 @@ function profile() {
 describe.skipIf(!READY)("pi-21.12 AGY context count in an actual Pi", { timeout: 180000 }, () => {
 	it("shows unknown, then AGY's count after a message, then the turn's saved count when the chat is reopened", async () => {
 		const p = profile();
-		// A new profile has no model list yet: the first start asks `agy models` and stores the answer, and the next start offers it.
+		// Start Pi once first: a new profile has no model list, so the first start asks `agy models` and stores the answer, and only the next start offers it.
 		await p.run("warm-up", [{ wait: "ACP_READY_startup" }, { sleep: 4 }]);
 		const first = await p.run("first", [
 			{ wait: "ACP_READY_startup" }, { sleep: 1 }, ...submit("/model agy-harness/gemini-3.8-flash"), { sleep: 1.5 }, { snapshot: "before" },
 			...submit("Hello there."), { wait: "ACP_SAVED_C1_R0" },
-			// The fake holds AGY's count after the turn until the turn is saved, then this file lets it go.
 			{ writeFixtureFile: { path: join(p.root, "after-turn"), text: "" } }, { sleep: 1 }, { snapshot: "after" },
 			...submit("/quit"), { waitExit: 5 },
 		]);
