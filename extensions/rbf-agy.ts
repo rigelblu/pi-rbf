@@ -1523,7 +1523,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					}
 					// AGY refused the message (`-32602` from idle, or a refusal that left the turn it was to take over released): it ends as AGY's own refusals do, a completion with outcome refusal.
 					if (failure && failure.error instanceof AcpRpcError && (isAcpUpFrontRefusal(failure.error) && o.state === "idle" || o.state === "released")) {
-						result = { stopReason: "refusal", diverged: false, usage: undefined };
+						result = { stopReason: "refusal", diverged: o.diverged, usage: undefined };
 						refusedUpFront = agyRefusedLine(failure.error.wireMessage);
 						failure = undefined;
 					}
@@ -1540,10 +1540,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					}
 					if (finished) return;
 					if (result.diverged) {
-						// AGY changed model or effort during the turn: the answer stays visible, but nothing saved will vouch for this turn.
+						// AGY changed model or effort during the turn: the answer stays visible, but nothing saved will vouch for this turn. A message AGY refused says so first, with AGY's reason.
 						o.markIneligible();
 						const tail = await disclosure(o);
-						finish(ACP_COPY.diverged + tail, true);
+						finish((refusedUpFront ? refusedUpFront + "\n" : "") + ACP_COPY.diverged + tail, true);
 						return;
 					}
 					if (limitExceeded) {
