@@ -481,7 +481,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const COUNT_IN_FLIGHT_MS = 1000, COUNT_IN_FLIGHT_CHECK_MS = 25;
 		const endCountInFlight = () => { if (acpCountInFlight) clearInterval(acpCountInFlight); acpCountInFlight = undefined; };
 		/** A message typed while Pi was idle, held, and sent again as an Enter message once AGY's call is live: its own `input` event skips the hold's queue once. */
-		let acpResend: { text: string; timer: ReturnType<typeof setTimeout> } | undefined;
+		let acpResend: { text: string; timer: ReturnType<typeof setTimeout>; stopped?: boolean } | undefined;
 		const RESEND_WAIT_MS = 1000;
 		/** The running prompt's or wake's check for letting AGY's turn go to a waiting Enter message. */
 		let acpHandOver: (() => void) | undefined, acpHandOverPoll: ReturnType<typeof setInterval> | undefined;
@@ -908,12 +908,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const back = acpHeld.filter(h => afterEscToo || !h.afterEsc);
 			if (!back.length) return;
 			for (const held of back) acpHeld.splice(acpHeld.indexOf(held), 1);
+			toEditor(c, back.map(h => h.text).join("\n\n"));
+			for (const held of back) held.resolve({ action: "handled" });
+		}
+		/** Puts text back in the editor ahead of what Tom has typed since. */
+		function toEditor(c: ExtensionContext, text: string) {
 			try {
-				const typed = c.ui.getEditorText(), text = back.map(h => h.text).join("\n\n");
+				const typed = c.ui.getEditorText();
 				c.ui.setEditorText(typed ? `${text}\n\n${typed}` : text);
 			}
 			catch { /* no editor to hand it to */ }
-			for (const held of back) held.resolve({ action: "handled" });
 		}
 		function pumpHeldInputs() {
 			try {
@@ -1722,6 +1726,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const typed = event.source === "interactive" || event.source === "rpc";
 			const resend = event.source === "extension" && acpResend?.text === event.text ? acpResend : undefined;
 			if (resend) { clearTimeout(resend.timer); acpResend = undefined; }
+			// Esc ended the run it was sent again for: it goes back to the editor, as a message held then does.
+			if (resend?.stopped) {
+				acpEnter = Math.max(0, acpEnter - 1);
+				toEditor(c, event.text);
+				return { action: "handled" };
+			}
 			if (typed && !piHolds(c) && !acpCountInFlight) { acpEnter = 0; acpFollow = 0; }
 			// A held message is counted when the hold lets it go; an extension's message never is, and a re-sent one was counted when it was let go.
 			let counted = !typed;
@@ -1767,6 +1777,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (aborted || !(acpOwner?.state === "released" || acpOwner?.waking)) settleChallenge(aborted, c);
 			// Hand messages back here too: Esc while a run is starting ends it as soon as its start hooks return, faster than pumpHeldInputs looks.
 			if (event?.aborted === true) handBackHeldInputs(c);
+			if (aborted && acpResend) acpResend.stopped = true; // still in a slower input handler: handed back when it reaches this file's
 			for (const held of acpHeld) held.afterEsc = false;
 			acpCalled = false; acpRunOpen = false; acpCallSignal = undefined; acpIdleRelease = undefined;
 			acpWakeRun = false;
