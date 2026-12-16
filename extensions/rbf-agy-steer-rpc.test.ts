@@ -1144,9 +1144,10 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 				pi.fire({ type: "abort" });
 			});
 			await pi.settled(2);
+			await sleep(800 + 1000 + 1000); // past the slow handler and a run's start hooks: a C that went on would have reached AGY by now
 			await quiet(pi);
-			await sleep(1000);
 			expect(p.prompts()).not.toContain("C");
+			expect(pi.events.some(x => x.e.method === "set_editor_text" && x.e.text === "C"), "C is back in the editor").toBe(true);
 		}, 90000);
 	});
 });
