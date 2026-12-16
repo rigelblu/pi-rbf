@@ -82,6 +82,10 @@ export interface AcpOwnerRequestHandlers {
 }
 export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
 const promptBlocks = (input: string | readonly AcpPromptBlock[]): readonly AcpPromptBlock[] => typeof input === "string" ? [{ type: "text", text: input }] : input;
+export type AcpContextCount = { used: number; size: number };
+/** A count is two whole numbers above 0, so AGY's opening `used: 0` and anything malformed are not one. */
+export const contextCountOf = (u: any): AcpContextCount | undefined =>
+	u && Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0 ? { used: u.used, size: u.size } : undefined;
 export type AcpUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number };
 export interface AcpPromptResult {
 	stopReason: string;
@@ -251,6 +255,9 @@ export class AcpOwner {
 	/** AGY's steps, read as frames arrive, also while they wait in a buffer. A step belongs to AGY's turn, so a prompt that takes a turn over keeps it. */
 	private steps = { lastUsed: undefined as number | undefined, endedAt: 0, toolAt: 0, lastFrameAt: 0, textSince: false, pending: new Set<string>() };
 	private lastTurnUsage: AcpUsage | undefined;
+	private latestCount: AcpContextCount | undefined;
+	private untakenCount: AcpContextCount | undefined;
+	private contextListener: (() => void) | undefined;
 
 	private constructor(readonly child: ChildProcessWithoutNullStreams, private readonly seen: ChildWatch, readonly cwd: string, readonly acpSessionId: string, snapshot: AcpConfigOption[], private readonly client: AcpClient, readonly onLost: (error: AcpLostError) => void, requests?: AcpOwnerRequestHandlers, private readonly offersClose = false) {
 		this.snapshot = snapshot;
@@ -269,6 +276,13 @@ export class AcpOwner {
 	get diverged(): boolean { return this._diverged; }
 	/** The token counts AGY last reported for the prompt sent last, or undefined. */
 	get turnUsage(): AcpUsage | undefined { return this.lastTurnUsage; }
+	/** AGY's latest good count (see `contextCountOf`), or undefined. */
+	get contextCount(): AcpContextCount | undefined { return this.latestCount; }
+	get turnCount(): AcpContextCount | undefined { return this.untakenCount; }
+	/** Returns the count received since the last take and clears it, so each completion record saves a count at most once. */
+	takeTurnCount(): AcpContextCount | undefined { const c = this.untakenCount; this.untakenCount = undefined; return c; }
+	/** Called after each good count, so the footer can redraw while Pi is idle. */
+	setContextListener(listener: (() => void) | undefined): void { this.contextListener = listener; }
 	/**
 	 * True between two of AGY's steps, when a running prompt or wake can be let go: a step ended this turn with no text or thought since (or 2 s of silence after text), 250 ms passed since it and since the last
 	 * new tool call, no tool is waiting for approval, and the prompt sent last has been accepted.
@@ -291,6 +305,11 @@ export class AcpOwner {
 			case "usage_update": {
 				const turn = usageOf(u._meta?.antigravity?.turnUsage);
 				if (turn) this.lastTurnUsage = turn;
+				const count = contextCountOf(u);
+				if (count) {
+					this.latestCount = this.untakenCount = count;
+					try { this.contextListener?.(); } catch { }
+				}
 				if (typeof u.used !== "number") return;
 				if (s.lastUsed !== undefined && u.used !== s.lastUsed) { s.endedAt = now; s.textSince = false; s.lastFrameAt = now; }
 				s.lastUsed = u.used;

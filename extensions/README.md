@@ -928,7 +928,8 @@ The implementation consists of ten files:
 - **A save that failed:** if a record can't be confirmed on disk, Pi warns `AGY recovery checkpoint could not be confirmed. The answer is visible, but recovery may be unavailable after restart.`
 
 ### 🟣⋯ Context and Stop Disclosures
-- **Usage truth:** context metrics show `AGY context: unknown`, and Pi does not price AGY usage.
+- **Usage truth:** the footer's second row shows `AGY context: <tokens>/<limit>`, AGY's own count, like `AGY context: 30k/1.0M`. It shows `AGY context: unknown` when Pi has no count for the chat. Pi does not price AGY usage.
+- **What the count means:** it is everything AGY holds for the chat, its own instructions and tools included, which is what an effort change makes AGY read again. It follows AGY's latest count while the chat runs in this Pi session. A reopened chat shows the count saved with the turn Pi would resume from, before you send anything, and the next message brings the live count back. It reads `unknown` before the first AGY turn, when Pi would not resume the chat (a cut-off turn, another model's answer after it, a later turn on another branch, AGY's settings file changed or unreadable), for a chat saved before this release, and once the chat has ended in this Pi session (after `/tree`, after picking a non-AGY model, or when AGY's process was lost).
 - **Stop notice:** after a verified clean stop, the widget and the line under an error read `AGY stopped, along with its subagents and background tasks.` When Pi can't verify the stop, it warns `AGY stop could not be verified. Commands it started may still be running.`
 
 ## 🟠⋯ Setup & Verification

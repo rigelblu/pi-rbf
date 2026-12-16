@@ -840,6 +840,92 @@ describe("pi-21.3 ACP owner: usage_update", () => {
 	});
 });
 
+describe("pi-21.12 ACP owner: context count", () => {
+	const frame = (owner: AcpOwner, update: Record<string, unknown>, sessionId = owner.acpSessionId) => (owner as any).onNotification("session/update", { sessionId, update: { sessionUpdate: "usage_update", ...update } });
+	const GOOD = { used: 30000, size: 1048576 };
+
+	it("keeps a good count as the live count and the turn's count, and gives the turn's count once", async () => {
+		const owner = await fake().open(), heard = vi.fn();
+		owner.setContextListener(heard);
+		expect(owner.contextCount).toBeUndefined();
+		frame(owner, GOOD);
+		expect(owner.contextCount).toEqual(GOOD);
+		expect(owner.turnCount).toEqual(GOOD);
+		expect(heard).toHaveBeenCalledTimes(1);
+		expect(owner.takeTurnCount()).toEqual(GOOD);
+		expect(owner.takeTurnCount()).toBeUndefined();
+		expect(owner.turnCount).toBeUndefined();
+		expect(owner.contextCount).toEqual(GOOD);
+	});
+
+	it.each([
+		["the opening used: 0", { used: 0, size: 1048576 }],
+		["a negative used", { used: -1, size: 1048576 }],
+		["a fractional used", { used: 1.5, size: 1048576 }],
+		["a missing used", { size: 1048576 }],
+		["a size of 0", { used: 30000, size: 0 }],
+		["a missing size", { used: 30000 }],
+		["a string used", { used: "30000", size: 1048576 }],
+	])("changes neither count for %s", async (_name, update) => {
+		const owner = await fake().open(), heard = vi.fn();
+		owner.setContextListener(heard);
+		frame(owner, GOOD);
+		heard.mockClear();
+		frame(owner, update);
+		expect(owner.contextCount).toEqual(GOOD);
+		expect(owner.turnCount).toEqual(GOOD);
+		expect(heard).not.toHaveBeenCalled();
+	});
+
+	it("ignores a frame for another session id", async () => {
+		const owner = await fake().open();
+		frame(owner, GOOD, "another-session");
+		expect(owner.contextCount).toBeUndefined();
+		expect(owner.turnCount).toBeUndefined();
+	});
+
+	it("still reads used: 0 as the step baseline, and keeps a used above size as sent", async () => {
+		const owner = await fake().open();
+		frame(owner, { used: 0, size: 1048576 });
+		expect((owner as any).steps.lastUsed).toBe(0);
+		expect(owner.contextCount).toBeUndefined();
+		frame(owner, { used: 1100000, size: 1048576 });
+		expect(owner.contextCount).toEqual({ used: 1100000, size: 1048576 });
+	});
+
+	it("keeps a count that arrives after a take, with no turn running, for the next take", async () => {
+		const owner = await fake().open();
+		frame(owner, GOOD);
+		owner.takeTurnCount();
+		frame(owner, { used: 32000, size: 1048576 });
+		expect(owner.takeTurnCount()).toEqual({ used: 32000, size: 1048576 });
+	});
+
+	it("is not stopped by a listener that throws", async () => {
+		const owner = await fake().open();
+		owner.setContextListener(() => { throw new Error("redraw failed"); });
+		frame(owner, GOOD);
+		expect(owner.contextCount).toEqual(GOOD);
+	});
+
+	it("receives the fake's counts in mode context-counts: used: 0 at the start, then one per plain prompt and one after its end_turn, none for [no-count]", async () => {
+		const f = fake("context-counts"), owner = await f.open(), seen: unknown[] = [];
+		owner.setContextListener(() => seen.push(owner.contextCount));
+		await owner.configure({ model: "gemini-3.8-flash", thought: "low" });
+		expect(owner.contextCount).toBeUndefined();
+		await owner.prompt("hello", collect().handlers);
+		expect(owner.contextCount, "the count after the turn waits for the test").toEqual({ used: 31000, size: 1048576 });
+		writeFileSync(join(f.root, "after-turn"), "");
+		await vi.waitFor(() => expect(owner.contextCount).toEqual({ used: 32000, size: 1048576 }), { timeout: 5000 });
+		expect(seen).toEqual([{ used: 31000, size: 1048576 }, { used: 32000, size: 1048576 }]);
+		owner.takeTurnCount();
+		await owner.prompt("[no-count] again", collect().handlers);
+		await new Promise(r => setTimeout(r, 60));
+		expect(owner.takeTurnCount()).toBeUndefined();
+		expect(owner.contextCount).toEqual({ used: 32000, size: 1048576 });
+	});
+});
+
 // Decisions 2026-11-22: each AGY wake-up is its own turn. The owner buffers what AGY says between turns from its first real frame, tells the provider once, and hands the frames over when the
 // provider attaches. It ends the wake after AGY has been silent for 3 s (shortened here), never while something is `busy`, and Esc sends session/cancel.
 describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
