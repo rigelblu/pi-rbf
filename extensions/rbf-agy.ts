@@ -969,12 +969,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			acpCarried.clear();
 			try { if (ctx?.mode === "tui") ctx.ui.setWidget("rbf-agy-activity", undefined); } catch { }
 		}
-		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. */
+		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. True only when AGY replied. */
 		async function stopReleasedTurn(o: AcpOwner): Promise<boolean> {
 			acpStopping = true;
 			try {
-				if (await o.stopReleased(options.cancelGraceMs ?? 3000) === "stopped") return true;
-				if (o === acpOwner) {
+				const outcome = await o.stopReleased(options.cancelGraceMs ?? 3000);
+				if (outcome === "stopped") return true;
+				if (outcome === "timeout" && o === acpOwner) {
 					await retireAcp(o, false);
 					notice(ACP_COPY.cancelTimeout);
 				}

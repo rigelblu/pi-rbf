@@ -601,9 +601,9 @@ export class AcpOwner {
 
 	/**
 	 * Esc in the moment between two messages: `session/cancel`. With a prompt open, up to `graceMs` for its reply: `idle` on it, otherwise `ineligible` and `"timeout"`, for the provider to retire.
-	 * With none open, no reply will come: buffered requests are answered as cancelled, and the owner is idle at once.
+	 * With none open, no reply will come: buffered requests are answered as cancelled, and the owner is idle at once. `"lost"` when the owner is retired first (its link broke): AGY's stop is not known.
 	 */
-	async stopReleased(graceMs = 3_000): Promise<"stopped" | "timeout"> {
+	async stopReleased(graceMs = 3_000): Promise<"stopped" | "timeout" | "lost"> {
 		const rel = this.rel;
 		if (!rel || this._state !== "released") return "stopped";
 		this.client.notify("session/cancel", { sessionId: this.acpSessionId });
@@ -613,11 +613,13 @@ export class AcpOwner {
 		rel.buffer = rel.buffer.filter(f => f.kind !== "request");
 		const stopped = () => { if (this.rel !== rel) return; this.dropReleased(); this.turnOpen = false; this.armed = true; this.move("released", "idle"); };
 		if (!rel.prompt || rel.ended) { stopped(); return "stopped"; }
-		const replied = await new Promise<boolean>(resolve => {
-			const timer = setTimeout(() => resolve(false), graceMs);
-			rel.onPromptReply = rel.onDropped = () => { clearTimeout(timer); resolve(true); };
+		const ended = await new Promise<"replied" | "dropped" | "timeout">(resolve => {
+			const timer = setTimeout(() => resolve("timeout"), graceMs);
+			rel.onPromptReply = () => { clearTimeout(timer); resolve("replied"); };
+			rel.onDropped = () => { clearTimeout(timer); resolve("dropped"); };
 		});
-		if (replied) { stopped(); return "stopped"; }
+		if (ended === "replied") { stopped(); return "stopped"; }
+		if (ended === "dropped") return "lost";
 		if (this.rel === rel) { this.dropReleased(); this.move("released", "ineligible"); }
 		return "timeout";
 	}
