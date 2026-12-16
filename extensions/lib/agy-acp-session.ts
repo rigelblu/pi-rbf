@@ -83,7 +83,6 @@ export interface AcpOwnerRequestHandlers {
 export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
 const promptBlocks = (input: string | readonly AcpPromptBlock[]): readonly AcpPromptBlock[] => typeof input === "string" ? [{ type: "text", text: input }] : input;
 export type AcpContextCount = { used: number; size: number };
-/** A count is two whole numbers above 0, so AGY's opening `used: 0` and anything malformed are not one. */
 export const contextCountOf = (u: any): AcpContextCount | undefined =>
 	u && Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0 ? { used: u.used, size: u.size } : undefined;
 export type AcpUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number };
@@ -276,12 +275,9 @@ export class AcpOwner {
 	get diverged(): boolean { return this._diverged; }
 	/** The token counts AGY last reported for the prompt sent last, or undefined. */
 	get turnUsage(): AcpUsage | undefined { return this.lastTurnUsage; }
-	/** AGY's latest good count (see `contextCountOf`), or undefined. */
 	get contextCount(): AcpContextCount | undefined { return this.latestCount; }
 	get turnCount(): AcpContextCount | undefined { return this.untakenCount; }
-	/** Returns the count received since the last take and clears it, so each completion record saves a count at most once. */
 	takeTurnCount(): AcpContextCount | undefined { const c = this.untakenCount; this.untakenCount = undefined; return c; }
-	/** Called after each good count, so the footer can redraw while Pi is idle. */
 	setContextListener(listener: (() => void) | undefined): void { this.contextListener = listener; }
 	/**
 	 * True between two of AGY's steps, when a running prompt or wake can be let go: a step ended this turn with no text or thought since (or 2 s of silence after text), 250 ms passed since it and since the last
@@ -298,7 +294,7 @@ export class AcpOwner {
 		return ended > 0 && now - Math.max(ended, s.toolAt) >= STEP_SETTLE_MS && s.pending.size === 0;
 	}
 	private resetSteps(): void { Object.assign(this.steps, { endedAt: 0, toolAt: 0, lastFrameAt: 0, textSince: false }); this.steps.pending.clear(); }
-	/** Settings, command-list and title frames, and a `usage_update` that repeats the count, mean nothing here. After a resume the first count only sets the one to compare with. */
+	/** Settings, command-list and title frames, and a `usage_update` that repeats the count, end no step. After a resume the first count only sets the one to compare with. */
 	private noteStep(u: any): void {
 		const s = this.steps, now = Date.now();
 		switch (u.sessionUpdate) {

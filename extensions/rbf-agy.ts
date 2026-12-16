@@ -306,7 +306,7 @@ function footerRegistry(): {
 }
 const CONTEXT_METRIC = /(?:\d+(?:\.\d+)?%|\?)\/[\d.]+[kM]?(?: \(auto\))?/;
 const AGY_CONTEXT_UNKNOWN = "AGY context: unknown";
-// A copy of Pi's `formatTokens` (footer.js), which Pi does not export from its package root. A test compares it with the Pi it loads.
+// A copy of Pi's `formatTokens` (footer.js), which Pi does not export from its package root.
 export function formatAgyTokens(count: number): string {
 	if (count < 1000)
 		return count.toString();
@@ -521,35 +521,36 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const acpLeases = new WeakMap<AcpOwner, symbol>(), acpDisclosed = new WeakSet<AcpOwner>(), acpRetiring = new WeakSet<AcpOwner>();
 		let lastMessageTimestamp = 0;
 		let ui: ReturnType<typeof installAgyUi> | undefined;
-		// Set only at session start, `/tree`, a model pick and each completion write, never on a redraw.
-		let acpSavedCount: AcpContextCount | null = null, contextDrawn = AGY_CONTEXT_UNKNOWN;
+		let acpSavedCount: AcpContextCount | null = null;
+		let contextDrawn = AGY_CONTEXT_UNKNOWN;
 		const attempted = new Set<string>();
 		const selected = () => currentModel?.provider === AGY_PROVIDER;
 		const notice = (text: string, kind: "info" | "warning" | "error" = "warning") => {
 			if (ctx?.mode === "tui")
 				ctx.ui.notify(text, kind);
 		};
+		const ownerGone = () => acpOwner?.state === "retired" || acpOwner?.state === "ineligible";
 		function contextRowText(): string {
-			const o = acpOwner;
-			if (o && (o.state === "retired" || o.state === "ineligible")) return AGY_CONTEXT_UNKNOWN;
-			return agyContextText(o?.contextCount ?? acpSavedCount);
+			if (ownerGone()) return AGY_CONTEXT_UNKNOWN;
+			return agyContextText(acpOwner?.contextCount ?? acpSavedCount);
 		}
-		/** Asks Pi to redraw the footer through the same no-op `setStatus(key, undefined)` call the status line's age cue uses (`rbf-status-line.ts`), only when the text changed. */
+		/** Make Pi redraw the footer: `setStatus` re-renders on every call, and this key never holds a status. */
 		function redrawContextRow() {
 			try {
 				const text = contextRowText();
 				if (text === contextDrawn || !selected() || ctx?.mode !== "tui") return;
-				contextDrawn = text;
 				ctx.ui.setStatus("rbf-agy-context-redraw", undefined);
+				contextDrawn = text;
 			}
 			catch { }
 		}
-		/** The count of the turn a send or wake would resume from. Keep the anchor choice the same as the send path's (wake-mode `selectAcpRecoveryAnchor` plus `startAcpOwner`'s settings check): null where Pi would refuse the branch. */
+		/** The count saved with the completion a wake would resume from. Keep this in step with the wake path's `selectAcpRecoveryAnchor(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't resume. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
 			try {
-				if (selected() && ctx && !policyError && sameAgyPolicy(policy, policyFile)) {
-					const anchor = selectAcpRecoveryAnchor(readSavedSession(ctx.sessionManager, realpathSync(ctx.cwd)), "", false, true);
+				if (selected() && !ownerGone()) {
+					hostAdmission(); checkPolicy();
+					const anchor = selectAcpRecoveryAnchor(readSavedSession(ctx!.sessionManager, realpathSync(ctx!.cwd)), "", false, true);
 					if (anchor && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
 						acpSavedCount = contextCountOf(anchor.completion?.data?.context) ?? null;
 				}
@@ -725,6 +726,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const args = acpPolicyArgs(policy);
 			if (anchor) {
 				// The settings file shaped every turn this chat has had; a different file needs a new conversation.
+				// Keep `workOutSavedCount` in step with this check.
 				if (anchor.policyHash !== undefined && anchor.policyHash !== (policy?.hash ?? null)) throw new Error(AGY_COPY.policy);
 				acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
@@ -746,7 +748,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			seal.owner = lease;
 			const holder: { owner?: AcpOwner } = {};
 			// A child that dies while no turn is running is retired at once; a running turn handles its own loss.
-			const onLost = () => { if (holder.owner && holder.owner === acpOwner && !acpActive) void retireAcp(holder.owner, false); };
+			const onLost = () => { if (holder.owner && holder.owner === acpOwner && !acpActive) { redrawContextRow(); void retireAcp(holder.owner, false); } };
 			let started: AcpOwner;
 			try { holder.owner = started = anchor ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs }); }
 			catch (error) {
@@ -1759,7 +1761,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (previous?.provider !== event.model.provider || previous?.id !== event.model.id) acpSelectionGeneration++;
 			if (acpOwner && acpOwner.state !== "retired" && event.model.provider !== AGY_PROVIDER) await retireAcp();
 			present();
-			workOutSavedCount();
+			if (previous?.provider !== AGY_PROVIDER && event.model.provider === AGY_PROVIDER) workOutSavedCount();
 		});
 		pi.on("thinking_level_select", async (event) => {
 			if (event.level === event.previousLevel) return;
