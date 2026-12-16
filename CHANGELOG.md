@@ -6,6 +6,21 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.10 (2026-12-15)
+## 🟠⋯ Changed for End Users
+- 2026-12-15 - feat | correct AGY while it works: press Enter and AGY gets the message at its next step, in the middle of its work, also while it carries on by itself after a turn. AGY's work so far stays shown, and its answer continues under your message. Alt+Enter still waits until AGY is done. A message that comes just as AGY finishes becomes the next turn. `AGY is busy` no longer shows for a message you typed. An Alt+Enter message sent while AGY carries on by itself is refused with `AGY is still working. Your message was not sent. Send it again when AGY finishes.` (#pi-21.15.2)
+- 2026-12-15 - feat | see why the chat ended when AGY changes its own model or effort under a message and then refuses it: AGY's refusal line shows first, then the settings line, then whether AGY stopped. That chat is over: use `/new` (#pi-21.15.2)
+
+## 🟠⋯ Fixed for End Users
+- 2026-12-15 - fix | an Enter message typed just as a turn starts reaches AGY mid-turn: it used to hold every later Enter message until the whole turn ended (#pi-21.15.2)
+- 2026-12-15 - fix | quitting Pi after AGY's link broke while it carried on by itself no longer reads as a clean stop, also when AGY exits with code 0. The same happened before this release (#pi-21.15.2)
+- Not fixed yet: with another extension's input handler slower than 1 s, Esc doesn't put a message Pi was sending again back in the editor. It's lost or sent, by timing. No extension in this repo is that slow (#pi-21.15.2)
+
+## 🟠⋯ Added for Builders
+- 2026-12-15 - feat (technical) | 63 tests drive the installed Pi 1.9.1 over RPC with the fake AGY, which gains scenarios for a second message mid-turn, Esc between two messages, AGY changing its own model, and AGY exiting early (#pi-21.15.2)
+
+---
+
 # 🔵⋯ v0.33.9 (2026-12-14)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-14 - fix | get a waiting message back in the editor when you press Esc, type it, and then use `/new`, `/resume` or `/reload` before AGY has stopped: `/new`, `/resume` and quitting wrote it into the old chat, and AGY never got it. `/fork` and `/clone` are refused once while such a message waits, with a notice, because Pi overwrites the editor after either. Quitting Pi drops a waiting message. After `/new` or `/resume`, a message that comes back goes without its picture. Not fixed yet, and the same in v0.33.8: a message lined up while AGY works, with no Esc, is lost when you use `/new`, `/fork` or `/clone` before it's sent. Press Esc first to get it back (#pi-21.15.1, #pi-76)
