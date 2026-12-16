@@ -107,7 +107,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context,
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, isSendableContent, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
-import { AcpOwner, AcpConfigError, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
+import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
@@ -305,7 +305,21 @@ function footerRegistry(): {
 	return { proto, registry };
 }
 const CONTEXT_METRIC = /(?:\d+(?:\.\d+)?%|\?)\/[\d.]+[kM]?(?: \(auto\))?/;
-export function projectAgyFooter(lines: string[], width: number): string[] {
+const AGY_CONTEXT_UNKNOWN = "AGY context: unknown";
+// A copy of Pi's `formatTokens` (footer.js), which Pi does not export from its package root. A test compares it with the Pi it loads.
+export function formatAgyTokens(count: number): string {
+	if (count < 1000)
+		return count.toString();
+	if (count < 10000)
+		return `${(count / 1000).toFixed(1)}k`;
+	if (count < 1000000)
+		return `${Math.round(count / 1000)}k`;
+	if (count < 10000000)
+		return `${(count / 1000000).toFixed(1)}M`;
+	return `${Math.round(count / 1000000)}M`;
+}
+export const agyContextText = (count: AcpContextCount | null | undefined): string => count ? `AGY context: ${formatAgyTokens(count.used)}/${formatAgyTokens(count.size)}` : AGY_CONTEXT_UNKNOWN;
+export function projectAgyFooter(lines: string[], width: number, text = AGY_CONTEXT_UNKNOWN): string[] {
 	if (!lines[1])
 		return lines;
 	const out = lines.map(line => truncateToWidth(line, Math.max(0, width), ""));
@@ -313,7 +327,7 @@ export function projectAgyFooter(lines: string[], width: number): string[] {
 	let left = pad ? pad[1] : lines[1];
 	const right = pad?.[3] ?? "";
 	left = left.replace(/(?:↑|↓|R|W)\d+(?:\.\d+)?[kM]?/g, "").replace(/CH\d+(?:\.\d+)?%/g, "").replace(/\$\d+(?:\.\d+)?(?: \(sub\))?/g, "");
-	left = CONTEXT_METRIC.test(left) ? left.replace(CONTEXT_METRIC, "AGY context: unknown") : "AGY context: unknown";
+	left = CONTEXT_METRIC.test(left) ? left.replace(CONTEXT_METRIC, () => text) : text;
 	left = left.replace(/ {2,}/g, " ").trim();
 	left = truncateToWidth(left, Math.max(0, width), "");
 	const room = width - visibleWidth(left) - 2;
@@ -330,7 +344,7 @@ export function projectAgyThinking(lines: string[], width: number): string[] {
 		return visibleWidth(text) > width ? wrapTextWithAnsi(text, Math.max(1, width)) : [text];
 	});
 }
-export function installAgyUi(selected: () => boolean): {
+export function installAgyUi(selected: () => boolean, contextText: () => string = () => AGY_CONTEXT_UNKNOWN): {
 	dispose(): void;
 } {
 	let active = true;
@@ -340,7 +354,9 @@ export function installAgyUi(selected: () => boolean): {
 			if (!active || !selected())
 				return lines;
 			const base = CONTEXT_METRIC.test(lines[1] ?? "") ? lines : registry.originalRender.call(this, Math.max(width, 512));
-			return projectAgyFooter(base, width);
+			let text = AGY_CONTEXT_UNKNOWN;
+			try { text = contextText(); } catch { }
+			return projectAgyFooter(base, width, text);
 		}, handleMouse() { return undefined; }
 	};
 	const rest = [...registry.hooks].filter(([id]: [
@@ -497,7 +513,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let acpAnchor: { conversationId: string; completionId: string | null } | undefined;
 		/** `C` on an AGY question: the message Tom sends next, held for the run's end. `completionId` is the anchor's at `C`, so a turn that wrote no completion can't release it. */
 		let acpChallenge: { text: string; owner: AcpOwner; completionId: string | null } | undefined;
-		let acpPending: { fingerprint: string; abortedFingerprint?: string; userId: string; branchFingerprint: string; dispatchId: string; tuple: Record<string, unknown>; usage: unknown; epoch: number; modelId: string; outcome: "stop" | "length" | "refusal" | "cancelled"; stopped?: boolean } | undefined;
+		let acpPending: { fingerprint: string; abortedFingerprint?: string; userId: string; branchFingerprint: string; dispatchId: string; tuple: Record<string, unknown>; usage: unknown; context?: AcpContextCount; epoch: number; modelId: string; outcome: "stop" | "length" | "refusal" | "cancelled"; stopped?: boolean } | undefined;
 		let acpRefusal: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string; epoch: number; sid: string; anchor: { conversationId: string; completionId: string | null }; tuple: Record<string, unknown> } | undefined;
 		let revokeAcpPublication: ((closeStream?: boolean) => void) | undefined;
 		// Bumped by every model or thinking-level selection. A running ACP turn keeps its pair; only a send that is still checking its pair notices.
@@ -505,12 +521,42 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const acpLeases = new WeakMap<AcpOwner, symbol>(), acpDisclosed = new WeakSet<AcpOwner>(), acpRetiring = new WeakSet<AcpOwner>();
 		let lastMessageTimestamp = 0;
 		let ui: ReturnType<typeof installAgyUi> | undefined;
+		// Set only at session start, `/tree`, a model pick and each completion write, never on a redraw.
+		let acpSavedCount: AcpContextCount | null = null, contextDrawn = AGY_CONTEXT_UNKNOWN;
 		const attempted = new Set<string>();
 		const selected = () => currentModel?.provider === AGY_PROVIDER;
 		const notice = (text: string, kind: "info" | "warning" | "error" = "warning") => {
 			if (ctx?.mode === "tui")
 				ctx.ui.notify(text, kind);
 		};
+		function contextRowText(): string {
+			const o = acpOwner;
+			if (o && (o.state === "retired" || o.state === "ineligible")) return AGY_CONTEXT_UNKNOWN;
+			return agyContextText(o?.contextCount ?? acpSavedCount);
+		}
+		/** Asks Pi to redraw the footer through the same no-op `setStatus(key, undefined)` call the status line's age cue uses (`rbf-status-line.ts`), only when the text changed. */
+		function redrawContextRow() {
+			try {
+				const text = contextRowText();
+				if (text === contextDrawn || !selected() || ctx?.mode !== "tui") return;
+				contextDrawn = text;
+				ctx.ui.setStatus("rbf-agy-context-redraw", undefined);
+			}
+			catch { }
+		}
+		/** The count of the turn a send or wake would resume from. Keep the anchor choice the same as the send path's (wake-mode `selectAcpRecoveryAnchor` plus `startAcpOwner`'s settings check): null where Pi would refuse the branch. */
+		function workOutSavedCount() {
+			acpSavedCount = null;
+			try {
+				if (selected() && ctx && !policyError && sameAgyPolicy(policy, policyFile)) {
+					const anchor = selectAcpRecoveryAnchor(readSavedSession(ctx.sessionManager, realpathSync(ctx.cwd)), "", false, true);
+					if (anchor && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
+						acpSavedCount = contextCountOf(anchor.completion?.data?.context) ?? null;
+				}
+			}
+			catch { acpSavedCount = null; }
+			redrawContextRow();
+		}
 		function hostAdmission() {
 			if (!hostOk)
 				throw new Error(sandbox ? "AGY is unavailable in a sandboxed Pi session. Your message was not sent. Restart Pi without --sandbox to use AGY." : "Pi 1.4.0 or newer is required for AGY. Your message was not sent.");
@@ -540,7 +586,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (ctx?.mode !== "tui")
 				return;
 			if (selected()) {
-				ui ??= installAgyUi(selected);
+				ui ??= installAgyUi(selected, () => (contextDrawn = contextRowText()));
 			}
 			else {
 				ui?.dispose();
@@ -745,6 +791,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				question: (params, id) => askQuestion(started, queue, lane, params, id),
 			});
 			started.setWakeListener(() => onAcpWake(started), () => onAcpWakeDropped(started));
+			started.setContextListener(redrawContextRow);
 			a.started?.(started);
 			if (!a.live()) throw new Error(AGY_COPY.ended);
 			if (!anchor) {
@@ -1399,7 +1446,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					finish(incomplete("AGY request cancelled."), true, true);
 					notice("AGY request cancelled.", "warning");
 				}
-				acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: marker.id, branchFingerprint: expectedBranch, dispatchId: wake.id, tuple, usage: structuredClone(message.usage), epoch: generation, modelId: model.id, outcome, stopped: gone || refusal !== undefined };
+				acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: marker.id, branchFingerprint: expectedBranch, dispatchId: wake.id, tuple, usage: structuredClone(message.usage), context: o.takeTurnCount(), epoch: generation, modelId: model.id, outcome, stopped: gone || refusal !== undefined };
 			};
 
 			void (async () => {
@@ -1576,7 +1623,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						finish(incomplete("AGY request cancelled."), true, true);
 						notice("AGY request cancelled.", "warning");
 					}
-					acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: latestUser.id, branchFingerprint: expectedBranch, dispatchId: dispatch.id, tuple, usage: structuredClone(message.usage), epoch: generation, modelId: model.id, outcome };
+					acpPending = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: latestUser.id, branchFingerprint: expectedBranch, dispatchId: dispatch.id, tuple, usage: structuredClone(message.usage), context: o.takeTurnCount(), epoch: generation, modelId: model.id, outcome };
 				}
 				catch (error) {
 					// An error that is not one of the copies (an operating-system error from a write, say) reaches Pi's retry check as it is; writing it apart when it would match keeps Pi from resending.
@@ -1647,9 +1694,11 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				return;
 			}
 			try {
-				const data = { ...pending.tuple, dispatchId: pending.dispatchId, assistantId: answer.id, assistantFingerprint: entryFingerprint(answer), prefixHash: historyFingerprint(branch()), usage: pending.usage, outcome: pending.outcome };
+				const data = { ...pending.tuple, dispatchId: pending.dispatchId, assistantId: answer.id, assistantFingerprint: entryFingerprint(answer), prefixHash: historyFingerprint(branch()), usage: pending.usage, ...(pending.context ? { context: pending.context } : {}), outcome: pending.outcome };
 				const entry = appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_COMPLETION, data);
 				acpAnchor = { conversationId: acpAnchor!.conversationId, completionId: entry.id };
+				acpSavedCount = pending.context ?? null;
+				redrawContextRow();
 			} catch {
 				await retireAcp();
 				notice(RECOVERY_COPY.checkpoint);
@@ -1700,6 +1749,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				policyError = (e as Error).message;
 			}
 			present();
+			workOutSavedCount();
 		});
 		pi.on("model_select", async (event, c) => {
 			ctx = c;
@@ -1709,6 +1759,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (previous?.provider !== event.model.provider || previous?.id !== event.model.id) acpSelectionGeneration++;
 			if (acpOwner && acpOwner.state !== "retired" && event.model.provider !== AGY_PROVIDER) await retireAcp();
 			present();
+			workOutSavedCount();
 		});
 		pi.on("thinking_level_select", async (event) => {
 			if (event.level === event.previousLevel) return;
@@ -1797,6 +1848,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			ctx = c;
 			if (event.newLeafId !== event.oldLeafId && acpOwner && acpOwner.state !== "retired")
 				await retireAcp();
+			workOutSavedCount();
 		});
 		pi.on("session_before_tree", async (event) => selected() && event.preparation.userWantsSummary ? { summary: { summary: "AGY branch summaries are unavailable; no native input was sent." } } : {});
 		pi.on("session_before_compact", async () => selected() ? { cancel: true } : {});

@@ -98,9 +98,10 @@ import { createRbfAgy, AGY_PROVIDER, AGY_API, AGY_COPY, AGY_PROVENANCE, readAgyP
 import { parseVersion, sanitizeDisplayText, versionAtLeast } from "./lib/agy-native.js";
 // A21.13-17 times the provider's branch check; every other test passes through to the real function.
 const branchTiming = vi.hoisted(() => ({ on: false, ms: 0, calls: 0 }));
+const savedReads = vi.hoisted(() => ({ calls: 0 }));
 vi.mock("./lib/agy-recovery.js", async original => {
 	const actual = await original<typeof import("./lib/agy-recovery.js")>();
-	return { ...actual, branchFingerprint(entries: readonly any[]) {
+	return { ...actual, readSavedSession(...args: Parameters<typeof actual.readSavedSession>) { savedReads.calls++; return actual.readSavedSession(...args); }, branchFingerprint(entries: readonly any[]) {
 		if (!branchTiming.on) return actual.branchFingerprint(entries);
 		const start = performance.now();
 		try { return actual.branchFingerprint(entries); } finally { branchTiming.ms += performance.now() - start; branchTiming.calls++; }
@@ -143,6 +144,8 @@ export function harness(mode = "normal", opts: {
 	wakeQuietMs?: number;
 	/** How long a wake waits for Pi's turn before the owner gives it up (15 s in use). */
 	wakeAttachMs?: number;
+	/** Runs on the saved entries before `session_start`, so a test can watch what the provider's first read does with them. */
+	beforeStart?: (entries: any[]) => void;
 } = {}) {
 	const root = opts.root ?? mkdtempSync(join(roots!, "case-")), log = join(root, "native.jsonl"), exe = join(root, "fake-agy.cjs");
 	// The one fake `agy`: `models` prints the list a real `agy models` would (Gemini rows and the Claude and GPT-OSS rows Pi must drop; `slow-metadata` holds it for 5 s), anything else is the fake ACP server.
@@ -179,6 +182,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 			out = await fn(event, ctx);
 		return out;
 	};
+	opts.beforeStart?.(entries);
 	const ready = emit('session_start');
 	const h = {
 		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor,
@@ -540,14 +544,14 @@ async function run(h: Harness, text: string, extra: any = {}, shape: { content?:
 	return { events, message: await stream.result() };
 }
 /** Builds a Pi session file that already holds `entries` after one user message, then opens it with the ACP fake. */
-function seeded(entries: any[], options: { offBranch?: boolean; acp?: string } = {}) {
+function seeded(entries: any[], options: { offBranch?: boolean; acp?: string; beforeStart?: (entries: any[]) => void } = {}) {
 	const root = mkdtempSync(join(roots!, "route-")), sessionId = `pi-${root}`;
 	const at = (n: number) => new Date(Date.UTC(2026, 10, 9, 12, 0, n)).toISOString();
 	const earlierAnswer = { type: "message", message: { role: "assistant", content: [{ type: "text", text: "earlier answer" }], api: "x", provider: "other", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.parse(at(3)) } };
 	const chain = [{ type: "model_change", provider: AGY_PROVIDER, modelId: "gemini-3.8-flash" }, { type: "message", message: { role: "user", content: [{ type: "text", text: "Earlier question" }], timestamp: Date.parse(at(2)) } }, earlierAnswer, ...entries];
 	const lines = chain.map((body, i) => ({ id: String(i + 10).padStart(8, "0"), parentId: i === 0 ? null : String(i + 9).padStart(8, "0"), timestamp: at(i + 1), ...body }));
 	writeFileSync(join(root, "pi.jsonl"), [{ type: "session", version: 3, id: sessionId, cwd: root, timestamp: at(0) }, ...lines].map(l => JSON.stringify(l)).join("\n") + "\n");
-	const h = harness("normal", { root, acp: options.acp ?? "" });
+	const h = harness("normal", { root, acp: options.acp ?? "", beforeStart: options.beforeStart });
 	if (options.offBranch) {
 		// As after /tree back to the model change: the records stay in the file but leave the current branch.
 		const off = new Set(lines.slice(1).map(l => l.id)), sm = h.ctx.sessionManager, byId = () => new Map(h.entries.map((e: any) => [e.id, e]));
@@ -4434,12 +4438,12 @@ describe("pi-21.13 images in an AGY chat", () => {
 
 	it("A21.13-17: with ten 4.5 MiB images earlier in the chat, a 1,000-chunk answer spends under a second in the branch check, and each saved entry is hashed once", async () => {
 		const data = base64Of(Math.floor(4.5 * MIB * 3 / 4)), answer = { type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }], api: "x", provider: "other", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 3 } };
-		const h = seeded(Array.from({ length: 10 }, (_, i) => [{ type: "message", message: { role: "user", content: [{ type: "text", text: `earlier ${i}` }, { type: "image", mimeType: "image/png", data }], timestamp: i + 10 } }, answer]).flat());
+		// Count from before `session_start`: its first read already hashes every entry.
+		const hashes = new Map<string, number>();
+		const beforeStart = (entries: any[]) => { for (const entry of entries) Object.defineProperty(entry, "toJSON", { enumerable: false, value() { hashes.set(entry.id, (hashes.get(entry.id) ?? 0) + 1); return { ...entry }; } }); };
+		const h = seeded(Array.from({ length: 10 }, (_, i) => [{ type: "message", message: { role: "user", content: [{ type: "text", text: `earlier ${i}` }, { type: "image", mimeType: "image/png", data }], timestamp: i + 10 } }, answer]).flat(), { beforeStart });
 		const withImages = h.entries.filter((e: any) => e.message?.content?.some?.((c: any) => c.type === "image"));
 		expect(withImages).toHaveLength(10);
-		// Each entry counts how often it is turned into JSON for a hash; the entries in the harness are the objects Pi's getBranch would return.
-		const hashes = new Map<string, number>();
-		for (const entry of h.entries) Object.defineProperty(entry, "toJSON", { enumerable: false, value() { hashes.set(entry.id, (hashes.get(entry.id) ?? 0) + 1); return { ...entry }; } });
 		Object.assign(branchTiming, { on: true, ms: 0, calls: 0 });
 		try {
 			const out = await run(h, "[chunks] look at the earlier pictures");
@@ -4880,5 +4884,375 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 		const fresh = await finishedTurn(h, "Fresh turn");
 		expect(fresh.message.model).toBe("gemini-4-neon");
 		expect(received(h, "session/set_config_option").some(x => x.params.value === "gemini-4-neon")).toBe(true);
+	});
+});
+
+// AGY's own context count in the footer's second row. The n-th count of the fake's mode `context-counts` is 30000 + 1000n (agy-acp-fake.cjs).
+import { FooterComponent, initTheme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import rbfStatusLine, { unpatchFooterComponent } from "./rbf-status-line.ts";
+import { formatAgyTokens, agyContextText, installAgyUi } from "./rbf-agy.js";
+
+describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
+	const COUNTS = "context-counts", SIZE = 1048576;
+	const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
+	const contextOf = (h: Harness) => recordsOf(h, AGY_ACP_COMPLETION).map(e => e.data.context);
+	const afterTurnCounts = (h: Harness) => h.logs().filter(x => x.countAfterTurn).length;
+	/** Lets the fake send the count it holds for after a turn: call it once the turn is saved. */
+	const afterTurn = async (h: Harness, n: number) => { writeFileSync(join(h.root, "after-turn"), ""); await vi.waitFor(() => expect(afterTurnCounts(h)).toBe(n), { timeout: 5000 }); await pause(40); };
+	const finished = async (h: Harness, text: string, extra: any = {}) => { const out = await run(h, text, extra); await h.persist(out.message); return out; };
+	const settingsFile = (json: string) => { const dir = mkdtempSync(join(roots!, "context-policy-")), file = join(dir, "settings.json"); writeFileSync(file, json, { mode: 0o600 }); return file; };
+	/** What Pi does on /reload or a restart: the old provider shuts down, a new one opens the same saved session. */
+	async function reopen(first: Harness, opts: { acp?: string; policy?: string } = {}) {
+		await first.close();
+		const next = harness("normal", { root: first.root, acp: opts.acp ?? COUNTS, policy: opts.policy });
+		await next.ready;
+		return next;
+	}
+	/** Rewrites the saved file, then re-links the entries after any removed ones. */
+	function edit(h: Harness, change: (entries: any[]) => any[]) {
+		const file = join(h.root, "pi.jsonl"), [header, ...lines] = readFileSync(file, "utf8").trim().split("\n"), kept = change(lines.map(l => JSON.parse(l)));
+		let parent: string | null = null;
+		const relinked = kept.map(e => { const out = { ...e, parentId: parent }; parent = e.id; return out; });
+		writeFileSync(file, [header, ...relinked.map(e => JSON.stringify(e))].join("\n") + "\n");
+	}
+	const piFooter = (provider = AGY_PROVIDER) => {
+		initTheme();
+		const model = { id: "gemini-3.8-flash", provider, reasoning: true, contextWindow: 1_000_000_000 };
+		const session = { sessionManager: { getCwd: () => "/test/project", getEntries: () => [], getSessionName: () => undefined }, state: { model, thinkingLevel: "low" }, modelRuntime: { isUsingSubscription: () => false }, getContextUsage: () => ({ percent: 0, contextWindow: 1_000_000_000 }) };
+		return new FooterComponent(session as any, { getGitBranch: () => undefined, getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 2 } as any);
+	};
+	const row = (width = 120, footer = piFooter()) => stripTerminalSequences(footer.render(width)[1]);
+	const redraws = (h: Harness) => h.ctx.ui.setStatus.mock.calls.filter((c: any[]) => c[0] === "rbf-agy-context-redraw").length;
+	const text = (used: number) => `AGY context: ${formatAgyTokens(used)}/${formatAgyTokens(SIZE)}`;
+
+	describe("completion context", () => {
+		it("saves the count of the turn's model call, never the one AGY sends after it, and counts that one toward the next turn", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			expect(contextOf(h)).toEqual([{ used: 31000, size: SIZE }]);
+			await afterTurn(h, 1);
+			await finished(h, "two");
+			expect(contextOf(h).at(-1)).toEqual({ used: 33000, size: SIZE });
+			await afterTurn(h, 2);
+		});
+
+		it("saves a plain turn's after-turn count for a [no-count] prompt right after it, and nothing for a second one", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			await finished(h, "[no-count] a");
+			expect(contextOf(h).at(-1)).toEqual({ used: 32000, size: SIZE });
+			await finished(h, "[no-count] b");
+			const last = recordsOf(h, AGY_ACP_COMPLETION).at(-1)!;
+			expect(last.data).not.toHaveProperty("context");
+		});
+
+		it("saves no count in mode usage-updates, whose frames are all used: 0", async () => {
+			const h = harness("normal", { acp: "usage-updates" });
+			await finished(h, "one");
+			await pause(60);
+			await finished(h, "two");
+			for (const e of recordsOf(h, AGY_ACP_COMPLETION)) expect(e.data).not.toHaveProperty("context");
+		});
+
+		it("saves each count at most once across two Pi turns that share AGY's work (steer-text)", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await h.ready;
+			h.state.busy = true;
+			const queue: string[] = [];
+			h.ctx.hasPendingMessages = () => queue.length > 0;
+			const stream = await h.stream("[steer-text] Write it out"), events: any[] = [];
+			const first = (async () => { for await (const e of stream) events.push(e); return stream.result(); })();
+			await vi.waitFor(() => expect(events.some(e => e.type === "text_delta" && e.delta.startsWith("p5"))).toBe(true), { timeout: 10000 });
+			await h.emit("input", { text: "Shorter", source: "interactive", streamingBehavior: "steer" });
+			queue.push("Shorter");
+			const m1 = await first;
+			await h.emit("message_end", { message: m1 });
+			h.append({ type: "message", message: m1 });
+			await h.emit("turn_end", { message: m1, toolResults: [] });
+			await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text: queue.shift()! }], timestamp: Date.now() } });
+			const second = await run(h, "Shorter");
+			await h.persist(second.message);
+			h.state.busy = false;
+			const [a, b] = contextOf(h);
+			expect(a, "turn 1's completion").toBeDefined();
+			expect(b, "turn 2's completion").toBeDefined();
+			expect(a.used).toBeLessThan(b.used);
+		});
+	});
+
+	describe("saved context", () => {
+		it("is the resumable completion's count when a chat is reopened, and nothing when no AGY chat is there", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			const next = await reopen(h);
+			expect(contextOf(next)).toEqual([{ used: 31000, size: SIZE }]);
+			expect(row()).toContain(text(31000));
+			const fresh = harness("normal", { acp: COUNTS });
+			await fresh.ready;
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is unknown when the resumable completion has no count, even though an earlier one has", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			await finished(h, "[no-count] a");
+			await finished(h, "[no-count] b");
+			expect(contextOf(h)).toEqual([{ used: 31000, size: SIZE }, { used: 32000, size: SIZE }, undefined]);
+			await reopen(h);
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is unknown when a dispatch has no completion after the last completion", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			edit(h, entries => entries.slice(0, -1));
+			await reopen(h);
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is unknown after a non-AGY assistant message, and when the conversation record names another Pi session", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			const other = { id: "other-answer", type: "message", message: { role: "assistant", content: [{ type: "text", text: "elsewhere" }], api: "x", provider: "other", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 1 } };
+			edit(h, entries => [...entries, other]);
+			const next = await reopen(h);
+			expect(row()).toContain("AGY context: unknown");
+			edit(next, entries => entries.filter(e => e.id !== "other-answer").map(e => e.customType === AGY_ACP_CONVERSATION ? { ...e, data: { ...e.data, piSessionId: "another-pi-session" } } : e));
+			await reopen(next);
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is unknown after /tree back to an earlier completion while a later one of the chat sits on another branch", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			await finished(h, "two");
+			await afterTurn(h, 2);
+			const firstCompletion = recordsOf(h, AGY_ACP_COMPLETION)[0].id;
+			const next = await reopen(h);
+			expect(row()).toContain(text(33000));
+			const sm = next.ctx.sessionManager, all = [...next.entries], cut = all.findIndex(e => e.id === firstCompletion);
+			sm.getBranch = () => all.slice(0, cut + 1);
+			sm.getLeafId = () => all[cut].id;
+			await next.emit("session_tree", { newLeafId: all[cut].id, oldLeafId: all.at(-1).id });
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is unknown when AGY's settings changed since, or can't be read, and its count when the same file is unchanged", async () => {
+			const file = settingsFile('{"enableTerminalSandbox":false}');
+			const h = harness("normal", { acp: COUNTS, policy: file });
+			await finished(h, "one");
+			const same = await reopen(h, { policy: file });
+			expect(row()).toContain(text(31000));
+			const other = await reopen(same, { policy: settingsFile('{"enableTerminalSandbox":true}') });
+			expect(row()).toContain("AGY context: unknown");
+			await reopen(other, { policy: undefined });
+			expect(row()).toContain("AGY context: unknown");
+			await reopen(h, { policy: settingsFile("not json") });
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("gives recovery the same anchor, in send mode and in wake mode, with or without the completion's context", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			const read = (of = h) => readSavedSession(of.ctx.sessionManager, realpathSync(of.root));
+			const nextMessage = (of = h) => of.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "next" }], timestamp: Date.now() } });
+			// Wake mode asks about a branch with no unanswered message; send mode about one with a new user message after the completion.
+			const wakeWith = selectAcpRecoveryAnchor(read(), "", false, true)!;
+			const nextId = nextMessage().id, sendWith = selectAcpRecoveryAnchor(read(), nextId)!;
+			expect(wakeWith.completion.data.context).toEqual({ used: 31000, size: SIZE });
+			edit(h, entries => entries.filter(e => e.type !== "message" || e.message.content?.[0]?.text !== "next").map(e => { if (e.customType === AGY_ACP_COMPLETION) delete e.data.context; return e; }));
+			const again = await reopen(h);
+			const wakeWithout = selectAcpRecoveryAnchor(read(again), "", false, true)!;
+			const againId = nextMessage(again).id, sendWithout = selectAcpRecoveryAnchor(read(again), againId)!;
+			expect(wakeWithout.completion.data).not.toHaveProperty("context");
+			for (const [name, withContext, without] of [["send", sendWith, sendWithout], ["wake", wakeWith, wakeWithout]] as const) {
+				const a = structuredClone(withContext) as any, b = structuredClone(without) as any;
+				delete a.completion.data.context;
+				expect(a, name).toEqual(b);
+			}
+		});
+
+		it("is unknown for a session file past 64 MiB", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			padSessionTo(h, 64 * 1024 * 1024 + 1024);
+			await reopen(h);
+			expect(row()).toContain("AGY context: unknown");
+		});
+	});
+
+	describe("context text", () => {
+		it("is AGY's live count while a turn runs, between turns, and after Esc stopped one", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await h.ready;
+			const footer = piFooter();
+			expect(row(120, footer)).toContain("AGY context: unknown");
+			const out = await finished(h, "one");
+			expect(out.message.stopReason).toBe("stop");
+			expect(row(120, footer)).toContain(text(31000));
+			await afterTurn(h, 1);
+			expect(row(120, footer)).toContain(text(32000));
+			const controller = new AbortController();
+			const held = (async () => { const stream = await h.stream("[hold] stop me", { signal: controller.signal }); for await (const _ of stream); return stream.result(); })();
+			await vi.waitFor(() => expect(received(h, "session/prompt")).toHaveLength(2), { timeout: 5000 });
+			expect(row(120, footer), "mid-turn").toContain(text(32000));
+			controller.abort();
+			const stopped = await held;
+			expect(stopped.stopReason).toBe("aborted");
+			expect(row(120, footer), "after Esc").toContain(text(32000));
+		});
+
+		it("is unknown once the chat ended in this Pi session, whatever the counts", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			expect(row()).toContain(text(32000));
+			await h.emit("session_tree", { newLeafId: "elsewhere", oldLeafId: "here" });
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("shows the saved count while the chat's owner has no count yet, and unknown once a turn AGY sends no count for completes", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			const next = await reopen(h);
+			expect(row()).toContain(text(31000));
+			const running = (async () => { const out = await next.stream("[hold] wait"); for await (const _ of out); return out.result(); })();
+			await vi.waitFor(() => expect(received(next, "session/prompt")).toHaveLength(1), { timeout: 5000 });
+			expect(row(), "owner started, only the opening used: 0").toContain(text(31000));
+			writeFileSync(join(next.root, "release"), "");
+			const message = await running;
+			await next.persist(message);
+			// [hold] sends no count, and the fake keeps its after-turn count until afterTurn(): until then the row has nothing to show.
+			expect(contextOf(next)[1]).toBeUndefined();
+			expect(row(), "the turn saved no count and the owner has none").toContain("AGY context: unknown");
+			await afterTurn(next, 1);
+			expect(row(), "AGY's count after the turn is the owner's live one").toContain(text(31000));
+			const quiet = await reopen(next);
+			await finished(quiet, "[no-count] quiet");
+			expect(row()).toContain("AGY context: unknown");
+		});
+
+		it("is Pi's own row, byte for byte, when a non-AGY model is selected", async () => {
+			const pis = piFooter("anthropic").render(120);
+			const h = harness("normal", { acp: COUNTS });
+			await finished(h, "one");
+			expect(piFooter("anthropic").render(120)[1], "the hook is on while AGY is selected").toContain("AGY context");
+			await h.select({ ...h.ctx.model, id: "claude-opus-5-5", provider: "anthropic" });
+			const without = piFooter("anthropic").render(120);
+			expect(without).toEqual(pis);
+			expect(without[1]).not.toContain("AGY context");
+		});
+
+		it("says unknown when the rule throws", () => {
+			const ui = installAgyUi(() => true, () => { throw new Error("rule failed"); });
+			try { expect(row()).toContain("AGY context: unknown"); }
+			finally { ui.dispose(); }
+		});
+
+		it("formats AGY's two numbers in Pi's token format", () => {
+			expect(agyContextText({ used: 30000, size: 1048576 })).toBe("AGY context: 30k/1.0M");
+			expect(agyContextText(null)).toBe("AGY context: unknown");
+			expect(agyContextText(undefined)).toBe("AGY context: unknown");
+		});
+	});
+
+	describe("saved context runs", () => {
+		it("reads the saved session once on session_start, /tree and a model pick, and never on a completion write or a redraw", async () => {
+			const before = savedReads.calls;
+			const h = harness("normal", { acp: COUNTS });
+			await h.ready;
+			expect(savedReads.calls - before, "session_start").toBe(1);
+			await h.emit("session_tree", { newLeafId: "a", oldLeafId: "a" });
+			expect(savedReads.calls - before, "session_tree").toBe(2);
+			await h.select(h.ctx.model);
+			expect(savedReads.calls - before, "model_select").toBe(3);
+			const out = await run(h, "one");
+			const sent = savedReads.calls;
+			await h.persist(out.message);
+			expect(savedReads.calls, "the completion write").toBe(sent);
+			const footer = piFooter();
+			for (let i = 0; i < 50; i++) row(120, footer);
+			expect(savedReads.calls, "50 footer redraws").toBe(sent);
+		});
+
+		it("asks Pi to redraw once for each count that changes the row's text, and not for one that leaves it", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await h.ready;
+			const footer = piFooter();
+			row(120, footer);
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			expect(redraws(h)).toBe(2);
+			// The fake's `steer-text` (agy-acp-fake.cjs) sends rising counts 150 apart: they read 29k three times before 30k.
+			const steered = await finished(h, "[steer-text] Write it out");
+			expect(steered.message.stopReason).toBe("stop");
+			await pause(100);
+			const texts = h.logs().map(x => x.out?.params?.update).filter(u => u?.sessionUpdate === "usage_update" && u.used > 0).map(u => text(u.used));
+			const changes = texts.filter((t, i) => i === 0 || t !== texts[i - 1]).length;
+			expect(texts.length, "more frames than texts").toBeGreaterThan(changes);
+			expect(redraws(h) - 2).toBeGreaterThan(0);
+			expect(redraws(h) - 2).toBeLessThanOrEqual(changes);
+		});
+	});
+
+	describe("saved context runs (a repeated count)", () => {
+		it("asks for no extra redraw when AGY sends the same count twice", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			await h.ready;
+			row(120, piFooter());
+			await finished(h, "[repeat-count] go");
+			const frames = h.logs().map(x => x.out?.params?.update).filter(u => u?.sessionUpdate === "usage_update" && u.used > 0);
+			expect(frames, "AGY sent the same count twice").toEqual([{ sessionUpdate: "usage_update", used: 31000, size: SIZE }, { sessionUpdate: "usage_update", used: 31000, size: SIZE }]);
+			expect(redraws(h), "one redraw for the first, none for the repeat or the completion write").toBe(1);
+			expect(contextOf(h)).toEqual([{ used: 31000, size: SIZE }]);
+		});
+	});
+
+	describe("composed footer", () => {
+		const ageStart = () => {
+			const handlers = new Map<string, (...args: any[]) => any>();
+			rbfStatusLine({ on: (event: string, handler: (...args: any[]) => any) => handlers.set(event, handler) } as any);
+			const ctx = { hasUI: true, mode: "tui", ui: { setStatus: vi.fn(), notify: vi.fn() }, sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", timestamp: Date.now() - 2 * 60_000, content: [{ type: "text", text: "hi" }] } }] } };
+			handlers.get("session_start")!({}, ctx);
+			return () => handlers.get("session_shutdown")?.({}, ctx);
+		};
+
+		it("keeps the cue in front, hides Pi's numbers, ends with the model, fills the width and adds no color, at 80 and 120 columns", async () => {
+			unpatchFooterComponent();
+			const stop = ageStart();
+			try {
+				const h = harness("normal", { acp: COUNTS });
+				await finished(h, "one");
+				const next = await reopen(h);
+				expect(next.entries.length).toBeGreaterThan(0);
+				for (const width of [80, 120]) {
+					const raw = piFooter().render(width)[1], plain = stripTerminalSequences(raw);
+					expect(plain, `${width} columns`).toContain(text(31000));
+					expect(plain).not.toMatch(/[↑↓]|\bR\d|\bW\d|CH\d|\$\d|%\//);
+					expect(plain).toMatch(/\(agy-harness\)|\(.*\) gemini-3\.8-flash • low$|gemini-3\.8-flash • low$/);
+					expect(plain.length, "exactly as wide as the terminal").toBe(width);
+					const context = raw.slice(raw.indexOf("AGY context:"), raw.indexOf("AGY context:") + text(31000).length);
+					expect(context, "no color code inside the context text").not.toMatch(/\x1b/);
+					if (width === 120) expect(plain).toMatch(/^💬 2m \| AGY context: 31k\/1\.0M/);
+					else console.info(`A21.12-7: at 80 columns the age cue was ${plain.startsWith("💬") ? "drawn" : "skipped"}`);
+				}
+				const none = harness("normal", { acp: COUNTS });
+				await none.ready;
+				expect(row()).toContain("AGY context: unknown");
+			}
+			finally { stop(); unpatchFooterComponent(); }
+		});
+	});
+
+	describe("formatTokens copy", () => {
+		const values = [1, 999, 1000, 9999, 10000, 30000, 999999, 1000000, 1048576, 9999999, 10000000, 2097152];
+		it("returns what the Pi these tests load returns", async () => {
+			const pinned = await import(/* @vite-ignore */ pathToFileURL(join(import.meta.dirname, "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/footer.js")).href);
+			for (const v of values) expect(formatAgyTokens(v), String(v)).toBe(pinned.formatTokens(v));
+		});
 	});
 });

@@ -145,7 +145,21 @@ module.exports = function run(cfg) {
 		st.poke?.();
 	}
 	// AGY 1.5.14 sends `usage_update` (a context meter, not a token count) at session start, after each model call and after a model or effort change; mode `usage-updates` makes the fake do the same.
-	const usageOn = modes.has("usage-updates"), usage = sid => { if (usageOn) notify(sid, fixture.usageUpdate); };
+	const usageOn = modes.has("usage-updates");
+	// Mode `context-counts`: each session opens with `{ used: 0, size: 1048576 }`, as real AGY 1.5.30 does. A plain prompt (one model call) then gets the next count, the n-th being `{ used: 30000 + 1000 * n, size: 1048576 }`.
+	// The count after the turn is held until the file `after-turn` appears beside `release` (the test writes it once Pi has saved the turn). `[no-count]` gets none, `[repeat-count]` sends the same count twice.
+	// Leave `usage-updates` alone: the pi-21.3 and pi-21.15 step tests depend on it.
+	const countsOn = modes.has("context-counts");
+	let countN = 0;
+	const nextCount = (sid, n = ++countN) => notify(sid, { sessionUpdate: "usage_update", used: 30000 + 1000 * n, size: 1048576 });
+	const afterTurnFile = require("node:path").join(require("node:path").dirname(cfg.release), "after-turn");
+	const countAfterTurn = async sid => {
+		while (!fs.existsSync(afterTurnFile)) await sleep(10);
+		fs.unlinkSync(afterTurnFile);
+		nextCount(sid);
+		record({ countAfterTurn: true });
+	};
+	const usage = sid => { if (usageOn) notify(sid, fixture.usageUpdate); else if (countsOn) notify(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 }); };
 	const flushEchoes = () => { while (heldEchoes.length) heldEchoes.shift()(); };
 	const configOptions = () => m114 ? fixture.sessionNew.configOptions.flatMap(o => o.id === "model" ? [{ ...o, currentValue: state.model, options: Object.keys(LEVELS114).map(value => ({ value, name: value })) }] : o.id === "thought_level" ? (LEVELS114[state.model].length ? [{ ...o, currentValue: state.thought_level, options: LEVELS114[state.model].map(value => ({ value, name: value })) }] : []) : [o]) : fixture.sessionNew.configOptions.map(o => o.id === "model" ? { ...o, currentValue: state.model, options: modes.has("lacks-flash") ? o.options.filter(x => x.value !== "gemini-3.8-flash") : [...o.options, ...EXTRA_GEMINI.filter(x => !o.options.some(y => y.value === x.value))] } : o.id === "thought_level" ? { ...o, currentValue: state.thought_level } : o);
 
@@ -164,6 +178,7 @@ module.exports = function run(cfg) {
 			if (activePrompt === turn) activePrompt = null;
 			result(id, { stopReason, usage: fixture.usage });
 			if (usageOn) setTimeout(() => { usage(sid); record({ usageAfterTurn: true }); }, 5); // between turns
+			else if (countsOn && !turn.noCount) void countAfterTurn(sid);
 		};
 		// `bypass` is AGY asking to run the command outside its sandbox: BypassSandbox: true in both the arguments and rawInput (Tom's row 64).
 		const permCommand = async (toolCallId, title, cmd, afterText, bypass = false) => {
@@ -893,10 +908,13 @@ module.exports = function run(cfg) {
 				case "invalid-none": turn.settled = true; return error(id, -32602, null);
 				case "rpc-32603": turn.settled = true; return error(id, -32603);
 				case "rpc-429": case "rpc-500": case "rpc-503": turn.settled = true; return error(id, Number(scenario.slice(4)));
+				case "no-count": turn.noCount = true; chunk("No count."); return end();
+				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
 				case "unknown-id": send({ jsonrpc: "2.0", id: 9999, result: {} }); return;
 				case "exit": process.exit(2); return;
-				default: chunk("Hello"); usage(sid); chunk(" from"); usage(sid); chunk(" ACP."); usage(sid); return end();
+				default: if (countsOn) { chunk("Hello"); nextCount(sid); chunk(" from ACP."); return end(); }
+					chunk("Hello"); usage(sid); chunk(" from"); usage(sid); chunk(" ACP."); usage(sid); return end();
 			}
 		}
 		finally {
