@@ -4686,6 +4686,20 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 		expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(ACP_COPY.cancelTimeout, "warning");
 	});
 
+	it("A21.15-9: a turn nobody took over that Pi can't show within the wake's wait, and AGY's link breaks as Pi stops it: no line says the chat continues", async () => {
+		const h = harness("normal", { acp: "die-on-cancel", wakeAttachMs: 300 });
+		const r = await running(h, "[steer-silent] ms=8000 Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		await h.emit("agent_settled", { aborted: false }); // Pi is still busy (state.busy) for a reason that is not a run
+		await pause(1500);
+		expect(h.sent.filter(x => x.message.customType === AGY_WAKE_GONE), "no line saying the chat continues").toEqual([]);
+		expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(ACP_COPY.cancelTimeout, "warning");
+	});
+
 	// Review round 2 (Opus 3, Gemini 2): AGY itself refuses the message that would take the turn over, so the turn stays released.
 	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-16: a command approved under message 1, then a message with an image AGY refuses: the command's record keeps its name, command and approval when it finishes in AGY's work that follows (%s)", async (_name, flag) => {
 		const h: Harness = harness("normal", { acp: "", wakeQuietMs: 200, presentApproval: async () => "accept" });
