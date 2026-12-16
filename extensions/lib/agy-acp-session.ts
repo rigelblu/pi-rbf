@@ -118,7 +118,7 @@ const NOT_A_WAKE_UPDATE = new Set(["usage_update", "config_option_update", "avai
 type BufferedFrame =
 	| { kind: "update"; update: any }
 	| { kind: "request"; method: string; params: any; id: RpcId; resolve(value: unknown): void; reject(error: unknown): void };
-/** One `session/prompt` on the wire. `onReply` belongs to the `prompt()` still waiting for it; a reply that finds none changes nothing. */
+/** One `session/prompt` on the wire. `onReply` belongs to the `prompt()` still waiting for it. A released turn or a wake still ends on its own prompt's reply when nobody waits for it. */
 interface PromptSlot { onReply?: (value: unknown) => void }
 /** A released turn: `prompt` is its open prompt (none for a released wake, which ends after the quiet time instead). */
 interface Released {
@@ -128,7 +128,7 @@ interface Released {
 	lastFrameAt: number;
 	/** Frames reach the handlers of a prompt that is answering a buffered request before it sends. A request that arrives meanwhile still waits in the buffer, for the retry after AGY's `-32603`. */
 	live?: boolean;
-	/** `stopReleased()` is waiting for the reply: a request that arrives now is answered as cancelled. */
+	/** `stopReleased()`, or Esc on a message not yet accepted, is waiting for the reply: a request that arrives now is answered as cancelled. */
 	stopping?: boolean;
 	timer?: ReturnType<typeof setTimeout>;
 	onPromptReply?: () => void;
@@ -622,7 +622,7 @@ export class AcpOwner {
 		return "timeout";
 	}
 
-	/** A prompt's reply, read in wire order. The released turn's own prompt ends it; any other reply but the one its `prompt()` waits for changes nothing. */
+	/** A prompt's reply, read in wire order. The reply to a released turn's or a wake's own prompt ends that turn or wake. Any other reply reaches only the `prompt()` waiting for it, if one still is. */
 	private onPromptReply(slot: PromptSlot, value: unknown): void {
 		if (this.openPrompt === slot) this.openPrompt = undefined;
 		const rel = this.rel;
@@ -728,6 +728,7 @@ export class AcpOwner {
 		catch (error) {
 			this.move("waking", "ineligible"); // before abandonWake, which would put an owner back to idle
 			this.abandonWake();
+			if (wake.prompt) this.turnOpen = true; // its reply never came, so the prompt is still open and the stop cannot be verified
 			throw error;
 		}
 		finally {
@@ -812,8 +813,8 @@ export class AcpOwner {
 	/**
 	 * Sends one `session/prompt`. Resolves with AGY's own result, or as released (`release()`); rejects on connection loss or cancel grace timeout (the outcome is then unknown), and with `AcpRpcError` on a refusal.
 	 * From `idle`, a `-32602` before AGY sent anything of the turn is a known refusal, and the owner stays idle; after that it is an unknown outcome like any other error.
-	 * From `released`, or `waking` before a run attached, it takes AGY's running turn over: frames keep buffering until AGY has accepted the message (the earlier prompt's reply, or 1 s, 3 s with images, without
-	 * a refusal), then play to `handlers`. A `-32602` before that, or a `-32603` with no request buffered, shows nothing and leaves the turn released. An approval or question in the buffer is answered under this
+	 * From `released`, or `waking` before a run attached, it takes AGY's running turn over: frames keep buffering until AGY has accepted the message (the earlier prompt's reply or 1 s without a refusal; with images,
+	 * only 3 s without a refusal), then play to `handlers`. A `-32602` before that, or a `-32603` with no request buffered, shows nothing and leaves the turn released. An approval or question in the buffer is answered under this
 	 * message before the prompt goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once. A second `-32603`
 	 * also leaves the turn released, with what was played already shown.
 	 */

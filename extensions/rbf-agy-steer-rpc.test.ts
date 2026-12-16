@@ -1,4 +1,4 @@
-// pi-21.15.1 in real Pi 1.9.1, driven in RPC mode, with the fake ACP server behind agy-host-shim.cjs (A21.15-1 to -3). RPC mode is the only way to run Pi 1.9.1 here (the terminal suite is `#pi-70`), so the loader
+// pi-21.15.1 and pi-21.15.2 in real Pi 1.9.1, driven in RPC mode, with the fake ACP server behind agy-host-shim.cjs (A21.15-1 to -5, -8 to -14, -16 and -18). RPC mode is the only way to run Pi 1.9.1 here (the terminal suite is `#pi-70`), so the loader
 // hands the provider a ctx whose `mode` is "tui". Both keys go through RPC's `prompt` command with `streamingBehavior` ("steer" is Enter, "followUp" is Alt+Enter), as the terminal sends them; RPC's own `steer` and
 // `follow_up` commands skip a check the terminal makes. `abort` is Esc.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
