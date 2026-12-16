@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.11 (2026-12-16)
+## 🟠⋯ Changed for End Users
+- 2026-12-16 - feat | see how many tokens AGY holds in an AGY chat: the footer shows AGY's own count, like `AGY context: 32k/1.0M`, where it always said `AGY context: unknown`. That count is what an effort change makes AGY read again. A reopened chat shows the count saved with its last turn, before you send anything, and the next message brings the live count back. It says `unknown` before AGY's first count, once the chat has ended (after `/tree`, a non-AGY model or a lost AGY process), after `/fork`, when Pi wouldn't resume the chat, and for a chat saved before this release (#pi-21.12.1)
+
+## 🟠⋯ Added for Builders
+- 2026-12-16 - feat (technical) | AGY's completion record gains an optional `context` (`used`, `size`). The fake AGY gains a `context-counts` mode with `[no-count]`, `[repeat-count]` and `[exit-idle]` scenarios, and a terminal test drives a Pi named by `RBF_PI_BIN`, skipping on a Pi below 1.4.0 (#pi-21.12.1)
+
+---
+
 # 🔵⋯ v0.33.10 (2026-12-15)
 ## 🟠⋯ Changed for End Users
 - 2026-12-15 - feat | correct AGY while it works: press Enter and AGY gets the message at its next step, in the middle of its work, also while it carries on by itself after a turn. AGY's work so far stays shown, and its answer continues under your message. Alt+Enter still waits until AGY is done. A message that comes just as AGY finishes becomes the next turn. `AGY is busy` no longer shows for a message you typed. An Alt+Enter message sent while AGY carries on by itself is refused with `AGY is still working. Your message was not sent. Send it again when AGY finishes.` (#pi-21.15.2)
