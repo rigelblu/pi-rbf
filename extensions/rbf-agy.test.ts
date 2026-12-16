@@ -4604,8 +4604,7 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 			await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
 			const second = await run(h, "Look", {}, { content });
 			const text = shown(second.message);
-			expect(text).toMatch(/^AGY refused this message:/);
-			expect(text.indexOf(ACP_COPY.diverged), "the settings line follows the refusal").toBeGreaterThan(0);
+			expect(text.split("\n"), "AGY's refusal, then the settings line, then the stop line").toEqual([expect.stringMatching(/^AGY refused this message:/), ACP_COPY.diverged, AGY_COPY.stopUnknown]);
 			await h.persist(second.message);
 			const next = await run(h, "again");
 			expect(shown(next.message), "the chat ended").toBe(AGY_COPY.ended);
@@ -4765,7 +4764,7 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 	});
 
 	// Review round 2 (Opus 3, Gemini 2): AGY itself refuses the message that would take the turn over, so the turn stays released.
-	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-16: a command approved under message 1, then a message with an image AGY refuses: the command's record keeps its name, command and approval when it finishes in AGY's work that follows (%s)", async (_name, flag) => {
+	it.each([["the closing frame real AGY sent", ""], ["a closing frame with only an id", "idonly"]])("A21.15-7: a command approved under message 1, then a message with an image AGY refuses: the command's record keeps its name, command and approval when it finishes in AGY's work that follows (%s)", async (_name, flag) => {
 		const h: Harness = harness("normal", { acp: "", wakeQuietMs: 200, presentApproval: async () => "accept" });
 		const r = await running(h, `[steer-command] perm refimg ${flag} ms=2500 Run it`);
 		await vi.waitFor(() => expect(h.logs().some(x => x.permissionReply)).toBe(true), { timeout: 10000 });
@@ -4814,6 +4813,30 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 		expect(h.logs().find(x => x.permissionReply)?.permissionReply).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
 		expect(streamedText(shownWake)).toBe("done");
 		expect(prompts(h)).toEqual(["[steer-approval] askAt=600 Go"]);
+	});
+
+	// E11: the branch moves while Pi checks a message that would take over a turn AGY was left to work on.
+	it("A21.15-10: the branch moves while Pi checks the message after one Pi refused, with AGY still working: the branch line, AGY is stopped, and the next message says the chat ended", async () => {
+		const h: Harness = harness("normal", { acp: "", wakeQuietMs: 200 });
+		const r = await running(h, "[steer-command] ms=5000 Run it");
+		await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+		await r.enter("/goal x");
+		const refused = await r.next();
+		expect(shown(refused.message)).toContain("AGY would run /goal as its own command.");
+		await r.end(refused.message);
+		let move = true;
+		(h.ctx.ui.setWidget as ReturnType<typeof vi.fn>).mockImplementation((key: string, lines?: string[]) => {
+			if (!move || key !== "rbf-agy-checking" || !lines) return;
+			move = false;
+			h.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "a message from another branch" }], timestamp: 99 } });
+		});
+		const moved = await run(h, "Next");
+		expect(shown(moved.message)).toBe(AGY_COPY.branch);
+		expect(received(h, "session/cancel").length + h.logs().filter(x => x.eof).length, "AGY was stopped").toBeGreaterThan(0);
+		await h.persist(moved.message);
+		const next = await run(h, "again");
+		expect(shown(next.message), "the chat ended").toBe(AGY_COPY.ended);
+		expect(prompts(h)).toEqual(["[steer-command] ms=5000 Run it"]);
 	});
 
 	it("A21.15-17: a held /convo-is-very-best waits while a turn nobody took over is left, and goes once AGY's work shown after it settles", async () => {

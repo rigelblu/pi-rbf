@@ -880,6 +880,7 @@ The implementation consists of ten files:
   - **Alt+Enter** waits until AGY is done, background work included, and is then sent as the next turn. Enter messages go first. If AGY carries on by itself just as Pi would send it, it is refused with `AGY is still working. Your message was not sent. Send it again when AGY finishes.`
   - **If AGY can't take an Enter message** (an AGY command such as `/goal`, a message AGY refuses), Pi shows why, with nothing sent, and AGY's work carries on under `AGY continued on its own.` An Alt+Enter message waiting behind it is refused with `AGY is still working. Your message was not sent. Send it again when AGY finishes.`
   - **Esc** stops AGY and puts messages not yet sent back in the editor.
+  - **Alt+Up** (Pi's own key, `Alt+Q` on Windows and WSL) puts messages still waiting back in the editor, and AGY works on. A message AGY already has stays sent.
   - **A model or effort change** made while AGY works applies from the next turn.
   - Keep Pi's `steeringMode` and `followUpMode` at `one-at-a-time`, their default. With `all`, Pi joins waiting messages, AGY gets only the last one, and the chat can't be reopened.
 - **AGY's own commands:** a message that starts with an AGY command such as `/goal` is refused with nothing sent; reword it so it doesn't start with the command. Pi's own commands, `/compact` included, are handled by Pi.

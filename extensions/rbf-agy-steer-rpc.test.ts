@@ -1,4 +1,4 @@
-// pi-21.15.1 and pi-21.15.2 in real Pi 1.9.1, driven in RPC mode, with the fake ACP server behind agy-host-shim.cjs (A21.15-1 to -5, -8 to -14, -16 and -18). RPC mode is the only way to run Pi 1.9.1 here (the terminal suite is `#pi-70`), so the loader
+// pi-21.15.1 and pi-21.15.2 in real Pi 1.9.1, driven in RPC mode, with the fake ACP server behind agy-host-shim.cjs (A21.15-1 to -5, -7 to -14 and -18). RPC mode is the only way to run Pi 1.9.1 here (the terminal suite is `#pi-70`), so the loader
 // hands the provider a ctx whose `mode` is "tui". Both keys go through RPC's `prompt` command with `streamingBehavior` ("steer" is Enter, "followUp" is Alt+Enter), as the terminal sends them; RPC's own `steer` and
 // `follow_up` commands skip a check the terminal makes. `abort` is Esc.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -623,6 +623,34 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 		}, 60000);
 	});
 
+	// E9: Esc in the moment between two messages, and AGY takes 1.8 s to answer the stop (`steer-cancel`).
+	it("A21.15-8: a message typed after Esc between the two messages, while AGY is still stopping, goes out as its own turn once AGY has stopped, once", async () => {
+		const p = profile("steer-8-typed"), pi = new Pi(p, { PI2115_SLOW_TURN_END_MS: "1500" });
+		await pi.ready();
+		pi.fire({ type: "prompt", message: "[steer-cancel] Run it" });
+		await pi.waitFor(x => started(x));
+		pi.fire({ type: "prompt", message: "Not sent", streamingBehavior: "steer" });
+		await pi.waitFor(x => x.type === "message_end" && x.message?.role === "assistant");
+		expect((await pi.send({ type: "clear_queue" })).data.steering).toEqual(["Not sent"]);
+		pi.fire({ type: "abort" });
+		await pi.settled(1);
+		await sleep(300);
+		const firstId = p.acp().find(r => r.in?.method === "session/prompt")!.in.id, stopped = () => index(p.acp(), r => r.out?.id === firstId && r.out.result?.stopReason === "cancelled");
+		expect(p.acp().filter(r => r.in?.method === "session/cancel"), "AGY was told to stop").toHaveLength(1);
+		expect(stopped(), "typed while AGY is still stopping").toBe(-1);
+		pi.fire({ type: "prompt", message: "Typed while it stops" });
+		await reached(p, "Typed while it stops");
+		await pi.settled(2);
+		await quiet(pi);
+		expect(stopped(), "sent only after AGY's reply to the stop").toBeGreaterThan(-1);
+		expect(stopped()).toBeLessThan(promptAt(p, "Typed while it stops"));
+		expect(p.prompts()).toEqual(["[steer-cancel] Run it", "Typed while it stops"]);
+		expect(answers(p).at(-1)).toMatchObject({ text: "Hello from ACP.", stop: "stop" });
+		const users = lines(p.sessionFile()).filter(e => e.type === "message" && e.message.role === "user" && e.message.content[0].text === "Typed while it stops");
+		expect(users, "shown once").toHaveLength(1);
+		expect(pi.events.filter(x => x.e.type === "message_start" && x.e.message?.role === "user" && x.e.message.content?.[0]?.text === "Typed while it stops"), "shown once").toHaveLength(1);
+	}, 60000);
+
 	describe("A21.15-9: nobody takes the turn over", () => {
 		const handOverThenEmpty = async (pi: Pi) => {
 			pi.fire({ type: "prompt", message: "[steer-silent] Run the long one" });
@@ -728,7 +756,7 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 		}, 60000);
 
 		// Review round 2 (Opus 3, Gemini 2): AGY's own refusal leaves the turn released, so the command message 1 handed over still belongs to it.
-		it("A21.15-16: a command that crosses an image AGY refuses keeps its name and command in its record, also with a closing frame that has only its id", async () => {
+		it("A21.15-7: a command that crosses an image AGY refuses keeps its name and command in its record, also with a closing frame that has only its id", async () => {
 			const p = profile("steer-10-carried"), pi = new Pi(p);
 			await pi.ready();
 			pi.fire({ type: "prompt", message: "[steer-command] refimg idonly ms=2500 Run it" });
@@ -1087,7 +1115,7 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 	}, 90000);
 
 	describe("A21.15-18: a message held from an idle moment reaches AGY mid-turn", () => {
-		const scene = async (pi: Pi, p: Profile, c: string, onLive?: () => Promise<void>) => {
+		const scene = async (pi: Pi, p: Profile, c: string, onLive?: () => Promise<void>, images?: object[]) => {
 			await pi.ready();
 			pi.fire({ type: "prompt", message: "[steer-cancel] A" });
 			await pi.waitFor(x => started(x));
@@ -1095,7 +1123,7 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 			await sleep(200);
 			pi.fire({ type: "prompt", message: "[steer-command] ms=5000 B", streamingBehavior: "steer" });
 			await pi.settled(1); // A has stopped: Pi is idle until B's run starts
-			const answer = pi.send({ type: "prompt", message: c }); // no streamingBehavior, while B's run starts
+			const answer = pi.send({ type: "prompt", message: c, ...(images ? { images } : {}) }); // no streamingBehavior, while B's run starts
 			await reached(p, "[steer-command] ms=5000 B");
 			if (onLive) return void await onLive();
 			expect(await answer, "no `Agent is already processing`").toMatchObject({ success: true });
@@ -1121,6 +1149,16 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 				expect(entries.filter(e => e.customType === "rbf-agy-acp-dispatch/v1" && e.data.userId === userOf(text)[0].id), `${text} has one dispatch`).toHaveLength(1);
 				expect(p.prompts().filter(t => t === text)).toHaveLength(1);
 			}
+		}, 90000);
+
+		it("A21.15-18: C carries a picture: AGY gets C with its image, once, during B's command", async () => {
+			const p = profile("steer-18-image"), pi = new Pi(p, { PI2115_START_DELAY_MS: "1000" });
+			await scene(pi, p, "C", undefined, [{ type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }]);
+			await reached(p, "D");
+			await quiet(pi);
+			expect(p.prompts().filter(t => t === "C")).toHaveLength(1);
+			expect(imagesOf(p, "C"), "the re-sent C keeps its picture").toEqual(["4x3"]);
+			expect(promptAt(p, "C")).toBeLessThan(commandDone(p));
 		}, 90000);
 
 		it("A21.15-18: C is `/skill:x hello`: AGY gets C with its skill block", async () => {
