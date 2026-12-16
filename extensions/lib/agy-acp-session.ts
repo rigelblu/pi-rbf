@@ -601,7 +601,7 @@ export class AcpOwner {
 
 	/**
 	 * Esc in the moment between two messages: `session/cancel`. With a prompt open, up to `graceMs` for its reply: `idle` on it, otherwise `ineligible` and `"timeout"`, for the provider to retire.
-	 * With none open, no reply will come: buffered requests are answered as cancelled, and the owner is idle at once. `"lost"` when the owner is retired first (its link broke): AGY's stop is not known.
+	 * With none open, no reply will come: buffered requests are answered as cancelled, and the owner is idle at once. `"lost"` when the owner is retired first (`close()`): AGY's stop is not known.
 	 */
 	async stopReleased(graceMs = 3_000): Promise<"stopped" | "timeout" | "lost"> {
 		const rel = this.rel;
@@ -624,7 +624,7 @@ export class AcpOwner {
 		return "timeout";
 	}
 
-	/** A prompt's reply, read in wire order. The reply to a released turn's or a wake's own prompt ends that turn or wake. Any other reply reaches only the `prompt()` waiting for it, if one still is. */
+	/** A prompt's reply, read in wire order. The reply to a released turn's own prompt ends it. The reply to a wake's own prompt ends the wake once a run has attached; before that it only clears the prompt, and the wake ends as any wake does. Any other reply reaches only the `prompt()` waiting for it, if one still is. */
 	private onPromptReply(slot: PromptSlot, value: unknown): void {
 		if (this.openPrompt === slot) this.openPrompt = undefined;
 		const rel = this.rel;

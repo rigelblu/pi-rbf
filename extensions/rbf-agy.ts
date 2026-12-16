@@ -973,7 +973,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			acpCarried.clear();
 			try { if (ctx?.mode === "tui") ctx.ui.setWidget("rbf-agy-activity", undefined); } catch { }
 		}
-		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. True only when AGY replied. */
+		/** Esc in the moment between two messages: AGY stops. Without its reply in time it is retired, as after a cancel timeout. True when AGY replied to the stop, or no prompt was open, so no reply will come. */
 		function stopReleasedTurn(o: AcpOwner): Promise<boolean> {
 			acpStopping = true;
 			return acpStop = (async () => {
@@ -1303,7 +1303,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const runWake = async (admission?: string) => {
 				const o = acpOwner, markerOwner = acpWakeMarkerOwner;
 				acpWakeMarkerOwner = undefined;
-				// The wake's wait ran out before this run started, with a prompt still open: Pi is stopping AGY, and this run ends as a gone wake once it has.
+				// The wake's 15 s wait ran out before this run started, with a prompt still open, so Pi is stopping AGY: wait for that. Stopped, the run ends as a gone wake below; otherwise the owner was retired and the run is refused (`wakeRefused`).
 				if (o && o === markerOwner && o.state === "released" && acpStop) await acpStop;
 				// A marker this provider sent whose wake the owner then gave up on (its 15 s attach timer ran out first): AGY's frames are gone, so the run has nothing to show. It still saves the wake, so the chain holds.
 				const gone = !!o && o === markerOwner && !o.waking && o.state === "idle";
@@ -1777,7 +1777,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (aborted || !(acpOwner?.state === "released" || acpOwner?.waking)) settleChallenge(aborted, c);
 			// Hand messages back here too: Esc while a run is starting ends it as soon as its start hooks return, faster than pumpHeldInputs looks.
 			if (event?.aborted === true) handBackHeldInputs(c);
-			if (aborted && acpResend) acpResend.stopped = true; // still in a slower input handler: handed back when it reaches this file's
+			if (aborted && acpResend) acpResend.stopped = true; // still in a slower input handler: handed back when it reaches this file's, if within RESEND_WAIT_MS of the re-send; past that it is lost or reaches AGY, by timing
 			for (const held of acpHeld) held.afterEsc = false;
 			acpCalled = false; acpRunOpen = false; acpCallSignal = undefined; acpIdleRelease = undefined;
 			acpWakeRun = false;
