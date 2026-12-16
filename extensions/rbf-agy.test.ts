@@ -4590,6 +4590,27 @@ describe("pi-21.15.2 a message that takes AGY's turn over, in the Pi double", { 
 			await r.end(second.message);
 		});
 
+		it("A21.15-10: AGY changes its own model and asks an approval, both held under an image message it then refuses: AGY's refusal line, then the settings line, and the chat ends", async () => {
+			const h: Harness = harness("normal", { acp: "", presentApproval: async () => "accept" });
+			const r = await running(h, "[steer-approval] move refimg askAt=600 Go");
+			await vi.waitFor(() => expect(r.deltas().join("")).toContain("STARTED"), { timeout: 10000 });
+			await r.enter("Look");
+			const m1 = await r.first;
+			await h.emit("message_end", { message: m1 });
+			h.append({ type: "message", message: m1 });
+			await h.emit("turn_end", { message: m1, toolResults: [] });
+			await vi.waitFor(() => expect(h.logs().some(x => x.out?.method === "session/request_permission")).toBe(true), { timeout: 5000 });
+			const content = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(4, 3, true).toString("base64") }];
+			await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+			const second = await run(h, "Look", {}, { content });
+			const text = shown(second.message);
+			expect(text).toMatch(/^AGY refused this message:/);
+			expect(text.indexOf(ACP_COPY.diverged), "the settings line follows the refusal").toBeGreaterThan(0);
+			await h.persist(second.message);
+			const next = await run(h, "again");
+			expect(shown(next.message), "the chat ended").toBe(AGY_COPY.ended);
+		});
+
 		// Review round 2 (Opus 1, Gemini 1): Tom takes longer to answer than AGY's acceptance wait of 1 s.
 		it("A21.15-6: (d) after, Tom takes 1.5 s to answer the approval AGY asked as it refused the message: the message still reaches AGY once, after the answer", async () => {
 			const h: Harness = harness("normal", { acp: "", presentApproval: async () => { await pause(1500); return "accept"; } });
