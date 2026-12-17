@@ -4911,6 +4911,22 @@ function resetFooter() {
 	if (PI_FOOTER_MOUSE) proto.handleMouse = PI_FOOTER_MOUSE; else delete proto.handleMouse;
 	delete proto[FOOTER_REGISTRY];
 }
+/** Pi's footer on `modelId`, with a usage-bearing assistant entry: without one Pi's own stats hide the shortening bugs (pi-21.12.2). */
+function usageFooter(provider = AGY_PROVIDER, modelId = "gemini-3.8-flash", thinkingLevel = "low") {
+	initTheme();
+	const model = { id: modelId, provider, reasoning: true, contextWindow: 1_000_000_000 };
+	const entries = [{ type: "message", message: { role: "assistant", usage: { input: 12000, output: 3400, cacheRead: 480000, cacheWrite: 20000, totalTokens: 515400, cost: { total: 0 } } } }];
+	const session = { sessionManager: { getCwd: () => "/test/project", getEntries: () => entries, getSessionName: () => undefined }, state: { model, thinkingLevel }, modelRuntime: { isUsingSubscription: () => false }, getContextUsage: () => ({ percent: 0, contextWindow: 1_000_000_000 }) };
+	return new FooterComponent(session as any, { getGitBranch: () => undefined, getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 2 } as any);
+}
+/** Starts the status line with a last message `minutes` old, so it adds its `💬` cue to the footer. Returns the call that stops it. */
+function startAgeCue(minutes = 2) {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	rbfStatusLine({ on: (event: string, handler: (...args: any[]) => any) => handlers.set(event, handler) } as any);
+	const ctx = { hasUI: true, mode: "tui", ui: { setStatus: vi.fn(), notify: vi.fn() }, sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", timestamp: Date.now() - minutes * 60_000, content: [{ type: "text", text: "hi" }] } }] } };
+	handlers.get("session_start")!({}, ctx);
+	return () => handlers.get("session_shutdown")?.({}, ctx);
+}
 
 describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 	const COUNTS = "context-counts", SIZE = 1048576;
@@ -6266,5 +6282,225 @@ describe("pi-21.9 wake", { timeout: 40000 }, () => {
 		controller.abort();
 		await wake;
 		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]);
+	});
+});
+
+// pi-21.9: the footer's `agents` label. Every case starts from Pi's own footer, and the rows come from a footer that holds a usage-bearing assistant entry: without one Pi's own stats hide the shortening bugs (pi-21.12.2).
+describe("pi-21.9 footer", { timeout: 60000 }, () => {
+	const COUNTS = "context-counts";
+	const owner = {}, at = Date.now();
+	const rowAt = (footer: InstanceType<typeof FooterComponent>, width: number) => stripTerminalSequences(footer.render(width)[1]);
+	const send = (h: Harness, n: number) => { for (let i = 0; i < n; i++) h.subagents.sent(`call${i}`, { Role: `R${i}`, TypeName: "research" }, at, owner, 0); };
+	/** An AGY chat that finished one turn, so the row has a count, with `compact` set or not. `agyOver` puts AGY's hook outside the status line's, as it is when AGY loads last. */
+	async function chat(agyOver: boolean, compact: boolean, subagents: number, working: boolean) {
+		resetFooter();
+		let stop = agyOver ? startAgeCue() : () => { };
+		const h = harness("normal", { acp: COUNTS });
+		if (compact) { mkdirSync(join(h.root, "agent-dir"), { recursive: true }); writeFileSync(join(h.root, "agent-dir", "settings.json"), JSON.stringify({ agyCompactAt: { "agy-harness": "512k" } })); }
+		await h.persist((await run(h, "one")).message);
+		await h.select(h.ctx.model);
+		if (!agyOver) stop = startAgeCue();
+		send(h, subagents);
+		if (!working) h.subagents.turnEnded("finished", owner);
+		return { h, stop: () => { stop(); resetFooter(); } };
+	}
+
+	it("shows `· agents (2 working)` at 120 columns and ends with the model, with two working", async () => {
+		const { h, stop } = await chat(false, false, 2, true);
+		try {
+			const row = rowAt(usageFooter(), 120);
+			expect(row).toMatch(/^💬 2m \| AGY context: 31k\/1\.0M · agents \(2 working\) +\(agy-harness\) gemini-3\.8-flash • low$/);
+			expect(visibleWidth(row)).toBe(120);
+			expect(rowAt(usageFooter(), 80), "the label drops first, as today").toMatch(/^💬 2m \| AGY context: 31k\/1\.0M · agents \(2 working\) +gemini-3\.8-flash • low$/);
+			h.subagents.failed("call1");
+			expect(rowAt(usageFooter(), 120)).toContain("· agents (1 working)");
+		}
+		finally { stop(); }
+	});
+
+	it("shows plain `· agents` once none is working, and nothing when the chat has no subagent or another model is selected", async () => {
+		const { h, stop } = await chat(false, false, 2, false);
+		try {
+			const row = rowAt(usageFooter(), 120);
+			expect(row).toMatch(/^💬 2m \| AGY context: 31k\/1\.0M · agents +\(agy-harness\) gemini-3\.8-flash • low$/);
+			expect(row).not.toContain("working");
+			h.subagents.clear();
+			expect(rowAt(usageFooter(), 120)).not.toContain("agents");
+			send(h, 1);
+			expect(rowAt(usageFooter(), 120)).toContain("· agents");
+			await h.select({ ...h.ctx.model, id: "claude-opus-5-5", provider: "anthropic" });
+			expect(rowAt(usageFooter("anthropic"), 120)).not.toContain("agents");
+		}
+		finally { stop(); }
+	});
+
+	// The renders in screen-designs/pi-21.9/renders-text, character for character: AGY at 29k of a 512k compact point and 1.0M (31k in render 03), an age of 1m, `gemini-4-hydrogen` at `low`.
+	it.each([
+		["01", 120, 2, "💬 1m | AGY context: 29k/512k/1.0M · agents (2 working)                            (agy-harness) gemini-4-hydrogen • low"],
+		["02", 80, 2, "💬 1m | AGY context: 29k/512k/1.0M · agents (2 working)  gemini-4-hydrogen • low"],
+		["03", 120, 0, "💬 1m | AGY context: 31k/512k/1.0M · agents                                        (agy-harness) gemini-4-hydrogen • low"],
+		["04", 64, 0, "💬 1m | AGY context: 29k/512k/1.0M       gemini-4-hydrogen • low"],
+		["05", 56, 0, "AGY context: 29k/512k/1.0M       gemini-4-hydrogen • low"],
+		["13", 76, 2, "AGY context: 29k/512k/1.0M · agents (2 working)      gemini-4-hydrogen • low"],
+		["14", 64, 2, "AGY context: 29k/512k/1.0M               gemini-4-hydrogen • low"],
+	] as [string, number, number, string][])("draws render %s at %s columns with %s subagents working exactly as designed, with either hook over the other", async (render, width, working, expected) => {
+		for (const agyOver of [true, false]) {
+			resetFooter();
+			let stop = agyOver ? startAgeCue(1) : () => { };
+			const first = harness("normal", { acp: COUNTS });
+			await first.persist((await run(first, "one")).message);
+			edit(first, entries => entries.map(e => e.customType === AGY_ACP_COMPLETION ? { ...e, data: { ...e.data, context: { used: render === "03" ? 31270 : 29270, size: 1048576 } } } : e));
+			mkdirSync(join(first.root, "agent-dir"), { recursive: true });
+			writeFileSync(join(first.root, "agent-dir", "settings.json"), JSON.stringify({ agyCompactAt: { "agy-harness": "512k" } }));
+			const { next } = await reload(first, { acp: COUNTS });
+			if (!agyOver) stop = startAgeCue(1);
+			try {
+				send(next, 2);
+				if (!working) next.subagents.turnEnded("finished", owner);
+				// Where the status line is outside AGY's hook and the cue went before `· agents` (render 14), the gap is drawn with no-break spaces so the status line can't add the cue back into the room `· agents` left.
+				expect(rowAt(usageFooter(AGY_PROVIDER, "gemini-4-hydrogen"), width).replace(/\u00a0/g, " "), agyOver ? "AGY's hook over the status line" : "the status line over AGY's hook").toBe(expected);
+			}
+			finally { stop(); resetFooter(); }
+		}
+	});
+
+	it("draws the label in the accent color and the `· ` dim, and the context text with no color", async () => {
+		const { stop } = await chat(false, false, 1, true);
+		try {
+			const raw = usageFooter().render(120)[1];
+			const label = raw.slice(raw.indexOf("agents (1 working)") - 24, raw.indexOf("agents (1 working)") + 18);
+			expect(label, "a color code is right before the label").toMatch(/\x1b\[[0-9;]*m/);
+			const context = raw.slice(raw.indexOf("AGY context:"), raw.indexOf("AGY context:") + "AGY context: 31k/1.0M".length);
+			expect(context).not.toMatch(/\x1b/);
+		}
+		finally { stop(); }
+	});
+});
+
+describe("pi-21.9 drop order", { timeout: 120000 }, () => {
+	const COUNTS = "context-counts";
+	const owner = {}, at = Date.now();
+	const LONG = "gemini-pro-orchestrator-neon • medium";
+	const partsOf = (row: string) => ({ label: row.includes("(agy-harness)"), cue: row.includes("💬"), agents: row.includes("· agents"), model: row.endsWith(LONG) });
+	const orders = [[true, "AGY's hook over the status line"], [false, "the status line over AGY's hook"]] as const;
+
+	async function sweep(agyOver: boolean, compact: boolean, subagents: number, working: boolean) {
+		resetFooter();
+		let stop = agyOver ? startAgeCue() : () => { };
+		const h = harness("normal", { acp: COUNTS });
+		try {
+			if (compact) { mkdirSync(join(h.root, "agent-dir"), { recursive: true }); writeFileSync(join(h.root, "agent-dir", "settings.json"), JSON.stringify({ agyCompactAt: { "agy-harness": "512k" } })); }
+			await h.persist((await run(h, "one")).message);
+			await h.select(h.ctx.model);
+			if (!agyOver) stop = startAgeCue();
+			for (let i = 0; i < subagents; i++) h.subagents.sent(`call${i}`, { Role: `R${i}` }, at, owner, 0);
+			if (!working) h.subagents.turnEnded("finished", owner);
+			const footer = usageFooter(AGY_PROVIDER, "gemini-pro-orchestrator-neon", "medium"), rows: [number, string][] = [];
+			for (let width = 50; width <= 130; width++) rows.push([width, stripTerminalSequences(footer.render(width)[1])]);
+			return rows;
+		}
+		finally { stop(); resetFooter(); }
+	}
+
+	const cases = orders.flatMap(([agyOver, name]) => [true, false].map(compact => [agyOver, compact, name] as const));
+	/** At every width, no part drops while one that should outlast it still shows, no row is too wide, and each part drops at some width. */
+	function expectOrder(rows: [number, string][], order: readonly (keyof ReturnType<typeof partsOf>)[], agentsText: RegExp) {
+		expect(partsOf(rows.at(-1)![1]), "everything shows at 130 columns").toEqual({ label: true, cue: true, agents: true, model: true });
+		const seen = new Set<string>();
+		for (const [width, row] of rows) {
+			const parts = partsOf(row);
+			order.forEach((part, i) => { if (!parts[part]) order.slice(0, i).forEach(earlier => expect(parts[earlier], `${width} columns dropped ${part} while ${earlier} still shows: ${row}`).toBe(false)); });
+			expect(visibleWidth(row), `${width} columns`).toBeLessThanOrEqual(width);
+			if (parts.agents) expect(row, "never half drawn").toMatch(agentsText);
+			for (const part of order) if (!parts[part]) seen.add(part);
+		}
+		expect([...seen].sort(), "every part drops somewhere in 50 to 130").toEqual([...order].sort());
+	}
+
+	it.each(cases)("drops the label, the cue, the agents label, then cuts the model, while a subagent works, with %j compact %j (%s)", async (agyOver, compact) => {
+		expectOrder(await sweep(agyOver, compact, 2, true), ["label", "cue", "agents", "model"], /· agents \(2 working\)/);
+	});
+
+	it.each(cases)("drops the label, the agents label, the cue, then cuts the model, with none working, with %j compact %j (%s)", async (agyOver, compact) => {
+		expectOrder(await sweep(agyOver, compact, 2, false), ["label", "agents", "cue", "model"], /· agents(?! \()/);
+	});
+
+	it.each(cases)("is today's row at every width when the chat has no subagent, with %j compact %j (%s)", async (agyOver, compact) => {
+		const withNone = await sweep(agyOver, compact, 0, true);
+		for (const [width, row] of withNone) {
+			expect(row, `${width} columns`).not.toContain("agents");
+			expect(projectAgyFooter(["a", "x"], width)).toEqual(projectAgyFooter(["a", "x"], width, undefined, { working: 0, any: false }));
+		}
+	});
+});
+
+describe("pi-21.9 click", { timeout: 60000 }, () => {
+	const mouse = (type: string, x: number, button = "none") => ({ type, button, x, y: 1, width: 120, height: 2, screenX: x, screenY: 23 });
+	const orders = [[true, "AGY's hook over the status line"], [false, "the status line over AGY's hook"]] as const;
+
+	/** AGY's footer hook mounted over or under the status line's, with a stand-in for the entry's state, so the click can be counted. */
+	function mounted(agyOver: boolean, state: { working: number; any: boolean }) {
+		resetFooter();
+		let stop = agyOver ? startAgeCue() : () => { };
+		const open = vi.fn(), pointer = vi.fn();
+		const ui = installAgyUi(() => true, () => "AGY context: 31k/1.0M", { state: () => state, open, pointer });
+		if (!agyOver) stop = startAgeCue();
+		return { ui, open, pointer, footer: usageFooter(), stop: () => { ui.dispose(); stop(); resetFooter(); } };
+	}
+	const where = (row: string, label: string) => { const i = row.indexOf(label); return { start: visibleWidth(row.slice(0, i)), end: visibleWidth(row.slice(0, i)) + visibleWidth(label) }; };
+
+	it.each(orders)("hovers inverse and bold, opens on a left click anywhere on the label, and ignores a click one column outside either edge, with %j (%s)", (agyOver) => {
+		const m = mounted(agyOver, { working: 2, any: true });
+		try {
+			const plain = () => stripTerminalSequences(m.footer.render(120)[1]);
+			expect(plain(), "the cue is in front, so the label moved right").toMatch(/^💬 2m \| /);
+			const { start, end } = where(plain(), "agents (2 working)");
+			expect(m.footer.render(120)[1], "plain at first").not.toContain("\x1b[7m");
+			expect((m.footer as any).handleMouse(mouse("move", start + 3))).toEqual({ handled: true, render: true });
+			expect(m.footer.render(120)[1], "inverse once hovered").toContain("\x1b[7magents (2 working)\x1b[27m");
+			expect(m.pointer).toHaveBeenLastCalledWith(true);
+			expect((m.footer as any).handleMouse(mouse("move", start + 4)), "moving inside changes nothing").toEqual({ handled: true });
+			expect((m.footer as any).handleMouse(mouse("press", end - 1, "left"))).toEqual({ handled: true });
+			expect(m.open).not.toHaveBeenCalled();
+			expect((m.footer as any).handleMouse(mouse("click", end - 1, "left"))).toEqual({ handled: true, render: true });
+			expect(m.open).toHaveBeenCalledTimes(1);
+			for (const x of [start - 1, end, 3, 119]) (m.footer as any).handleMouse(mouse("click", x, "left"));
+			expect(m.open, "a click outside does nothing new").toHaveBeenCalledTimes(1);
+			expect((m.footer as any).handleMouse(mouse("click", start, "left"))).toEqual({ handled: true, render: true });
+			expect(m.open).toHaveBeenCalledTimes(2);
+			expect((m.footer as any).handleMouse(mouse("click", start + 1, "right"))).toBeUndefined();
+			expect(m.open).toHaveBeenCalledTimes(2);
+		}
+		finally { m.stop(); }
+	});
+
+	it.each(orders)("clears the hover and resets the pointer when the mouse leaves the row, with %j (%s)", (agyOver) => {
+		const m = mounted(agyOver, { working: 1, any: true });
+		try {
+			const row = stripTerminalSequences(m.footer.render(120)[1]);
+			const { start, end } = where(row, "agents (1 working)");
+			(m.footer as any).handleMouse(mouse("move", start + 1));
+			expect(m.pointer).toHaveBeenLastCalledWith(true);
+			expect((m.footer as any).handleMouse(mouse("move", end + 10))).toEqual({ handled: true, render: true });
+			expect(m.pointer).toHaveBeenLastCalledWith(false);
+			expect(m.footer.render(120)[1]).not.toContain("\x1b[7m");
+			(m.footer as any).handleMouse(mouse("move", start + 1));
+			// A mouse report from the terminal that lands off the label (the footer's own move events stop once the pointer leaves the row).
+			expect(m.ui.pointerInput(`\x1b[<35;${start + 2};${24}M`), "inside: still hovered").toBe(false);
+			expect(m.ui.pointerInput(`\x1b[<35;${end + 40};${24}M`), "outside: clears").toBe(true);
+			expect(m.pointer).toHaveBeenLastCalledWith(false);
+		}
+		finally { m.stop(); }
+	});
+
+	it.each(orders)("has no bounds and opens nothing when the label is dropped by width, with %j (%s)", (agyOver) => {
+		const m = mounted(agyOver, { working: 2, any: true });
+		try {
+			const narrow = stripTerminalSequences(m.footer.render(60)[1]);
+			expect(narrow).not.toContain("agents");
+			for (const x of [0, 10, 28, 40, 55]) (m.footer as any).handleMouse(mouse("click", x, "left"));
+			expect(m.open).not.toHaveBeenCalled();
+		}
+		finally { m.stop(); }
 	});
 });

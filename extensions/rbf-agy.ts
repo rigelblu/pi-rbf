@@ -101,7 +101,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
@@ -111,7 +111,7 @@ import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStar
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
-import { AGY_SUBAGENT_TOOL, AgySubagents, subagentName, type SubagentEnd } from "./lib/agy-subagents.js";
+import { AGY_SUBAGENT_TOOL, AgySubagents, hostPointer, subagentName, type SubagentEnd } from "./lib/agy-subagents.js";
 import { readAgyCompactAt, compactPointFor } from "./lib/agy-settings.js";
 import { challengeText } from "./lib/question-form.js";
 import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AcpApprovalQueue, DialogLane, approvalPresenter, extractAgyAcpQuestion, fitAgyAcpQuestionRecord, renderAgyAcpPermission, renderAgyAcpQuestion, type AgyAcpQuestionRecord, type ApprovalPresenter } from "./lib/agy-acp-approval.js";
@@ -322,9 +322,14 @@ export function formatAgyTokens(count: number): string {
 }
 /** `AGY context: <used>/<size>`, with Tom's compact point between them when he set one (#pi-21.12.2). With no count there is nothing to compare it to, so `unknown` never gets a middle number. */
 export const agyContextText = (count: AcpContextCount | null | undefined, compactAt?: number | null): string => count ? `AGY context: ${formatAgyTokens(count.used)}/${compactAt ? `${formatAgyTokens(compactAt)}/` : ""}${formatAgyTokens(count.size)}` : AGY_CONTEXT_UNKNOWN;
-export function projectAgyFooter(lines: string[], width: number, text = AGY_CONTEXT_UNKNOWN): string[] {
+export interface AgyAgentsFooter { working: number; any: boolean; hovered?: boolean; theme?: Pick<Theme, "fg" | "bold"> }
+export function projectAgyFooter(lines: string[], width: number, text = AGY_CONTEXT_UNKNOWN, agents?: AgyAgentsFooter): string[] {
+	return layoutAgyFooter(lines, width, text, agents).lines;
+}
+/** The footer's second row, laid out for AGY, and where its `agents` label sits in it (columns, `end` exclusive) when the label is drawn. */
+export function layoutAgyFooter(lines: string[], width: number, text = AGY_CONTEXT_UNKNOWN, agents?: AgyAgentsFooter): { lines: string[]; agentsBounds?: { start: number; end: number } } {
 	if (!lines[1])
-		return lines;
+		return { lines };
 	const out = lines.map(line => truncateToWidth(line, Math.max(0, width), ""));
 	const pad = lines[1].match(/^(.*?)( {2,})(.*)$/);
 	let left = pad ? pad[1] : lines[1];
@@ -333,7 +338,8 @@ export function projectAgyFooter(lines: string[], width: number, text = AGY_CONT
 	left = CONTEXT_METRIC.test(left) ? left.replace(CONTEXT_METRIC, () => text) : text;
 	// Removing Pi's numbers can leave a space after the colour code that starts the row, or after the age cue's ` | `, and `trim` can't see past a code.
 	left = left.replace(/ {2,}/g, " ").trim().replace(/^((?:\x1b\[[0-9;]*m)*(?:💬 \S+ \| )?(?:\x1b\[[0-9;]*m)*) +/, "$1");
-	// Drop order for a row too long to fit: label, then cue, then the end of the model text (Decisions 2026-12-16, pi-21.12.2).
+	// Drop order for a row too long to fit: label, then cue, then the end of the model text (Decisions 2026-12-16, pi-21.12.2). `· agents` joins it (pi-21.9, Decisions 2026-12-17): while any subagent is working the count is the need, so it
+	// goes after the cue; with none working it goes before the cue.
 	// `lines` is laid out at 512 columns, so the cue is in front when the status line's wrap is inside this one. When that wrap is outside it adds the cue after this runs: its width (the cue, plus the ` | ` it puts after it) is held back here. The status line's own `getAgeState`, by symbol, because AGY doesn't import another extension. It adds the cue only when 2 cells stay free, which `fits` asks for too.
 	const CUE = /^((?:\x1b\[[0-9;]*m)*)💬 \S+ \| /;
 	let coming = 0;
@@ -341,16 +347,34 @@ export function projectAgyFooter(lines: string[], width: number, text = AGY_CONT
 		try { const cue = (FooterComponent.prototype as any)[Symbol.for("rbf.statusLine.getAgeState")]?.()?.cue(Date.now()); if (cue?.text) coming = visibleWidth(cue.text) + 3; }
 		catch { }
 	}
-	const fits = (held: number) => visibleWidth(left) + held + 2 + visibleWidth(right) <= width;
-	if (!fits(coming))
-		right = right.replace(/^((?:\x1b\[[0-9;]*m)*)\(agy-harness\) /, "$1");
-	if (!fits(coming))
-		left = left.replace(CUE, "$1");
+	const name = agents?.any ? (agents.working > 0 ? `agents (${agents.working} working)` : "agents") : undefined;
+	let showAgents = name !== undefined;
+	const fits = (held: number) => visibleWidth(left) + (showAgents ? 3 + visibleWidth(name!) : 0) + held + 2 + visibleWidth(right) <= width;
+	const dropLabel = () => { right = right.replace(/^((?:\x1b\[[0-9;]*m)*)\(agy-harness\) /, "$1"); };
+	// Dropping the cue stops holding its width back: the gap left is then narrower than the status line needs, so it skips the cue. Dropping `· agents` after it can widen that gap enough for the status line to add the cue back,
+	// so a cue dropped before `· agents` is kept out by drawing the gap with no-break spaces, which the status line's `/ {2,}/` doesn't see as padding.
+	let cueDropped = false, keepCueOut = false;
+	const dropCue = () => { left = left.replace(CUE, "$1"); cueDropped ||= coming > 0; coming = 0; };
+	const dropAgents = () => { keepCueOut ||= showAgents && cueDropped; showAgents = false; };
+	for (const drop of agents?.working ? [dropLabel, dropCue, dropAgents] : [dropLabel, dropAgents, dropCue])
+		if (!fits(coming))
+			drop();
+	let start = 0, end = 0;
+	if (showAgents) {
+		start = visibleWidth(left) + 3;
+		end = start + visibleWidth(name!);
+		const theme = agents!.theme, plain = name!;
+		const label = agents!.hovered ? (theme?.bold?.(`\x1b[7m${plain}\x1b[27m`) ?? `\x1b[7m${plain}\x1b[27m`) : (theme?.fg?.("accent", plain) ?? plain);
+		left = `${left} ${theme?.fg?.("dim", "· ") ?? "· "}${label}`;
+	}
 	left = truncateToWidth(left, Math.max(0, width), "");
 	const room = width - visibleWidth(left) - 2;
 	const model = room > 0 ? truncateToWidth(right, room, "") : "";
-	out[1] = left + (model ? " ".repeat(Math.max(2, width - visibleWidth(left) - visibleWidth(model))) + model : "");
-	return out;
+	const gap = model ? Math.max(2, width - visibleWidth(left) - visibleWidth(model)) : 0;
+	out[1] = left + (model ? (keepCueOut ? "\u00a0" : " ").repeat(gap) + model : "");
+	// The status line puts the cue in front only if 2 cells stay free in the gap, which moves everything before the gap right by the cue's width.
+	const shift = coming > 0 && model && gap - coming >= 2 ? coming : 0;
+	return showAgents ? { lines: out, agentsBounds: { start: start + shift, end: end + shift } } : { lines: out };
 }
 export function projectAgyThinking(lines: string[], width: number): string[] {
 	return lines.flatMap(line => {
@@ -361,22 +385,56 @@ export function projectAgyThinking(lines: string[], width: number): string[] {
 		return visibleWidth(text) > width ? wrapTextWithAnsi(text, Math.max(1, width)) : [text];
 	});
 }
-export function installAgyUi(selected: () => boolean, contextText: () => string = () => AGY_CONTEXT_UNKNOWN): {
+export interface AgyAgentsEntry {
+	state(): { working: number; any: boolean };
+	open?(): void;
+	theme?(): Pick<Theme, "fg" | "bold"> | undefined;
+	pointer?(inside: boolean): void;
+}
+export function installAgyUi(selected: () => boolean, contextText: () => string = () => AGY_CONTEXT_UNKNOWN, agents?: AgyAgentsEntry): {
 	dispose(): void;
+	pointerInput(data: string): boolean;
+	reset(): void;
 } {
 	let active = true;
 	const { proto, registry } = footerRegistry();
+	let hovered = false, screenY: number | undefined, bounds: { start: number; end: number } | undefined;
+	const setHovered = (inside: boolean) => { if (hovered === inside) return; hovered = inside; try { agents?.pointer?.(inside); } catch { } };
+	const reset = () => { setHovered(false); bounds = undefined; screenY = undefined; };
 	const hook = {
 		id: "agy-context", render(this: any, lines: string[], width: number) {
-			if (!active || !selected())
+			bounds = undefined;
+			if (!active || !selected()) {
+				reset();
 				return lines;
+			}
 			// Lay the row out at 512 columns first: at the real width Pi has already cut its model text (and dropped its label) against numbers this hook hides, and the status line has judged its cue against them.
 			const base = [...lines];
 			base[1] = registry.originalRender.call(this, Math.max(width, 512))[1] ?? lines[1];
 			let text = AGY_CONTEXT_UNKNOWN;
 			try { text = contextText(); } catch { }
-			return projectAgyFooter(base, width, text);
-		}, handleMouse() { return undefined; }
+			let state: { working: number; any: boolean } | undefined;
+			try { state = agents?.state(); } catch { }
+			const laid = layoutAgyFooter(base, width, text, state && { ...state, hovered, theme: agents?.theme?.() });
+			bounds = laid.agentsBounds;
+			if (!bounds) reset();
+			return laid.lines;
+		},
+		handleMouse(this: any, event: any) {
+			if (!active || !selected() || !bounds) { reset(); return undefined; }
+			screenY = event.screenY - event.y + 1;
+			const inside = event.y === 1 && event.x >= bounds.start && event.x < bounds.end;
+			if (event.type === "move") {
+				const changed = hovered !== inside;
+				setHovered(inside);
+				return changed ? { handled: true, render: true } : inside ? { handled: true } : undefined;
+			}
+			if (inside && event.button === "left") {
+				if (event.type === "press") return { handled: true };
+				if (event.type === "click") { setHovered(false); try { agents?.open?.(); } catch { } return { handled: true, render: true }; }
+			}
+			return undefined;
+		}
 	};
 	const rest = [...registry.hooks].filter(([id]: [
 		string,
@@ -390,8 +448,17 @@ export function installAgyUi(selected: () => boolean, contextText: () => string 
 	const render = function(this: any, width: number) { const on = active && selected(); const lines = original.call(this, on ? Math.max(80, width) : width); return on ? projectAgyThinking(lines, width) : lines; };
 	thinking.render = render;
 	return {
+		reset,
+		pointerInput(data: string): boolean {
+			const event = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/.exec(data);
+			if (!hovered || !event) return false;
+			const outside = !bounds || Number(event[2]) - 1 !== screenY || Number(event[1]) - 1 < bounds.start || Number(event[1]) - 1 >= bounds.end;
+			if (outside) setHovered(false);
+			return outside;
+		},
 		dispose() {
 			active = false;
+			reset();
 			if (thinking.render === render)
 				thinking.render = original;
 			if (registry.hooks.get(hook.id) === hook)
@@ -548,6 +615,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const acpLeases = new WeakMap<AcpOwner, symbol>(), acpDisclosed = new WeakSet<AcpOwner>(), acpRetiring = new WeakSet<AcpOwner>();
 		let lastMessageTimestamp = 0;
 		let ui: ReturnType<typeof installAgyUi> | undefined;
+		/** The terminal's mouse reports, read to clear the `agents` label's hover once the pointer leaves it. */
+		let uiInputOff: (() => void) | undefined;
 		let acpSavedCount: AcpContextCount | null = null;
 		/** Tom's `agyCompactAt` for the chat's model, shown between the count and the size. Display only: nothing passes it to AGY. */
 		let compactAt: number | null = null;
@@ -627,11 +696,15 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (ctx?.mode !== "tui")
 				return;
 			if (selected()) {
-				ui ??= installAgyUi(selected, () => (contextDrawn = contextRowText()));
+				ui ??= installAgyUi(selected, () => (contextDrawn = contextRowText()), { state: () => ({ working: subagents.working(), any: subagents.size > 0 }), theme: () => ctx?.ui.theme, pointer: hostPointer() });
+				uiInputOff?.();
+				uiInputOff = ctx.ui.onTerminalInput?.(data => { if (ui?.pointerInput(data)) redrawFooter(); return undefined; });
 			}
 			else {
 				ui?.dispose();
 				ui = undefined;
+				uiInputOff?.();
+				uiInputOff = undefined;
 			}
 		};
 		const clearActivity = () => {
@@ -1928,6 +2001,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				clearActivity();
 				ui?.dispose();
 				ui = undefined;
+				uiInputOff?.();
+				uiInputOff = undefined;
 			}
 		});
 	};
