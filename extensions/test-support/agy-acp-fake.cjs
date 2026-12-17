@@ -109,11 +109,11 @@ module.exports = function run(cfg) {
 		notify(st.sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Got: " + fresh.join(" | ") } });
 		stepEnd(st, withTurn);
 	};
-	const steerEnd = st => {
+	const steerEnd = (st, stopReason = "end_turn") => {
 		if (st.done) return;
 		st.done = true;
 		if (steer === st) steer = null;
-		if (st.open !== null) { const open = st.open; st.open = null; result(open, { stopReason: "end_turn", usage: fixture.usage }); }
+		if (st.open !== null) { const open = st.open; st.open = null; result(open, { stopReason, usage: fixture.usage }); }
 	};
 	const cmdStart = (st, toolCallId, cmd, extra = {}) => {
 		notify(st.sid, { sessionUpdate: "tool_call", toolCallId, name: "run_command", args: { CommandLine: cmd, ...extra }, status: "in_progress", kind: "execute", title: cmd, rawInput: { CommandLine: cmd, ...extra } });
@@ -182,6 +182,11 @@ module.exports = function run(cfg) {
 			if (usageOn) setTimeout(() => { usage(sid); record({ usageAfterTurn: true }); }, 5); // between turns
 			else if (countsOn && !turn.noCount) void countAfterTurn(sid);
 		};
+		// pi-21.9: AGY 1.5.32's `invoke_subagent` frames (probe 2026-12-16): one `tool_call` carrying Prompt, Role and TypeName, and its `completed` update 18 ms later, which is the dispatch and not the result.
+		const subagentCall = (toolCallId, rawInput, name = "invoke_subagent") => notify(sid, { sessionUpdate: "tool_call", toolCallId, name, kind: "other", title: "Run " + name, status: "in_progress", rawInput });
+		const subagentUpdate = (toolCallId, status, name = "invoke_subagent") => notify(sid, { sessionUpdate: "tool_call_update", toolCallId, name, kind: "other", title: "Run " + name, status });
+		const FILE_READER = { Prompt: "Read the file code.txt and report the code word in it.", Role: "File Reader", TypeName: "research" };
+		const VERSION_CHECKER = { Prompt: "Read package.json and report the version field.", Role: "Version Checker", TypeName: "research" };
 		// `bypass` is AGY asking to run the command outside its sandbox: BypassSandbox: true in both the arguments and rawInput (Tom's row 64).
 		const permCommand = async (toolCallId, title, cmd, afterText, bypass = false) => {
 			const extra = bypass ? { BypassSandbox: true } : {};
@@ -217,6 +222,30 @@ module.exports = function run(cfg) {
 					if (turn.settled) return;
 					chunk("Released.");
 					return end();
+				// pi-21.9: `subagent-hold` sends one subagent, `subagents` two, each dispatch completed 18 ms later; then the turn stays open until the release file appears or Esc cancels it, as AGY 1.5.15 and later hold a turn open until its subagents finish.
+				case "subagents": case "subagent-hold": {
+					subagentCall("call_sub_1", FILE_READER);
+					await sleep(18); subagentUpdate("call_sub_1", "completed");
+					if (scenario === "subagents") { await sleep(30); subagentCall("call_sub_2", VERSION_CHECKER); await sleep(18); subagentUpdate("call_sub_2", "completed"); }
+					while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+					if (turn.settled) return;
+					chunk("The subagents reported.");
+					return end();
+				}
+				case "subagent-maxtokens": subagentCall("call_sub_1", FILE_READER); await sleep(18); subagentUpdate("call_sub_1", "completed"); chunk("cut off"); return end("max_tokens");
+				case "subagent-failed": subagentCall("call_sub_1", FILE_READER); await sleep(18); subagentUpdate("call_sub_1", "failed"); chunk("No subagent started."); return end();
+				// The shapes AGY might send one day: a string, an array, a number in place of a name, and another tool whose name only starts like the subagent's.
+				case "subagent-odd":
+					subagentCall("call_odd_1", "text"); subagentCall("call_odd_2", ["Role"]); subagentCall("call_odd_3", { Role: 5 }); subagentCall("call_odd_4", { Role: "Not a subagent" }, "invoke_subagent_v2");
+					await sleep(18); for (const id of ["call_odd_1", "call_odd_2", "call_odd_3"]) subagentUpdate(id, "completed"); subagentUpdate("call_odd_4", "completed", "invoke_subagent_v2");
+					chunk("Odd shapes sent."); return end();
+				// One subagent, then a frame over the limit: the link to AGY is lost with the turn open and the subagent still working.
+				case "subagent-lost": {
+					subagentCall("call_sub_1", FILE_READER);
+					await sleep(18);
+					const head = '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"' + sid + '","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"', tail = '"}}}}';
+					write(head + "y".repeat(2 * 1024 * 1024 - Buffer.byteLength(head + tail) + 1) + tail + "\n"); return;
+				}
 				case "hold-partial":
 					chunk("Partial before cancel.");
 					while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
@@ -383,6 +412,7 @@ module.exports = function run(cfg) {
 					stepEnd(st, false);
 					if (/\brefimg\b/.test(text)) st.onJoin = refuseImages;
 					cmdStart(st, "call_after", "sleep 10 && echo after");
+					if (/\bsub\b/.test(text)) { subagentCall("call_sub_1", FILE_READER); await steerWait(st, 18); subagentUpdate("call_sub_1", "completed"); }
 					if (/\bperm\b/.test(text)) {
 						await askCommand(st, "steer-wake-perm", "call_after", "sleep 10 && echo after");
 						if (st.cancelled) return;
@@ -390,6 +420,9 @@ module.exports = function run(cfg) {
 					await steerWait(st, ms);
 					if (st.cancelled) return;
 					cmdDone(st, "call_after", "sleep 10 && echo after", "after\n");
+					const tail = Number((/\btail=(\d+)/.exec(text) || [])[1] || 0); // `tail=`: the turn stays open this long after its last frame
+					if (tail) await steerWait(st, tail);
+					if (st.cancelled || st.done) return;
 					if (st.inbox.length > st.answered) { steerAnswer(st); return steerEnd(st); }
 					chunk("DONE");
 					stepEnd(st, false);
@@ -416,6 +449,38 @@ module.exports = function run(cfg) {
 					if (st.inbox.length > st.answered) steerAnswer(st);
 					else { chunk("Silent command finished."); stepEnd(st); }
 					return steerEnd(st);
+				}
+				// pi-21.9: AGY's turn that later prompts join (as `steer-silent`): one subagent after the first step, then silence for `ms=` (10 s) before the answer.
+				case "steer-subagent": {
+					const st = steerTurn(turn, sid);
+					if (/\brefimg\b/.test(text)) st.onJoin = refuseImages;
+					// `endfirst`: AGY ends its turn as a message with an image joins (with `endreason=`, that stop reason), then refuses the image 30 ms later.
+					if (/\bendfirst\b/.test(text)) st.onJoin = (joinId, _joined, imgs) => { if (!imgs.length) return; steerEnd(st, (/\bendreason=(\w+)/.exec(text) || [])[1]); st.poke?.(); setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), 30); return false; };
+					// `endask`: AGY ends its turn as an image message joins, asks for approval while waking and refuses the join with -32603; the retried message is refused with -32602, or with `endaskok` accepted. `endasksub`: AGY also sends a second subagent while waking, `endasklate` 150 ms later. `endlate`: AGY ends its turn and sends the second subagent 60 ms in, after the -32603, while Pi's approval dialog is still open.
+					if (/\bendask\b/.test(text)) { let n = 0; st.onJoin = (joinId, _joined, imgs) => { if (!imgs.length) return; if (n++) { if (/\bendaskok\b/.test(text)) return; setTimeout(() => error(joinId, -32602, 'Invalid prompt: media[1] mime_type "image/gif" is not supported by model'), 30); return false; } const reopen = () => { steerEnd(st); st.done = false; st.open = null; steer = st; }; const second = () => { subagentCall("call_sub_2", VERSION_CHECKER); subagentUpdate("call_sub_2", "completed"); }; if (/\bendlate\b/.test(text)) { setTimeout(() => { reopen(); second(); }, 60); void askCommand(st, "end-ask", "call_end_ask", "echo x"); } else { reopen(); if (/\bendasksub\b/.test(text)) second(); else if (/\bendasklate\b/.test(text)) setTimeout(second, 150); void askCommand(st, "end-ask", "call_end_ask", "echo x"); } setTimeout(() => error(joinId, -32603, REFUSED_WHILE_ASKING(sid)), 15); return false; }; }
+					const ms = Number((/\bms=(\d+)/.exec(text) || [])[1] || 10000);
+					chunk("STARTED");
+					stepEnd(st);
+					// `askat=`: AGY asks for approval that many ms in, and the turn goes on without waiting for the answer.
+					const askAt = Number((/\baskat=(\d+)/.exec(text) || [])[1] || 0);
+					if (askAt) setTimeout(() => { if (!st.cancelled && !st.done) void askCommand(st, "ask-at", "call_ask_at", "echo y"); }, askAt);
+					subagentCall("call_sub_1", FILE_READER);
+					await steerWait(st, 18);
+					subagentUpdate("call_sub_1", "completed");
+					// `sub2=before`: a second subagent 650 ms in, before the reply at `ms`. `sub2=after`: a second one 300 ms after the reply, as AGY waking again between turns.
+					const sub2 = (/\bsub2=(before|after)\b/.exec(text) || [])[1];
+					const second = async () => { subagentCall("call_sub_2", VERSION_CHECKER); await sleep(18); subagentUpdate("call_sub_2", "completed"); };
+					if (sub2 === "before") { await steerWait(st, 650); if (st.cancelled || st.done) return; await second(); }
+					await steerWait(st, sub2 === "before" ? Math.max(0, ms - 650) : ms);
+					if (st.cancelled || st.done) return;
+					if (st.inbox.length > st.answered) steerAnswer(st);
+					else if (/\bmute\b/.test(text)) stepEnd(st); // `mute`: the turn ends with a usage update and no text, so nothing is left to show
+					else { chunk("The subagent reported."); stepEnd(st); }
+					steerEnd(st);
+					if (sub2 === "after") { await sleep(300); await second(); }
+					// `wakeperm`: after its reply AGY wakes: it sends the second subagent, asks for approval, and refuses a message with an image that joins meanwhile.
+					if (/\bwakeperm\b/.test(text)) { st.done = false; st.open = null; steer = st; st.onJoin = refuseImages; await sleep(300); await second(); await askCommand(st, "wake-perm", "call_wake_perm", "echo wake"); await sleep(5000); steerEnd(st); }
+					return;
 				}
 				case "cancel-wait":
 					await new Promise(resolve => { turn.onCancel = resolve; });
@@ -806,7 +871,7 @@ module.exports = function run(cfg) {
 				}
 				// Wake scenarios (AGY 1.5.10 and later: after a turn's result AGY keeps working and talks between turns, with no start or end marker). Each answers the turn normally, then speaks on its own.
 				// `wake-gap:<ms>` sets the pause before a second burst. Everything the fake sees is logged: the permission and question replies, and a session/cancel it gets with no prompt running.
-				case "wake": case "wake-two": case "wake-perm": case "wake-question": case "wake-question-link-lost": case "wake-cancel-question": case "wake-noise": case "wake-long": case "wake-move": case "wake-repeat": case "wake-paced": {
+				case "wake": case "wake-two": case "wake-perm": case "wake-question": case "wake-question-link-lost": case "wake-cancel-question": case "wake-noise": case "wake-long": case "wake-move": case "wake-repeat": case "wake-paced": case "subagent-wake": case "subagent-wake-late": {
 					if (modes.has("turn-moves")) notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) });
 					chunk("Done.");
 					if (modes.has("wake-merged")) merge();
@@ -822,6 +887,13 @@ module.exports = function run(cfg) {
 						while (modes.has("wake-hold") && !fs.existsSync(wakeGo)) await sleep(10);
 						if (!modes.has("wake-merged")) await sleep(40);
 						record({ wakeBegan: true });
+						// pi-21.9: the wake sends one subagent, and then AGY goes quiet.
+						if (scenario === "subagent-wake" || scenario === "subagent-wake-late") {
+							subagentCall("call_wake_sub", FILE_READER); stamp(); await sleep(18); subagentUpdate("call_wake_sub", "completed"); stamp();
+							// `late`: AGY says one more thing 1.2 s later, after a test has handed the wake over, so the released turn has something to show.
+							if (scenario === "subagent-wake-late") { await sleep(1200); wakeChunk("Late."); }
+							return;
+						}
 						// `wake-paced`: five frames `wake-gap` apart (700 ms unless the mode says otherwise), so a gap just under the quiet time runs through several quiet periods.
 						if (scenario === "wake-paced") { for (let i = 0; i < 5; i++) { wakeChunk(`p${i} `); if (i < 4) await sleep(gap); } return; }
 						// `wake-move`: AGY wakes and changes its own model; `wake-repeat`: it wakes and sends an update that only repeats the pair.
@@ -1027,7 +1099,7 @@ module.exports = function run(cfg) {
 					st.poke?.();
 					if (open === null) { record({ cancelWithNoPrompt: true }); return; }
 					if (modes.has("cancel-timeout")) return;
-					const reply = () => result(open, { stopReason: "cancelled", usage: fixture.usage });
+					const reply = () => result(open, { stopReason: modes.has("cancel-end-turn") ? "end_turn" : "cancelled", usage: fixture.usage });
 					if (st.cancelDelay) setTimeout(reply, st.cancelDelay); else reply();
 					return;
 				}

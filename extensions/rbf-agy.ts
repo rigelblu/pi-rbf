@@ -111,6 +111,7 @@ import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStar
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
+import { AGY_SUBAGENT_TOOL, AgySubagents, subagentName, type SubagentEnd } from "./lib/agy-subagents.js";
 import { readAgyCompactAt, compactPointFor } from "./lib/agy-settings.js";
 import { challengeText } from "./lib/question-form.js";
 import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AcpApprovalQueue, DialogLane, approvalPresenter, extractAgyAcpQuestion, fitAgyAcpQuestionRecord, renderAgyAcpPermission, renderAgyAcpQuestion, type AgyAcpQuestionRecord, type ApprovalPresenter } from "./lib/agy-acp-approval.js";
@@ -417,6 +418,8 @@ export interface AgyProviderOptions {
 	presentQuestion?: FormPresenter;
 	approvalReviewTimeoutMs?: number;
 	cancelGraceMs?: number;
+	/** Test seam: the list of subagents the provider fills and reads, so a case can read it, or stub its writes. */
+	subagents?: AgySubagents;
 	/** Test seam: how long AGY must be silent before a wake turn ends. 3 s in use. */
 	wakeQuietMs?: number;
 	/** Test seam: how long a wake waits for Pi's turn before the owner gives it up. 15 s in use. */
@@ -526,6 +529,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		interface LiveTool { name: string; kind: string; title: string; rawInput?: Record<string, unknown>; status: "starting" | "waiting" | "running" }
 		/** AGY's tools still running when a turn was let go: the next message draws their line and saves their records with their names, commands and approvals. */
 		const acpCarried = new Map<string, LiveTool>();
+		/** #pi-21.9: the subagents AGY sent in this chat since it opened in Pi. Memory only: nothing about them is saved but the tool rows that already were. */
+		const subagents = options.subagents ?? new AgySubagents();
+		/** A turn's end settles its owner's subagents, or with `throughTurn` the ones sent in that AGY turn and the turns before it. Never allowed to alter the turn. */
+		const settleSubagents = (how: SubagentEnd, o: AcpOwner, throughTurn?: number) => { try { subagents.turnEnded(how, o, throughTurn); } catch { } };
 		/** Esc in the moment between two messages: AGY is being stopped, and a message typed meanwhile waits for it. */
 		let acpStopping = false, acpStop: Promise<boolean> | undefined;
 		let acpCalled = false, acpRunOpen = false, acpLeavingUntil = 0, acpCallSignal: AbortSignal | undefined, acpIdleRelease: number | undefined, acpHeldPoll: ReturnType<typeof setInterval> | undefined;
@@ -571,6 +578,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			catch { }
 		}
+		/** Make Pi redraw the footer whatever its text was: the `agents` label reads the list on every render. */
+		function redrawFooter() {
+			try { if (ctx?.mode === "tui") ctx.ui.setStatus("rbf-agy-context-redraw", undefined); }
+			catch { }
+		}
+		subagents.onChange(redrawFooter);
 		/** The count saved with the completion a wake would resume from. Keep this in step with the wake path's `selectAcpRecoveryAnchor(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't resume. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
@@ -707,6 +720,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (!acpDisclosed.has(captured)) {
 				acpDisclosed.add(captured);
 				const verified = outcome.classification === "clean" || outcome.classification === "verified-interrupted";
+				settleSubagents(verified ? "stopped" : "unreported", captured);
 				if (!verified)
 					seal.stopNotice = "unverified";
 				else if (seal.stopNotice !== "unverified")
@@ -821,6 +835,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			});
 			started.setWakeListener(() => onAcpWake(started), () => onAcpWakeDropped(started));
 			started.setContextListener(redrawContextRow);
+			started.setTurnEndListener((stopReason, turn) => settleSubagents(stopReason === undefined ? "unreported" : stopReason === "end_turn" ? "finished" : "stopped", started, turn));
 			a.started?.(started);
 			if (!a.live()) throw new Error(AGY_COPY.ended);
 			if (!anchor) {
@@ -1055,7 +1070,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			return acpStop = (async () => {
 				try {
 					const outcome = await o.stopReleased(options.cancelGraceMs ?? 3000);
-					if (outcome === "stopped") return true;
+					if (outcome === "stopped" || outcome === "unanswered") { settleSubagents("unreported", o); return true; } // a reply settled its turn when it arrived
 					if (outcome === "timeout" && o === acpOwner) {
 						await retireAcp(o, false);
 						notice(ACP_COPY.cancelTimeout);
@@ -1236,7 +1251,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						const activeEntries = [...liveTools.values()];
 						const active = [...activeEntries].reverse().find(t => t.status === "waiting") ?? activeEntries.at(-1)!;
 						const cmd = typeof active.rawInput?.CommandLine === "string" && active.rawInput.CommandLine.trim() ? active.rawInput.CommandLine : undefined;
-						const rawLabel = sanitizeDisplayText(cmd ?? active.title ?? active.name).split("\n")[0]!.trim();
+						const rawLabel = active.name === AGY_SUBAGENT_TOOL ? `Subagent · ${subagentName(active.rawInput)}` : sanitizeDisplayText(cmd ?? active.title ?? active.name).split("\n")[0]!.trim();
 						const label = rawLabel || active.name;
 						const stateText = active.status === "waiting" ? "waiting for approval" : active.status;
 						next = [truncateToWidth(`${label} · ${stateText}`, 100, "…")];
@@ -1246,7 +1261,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					lastWidgetKey = key;
 					try { ctx.ui.setWidget("rbf-agy-activity", next); } catch { }
 				};
-				const handleToolUpdate = (u: AcpToolUpdate) => {
+				const handleToolUpdate = (u: AcpToolUpdate, turn: number) => {
 					const existing = liveTools.get(u.toolCallId);
 					const rawInput = isRecord(u.rawInput) ? u.rawInput : isRecord(u.args) ? u.args : existing?.rawInput;
 					const name = typeof u.name === "string" && u.name.trim() ? u.name.trim() : existing?.name ?? "tool";
@@ -1257,6 +1272,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						const status = waitingToolIds.has(u.toolCallId) || u.status === "pending" ? "waiting" : "starting";
 						liveTools.set(u.toolCallId, { name, kind, title, ...(rawInput !== undefined ? { rawInput } : {}), status });
 						refreshActivityWidget();
+						if (name === AGY_SUBAGENT_TOOL) { try { subagents.sent(u.toolCallId, rawInput, Date.now(), o, turn); } catch { } }
 						return;
 					}
 					if (u.status === "pending") {
@@ -1269,6 +1285,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					} else if (u.status === "completed" || u.status === "failed") {
 						liveTools.delete(u.toolCallId);
 						refreshActivityWidget();
+						if (u.status === "failed") { try { subagents.failed(u.toolCallId); } catch { } }
 						let output: string | undefined;
 						if (isRecord(u.rawOutput) && typeof u.rawOutput.output === "string") {
 							output = u.rawOutput.output;
@@ -1448,6 +1465,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					finish(incomplete(limitExceeded ? "AGY response exceeded the supported output limit. The answer is incomplete." + tail : streamOptions?.signal?.aborted ? "AGY request cancelled." + tail : ACP_COPY.lost + tail), true, !!streamOptions?.signal?.aborted);
 					return;
 				}
+				// AGY's reply to the wake's own prompt settled its turn when it arrived (`setTurnEndListener`), whenever it came. Whatever is still working when the wake ends has no stop reason of AGY's: a quiet end, an Esc nothing answered. A hand-over settles nothing.
+				if (result.ended !== "released") settleSubagents("unreported", o);
 				if (finished) return;
 				if (result.diverged) {
 					o.markIneligible();
@@ -1615,6 +1634,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						finish(incomplete(limitExceeded ? "AGY response exceeded the supported output limit. The answer is incomplete." + tail : streamOptions?.signal?.aborted ? "AGY request cancelled." + tail : ACP_COPY.lost + tail), true, !!streamOptions?.signal?.aborted);
 						return;
 					}
+					// AGY's own word on how the turn ended, before any shutdown the checks below start: it settles the turn it closed and the ones before it, and what is still working after that has no stop reason of AGY's. A hand-over (`released`) is not an end, and nor is a message AGY refused (`o.state === "released"`: AGY's turn goes on, and an earlier reply to it settled its turn through `setTurnEndListener`). An Esc nothing answered is not a stop AGY confirmed.
+					if (!result.released && o.state !== "released") {
+						const reason = result.unconfirmed ? undefined : result.repliedWith ?? result.stopReason;
+						if (reason !== undefined && result.turn !== undefined) settleSubagents(reason === "end_turn" ? "finished" : "stopped", o, result.turn);
+						settleSubagents("unreported", o);
+					}
 					if (finished) return;
 					if (result.diverged) {
 						// AGY changed model or effort during the turn: the answer stays visible, but nothing saved will vouch for this turn. A message AGY refused says so first, with AGY's reason.
@@ -1761,6 +1786,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				await retireAcp();
 			ctx = c;
 			currentModel = c.model;
+			subagents.clear();
 			acpChallenge = undefined;
 			setChallengeWidget(c, undefined);
 			if (!seal.owner) {

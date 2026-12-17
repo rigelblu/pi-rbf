@@ -149,7 +149,10 @@ export function harness(mode = "normal", opts: {
 	agentDir?: string | undefined;
 	/** The `agy` the provider starts, in place of the harness's inline fake (A21.12-14 passes `agy-host-shim.cjs`). */
 	executable?: string;
+	/** pi-21.9: the list of subagents the provider fills; a case passes its own to stub the writes. */
+	subagents?: AgySubagents;
 } = {}) {
+	const subagents = opts.subagents ?? new AgySubagents();
 	const root = opts.root ?? mkdtempSync(join(roots!, "case-")), log = join(root, "native.jsonl"), exe = join(root, "fake-agy.cjs");
 	// The one fake `agy`: `models` prints the list a real `agy models` would (Gemini rows and the Claude and GPT-OSS rows Pi must drop; `slow-metadata` holds it for 5 s), anything else is the fake ACP server.
 	writeFileSync(exe, `#!${process.execPath}
@@ -178,7 +181,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	const ctx: any = { mode: opts.mode ?? 'tui', hasUI: true, isIdle: () => !state.busy, cwd: opts.cwd ?? root, sessionManager: sm, model, ui: { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; } } };
 	const append = (value: any) => { const entry = { id: `e${++seq}`, parentId: sm.getLeafId(), ...value }; entries.push(entry); appendFileSync(sessionFile, JSON.stringify(entry) + "\n"); return entry; };
 	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); }, sendUserMessage: (text: string, options: any) => { userMessages.push({ text, options }); } };
-	createRbfAgy({ executable: opts.executable ?? exe, agentDir: "agentDir" in opts ? opts.agentDir : join(root, "agent-dir"), piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs })(pi);
+	createRbfAgy({ executable: opts.executable ?? exe, agentDir: "agentDir" in opts ? opts.agentDir : join(root, "agent-dir"), piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs, subagents })(pi);
 	const emit = async (name: string, event: any = {}) => {
 		let out: any;
 		for (const fn of handlers.get(name) ?? [])
@@ -188,7 +191,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	opts.beforeStart?.(entries);
 	const ready = emit('session_start');
 	const h = {
-		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor,
+		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor, subagents,
 		logs: () => {
 			try {
 				return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
@@ -510,6 +513,7 @@ import { challengeText, createAgyQuestionFormComponent } from "./lib/question-fo
 import { CLI_BORN_COPY, retrySafe } from "./rbf-agy.js";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { AcpRpcError } from "./lib/agy-acp.js";
+import { AgySubagents } from "./lib/agy-subagents.js";
 import { startWireLog, type WireLogRun } from "./test-support/agy-wire-log-env.js";
 import { base64Of, jpegBytes, pngBytes, sha256 } from "./test-support/agy-test-images.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
@@ -5691,5 +5695,576 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 			const pinned = await import(/* @vite-ignore */ pathToFileURL(join(import.meta.dirname, "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/footer.js")).href);
 			for (const v of values) expect(formatAgyTokens(v), String(v)).toBe(pinned.formatTokens(v));
 		});
+	});
+});
+
+// pi-21.9: AGY's subagents. The fake sends AGY 1.5.32's `invoke_subagent` frames; the list the provider fills is read straight from `h.subagents`.
+const subagentRows = (h: Harness) => h.subagents.lines(120).filter(l => /^\d+\. /.test(l));
+const WORKING_FILE_READER = "1. File Reader (research) · Working", WORKING_VERSION_CHECKER = "2. Version Checker (research) · Working";
+const releaseTurn = (h: Harness) => writeFileSync(join(h.root, "release"), "");
+/** What a turn saved, minus ids and times, so two runs of one scenario compare. */
+const savedShape = (h: Harness) => h.entries.filter(e => e.type === "custom" && String(e.customType).startsWith("rbf-agy-")).map(e => [e.customType, e.data?.name, e.data?.state, e.data?.sequence, e.data?.outcome]);
+/** A list whose writes do nothing: the same scenario with the subagent wiring switched off. */
+const stubbedSubagents = () => Object.assign(new AgySubagents(), { sent() { }, failed() { }, turnEnded: () => false });
+const waitWorking = (h: Harness, n: number) => vi.waitFor(() => expect(h.subagents.working()).toBe(n), { timeout: 5000 });
+const settlePause = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+describe("pi-21.9 subagents", { timeout: 40000 }, () => {
+	it("counts each call as working, leaves both working when the dispatch's completed updates arrive, and finishes both at end_turn", async () => {
+		const h = harness("normal", { acp: "" });
+		const turn = run(h, "[subagents] go");
+		await waitWorking(h, 2);
+		await settlePause(100);
+		expect(h.subagents.working(), "the completed updates 18 ms after each call changed nothing").toBe(2);
+		expect(subagentRows(h)).toEqual([WORKING_VERSION_CHECKER, WORKING_FILE_READER]);
+		releaseTurn(h);
+		const { message } = await turn;
+		expect(message.stopReason).toBe("stop");
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Finished", "1. File Reader (research) · Finished"]);
+		expect(h.subagents.working()).toBe(0);
+	});
+
+	it("counts one call as one", async () => {
+		const h = harness("normal", { acp: "" });
+		const turn = run(h, "[subagent-hold] go");
+		await waitWorking(h, 1);
+		expect(subagentRows(h)).toEqual([WORKING_FILE_READER]);
+		releaseTurn(h);
+		await turn;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]);
+	});
+
+	it("saves what it saved before: the turn's records equal those of the same scenario with the wiring stubbed out", async () => {
+		const live = harness("normal", { acp: "" }), stub = harness("normal", { acp: "", subagents: stubbedSubagents() });
+		for (const h of [live, stub]) {
+			const turn = run(h, "[subagents] go");
+			await settlePause(300);
+			releaseTurn(h);
+			await h.persist((await turn).message);
+		}
+		expect(savedShape(live).length).toBeGreaterThan(4);
+		expect(savedShape(live)).toEqual(savedShape(stub));
+		expect(live.subagents.size).toBe(2);
+		expect(stub.subagents.size).toBe(0);
+	});
+
+	it("reads Stopped when AGY answers Esc with cancelled", async () => {
+		const h = harness("normal", { acp: "" }), controller = new AbortController();
+		const turn = run(h, "[subagent-hold] go", { signal: controller.signal });
+		await waitWorking(h, 1);
+		controller.abort();
+		expect((await turn).message.stopReason).toBe("aborted");
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]);
+	});
+
+	it("reads Stopped when AGY ends the turn with max_tokens", async () => {
+		const h = harness("normal", { acp: "" });
+		await run(h, "[subagent-maxtokens] go");
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]);
+	});
+
+	it("leaves no row for a call that failed", async () => {
+		const h = harness("normal", { acp: "" });
+		const { message } = await run(h, "[subagent-failed] go");
+		expect(message.stopReason).toBe("stop");
+		expect(h.subagents.size).toBe(0);
+		expect(h.subagents.working()).toBe(0);
+	});
+
+	it("reads Not reported, beside the stop warning, when AGY's link is lost with the subagent working", async () => {
+		const h = harness("normal", { acp: "" });
+		const { message } = await run(h, "[subagent-lost] go");
+		expect(message.stopReason).toBe("error");
+		expect(shown(message)).toContain(AGY_COPY.stopUnknown);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+	});
+
+	it("reads Not reported, beside the stop warning, when AGY ignores the cancel and Pi shuts it down", async () => {
+		const h = harness("normal", { acp: "cancel-timeout", cancelGraceMs: 100 }), controller = new AbortController();
+		const turn = run(h, "[subagent-hold] go", { signal: controller.signal });
+		await waitWorking(h, 1);
+		controller.abort();
+		const { message } = await turn;
+		expect(shown(message)).toContain(AGY_COPY.stopUnknown);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+	});
+
+	it("makes rows from the shapes AGY might send, never throws inside the turn, and ignores a tool that only starts like the subagent's (unknown shape)", async () => {
+		const live = harness("normal", { acp: "" }), stub = harness("normal", { acp: "", subagents: stubbedSubagents() });
+		for (const h of [live, stub]) await h.persist((await run(h, "[subagent-odd] go")).message);
+		expect(subagentRows(live)).toEqual(["3. Unnamed subagent · Finished", "2. Unnamed subagent · Finished", "1. Unnamed subagent · Finished"]);
+		expect(live.subagents.lines(120).join("\n")).not.toContain("Not a subagent");
+		expect(savedShape(live), "the turn's saved records are what they were").toEqual(savedShape(stub));
+		expect(recordsOf(live, AGY_ACP_COMPLETION).at(-1)!.data.outcome).toBe("stop");
+	});
+});
+
+describe("pi-21.9 session", { timeout: 40000 }, () => {
+	it("empties the list for a new or resumed session, and keeps it when Pi moves around the chat's tree", async () => {
+		const h = harness("normal", { acp: "" });
+		const turn = run(h, "[subagents] go");
+		await waitWorking(h, 2);
+		releaseTurn(h);
+		await h.persist((await turn).message);
+		expect(h.subagents.size).toBe(2);
+		await h.emit("session_tree", { newLeafId: "elsewhere", oldLeafId: "here" });
+		expect(h.subagents.size, "the tree keeps it").toBe(2);
+		await h.close();
+		await h.emit("session_start", { reason: "new" });
+		expect(h.subagents.size).toBe(0);
+		expect(h.subagents.lines(80).at(-1)).toBe("No subagents since this chat opened.");
+	});
+});
+
+describe("pi-21.9 memory-only", { timeout: 40000 }, () => {
+	it("holds the task in memory: the session file gains nothing but the tool row the chat already saved", async () => {
+		const live = harness("normal", { acp: "" }), stub = harness("normal", { acp: "", subagents: stubbedSubagents() });
+		for (const h of [live, stub]) {
+			const turn = run(h, "[subagents] go");
+			await settlePause(300);
+			releaseTurn(h);
+			await h.persist((await turn).message);
+		}
+		expect(savedShape(live)).toEqual(savedShape(stub));
+		const holds = (h: Harness) => readFileSync(join(h.root, "pi.jsonl"), "utf8").split("\n").filter(l => l.includes("report the code word")).map(l => JSON.parse(l).customType);
+		expect(holds(live)).toEqual([AGY_ACP_ACTIVITY]);
+		expect(holds(live)).toEqual(holds(stub));
+	});
+});
+
+describe("pi-21.9 hand-over", { timeout: 40000 }, () => {
+	const steered = async (h: Harness, text: string) => {
+		await h.ready;
+		h.state.busy = true;
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const stream = await h.stream(text);
+		const first = (async () => { for await (const _ of stream); return stream.result(); })();
+		return {
+			first, queue,
+			async enter(t: string) { await h.emit("input", { text: t, source: "interactive", streamingBehavior: "steer" }); queue.push(t); },
+			async next(extra: any = {}) {
+				const m1 = await first;
+				await h.emit("message_end", { message: m1 });
+				h.append({ type: "message", message: m1 });
+				await h.emit("turn_end", { message: m1, toolResults: [] });
+				const t = queue.shift()!;
+				await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text: t }], timestamp: Date.now() } });
+				return run(h, t, extra);
+			},
+		};
+	};
+
+	it("keeps a subagent working through the hand-over to Tom's next message, and finishes it at that turn's end_turn", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] ms=2500 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken over");
+		const next = r.next();
+		await settlePause(1200);
+		expect(subagentRows(h), "AGY closes the earlier prompt as the new one joins it, and goes on").toEqual([WORKING_FILE_READER]);
+		const second = await next;
+		expect(second.message.stopReason).toBe("stop");
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]);
+	});
+
+	it("keeps both subagents working mid-turn when one was sent before the hand-over and one while the next message ran", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] sub2=before ms=3000 Run it");
+		await waitWorking(h, 2);
+		await r.enter("Taken over");
+		const next = r.next();
+		await settlePause(1200);
+		expect(subagentRows(h)).toEqual([WORKING_VERSION_CHECKER, WORKING_FILE_READER]);
+		await next;
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Finished", "1. File Reader (research) · Finished"]);
+	});
+
+	it("reads Stopped when Esc on the message that took the turn over is answered cancelled, after AGY's bare end_turn to the earlier prompt", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] ms=8000 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken over");
+		const controller = new AbortController();
+		const next = r.next({ signal: controller.signal });
+		await settlePause(900);
+		expect(subagentRows(h)).toEqual([WORKING_FILE_READER]);
+		controller.abort();
+		await next;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]);
+	});
+
+	it("shows it working after message 1 let go of the turn", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] ms=1500 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken over");
+		await r.first;
+		expect(subagentRows(h), "message 1 ended by the hand-over, AGY's turn did not").toEqual([WORKING_FILE_READER]);
+		await r.next();
+	});
+
+	it("reads Stopped when Esc between two messages is answered by AGY", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] ms=8000 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: true });
+		await vi.waitFor(() => expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]), { timeout: 5000 });
+	});
+
+	it("keeps it working when AGY refuses the message that would take its released turn over: Pi's own refusal is not the end of AGY's turn", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 200 });
+		const r = await steered(h, "[steer-subagent] refimg ms=2500 Run it");
+		await waitWorking(h, 1);
+		await settlePause(400);
+		await r.enter("Look");
+		const m1 = await r.first;
+		await h.emit("message_end", { message: m1 }); h.append({ type: "message", message: m1 }); await h.emit("turn_end", { message: m1, toolResults: [] });
+		const content = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }];
+		await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+		await run(h, r.queue.shift()!, {}, { content });
+		expect(subagentRows(h), "AGY's released turn is still running its subagent").toEqual([WORKING_FILE_READER]);
+	});
+
+	it("does not call a subagent AGY sent while waking after its end_turn Finished when AGY then refuses the message: the end_turn closed the turn before it", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 200 });
+		const r = await steered(h, "[steer-subagent] endask endasksub ms=6000 Run it");
+		await waitWorking(h, 1);
+		await settlePause(300);
+		await r.enter("Look");
+		const m1 = await r.first;
+		await h.emit("message_end", { message: m1 }); h.append({ type: "message", message: m1 }); await h.emit("turn_end", { message: m1, toolResults: [] });
+		const content = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }];
+		await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+		await run(h, r.queue.shift()!, {}, { content });
+		expect(subagentRows(h), "AGY's end_turn settled the first subagent; the second came after it").toEqual([WORKING_VERSION_CHECKER, "1. File Reader (research) · Finished"]);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Not reported", "1. File Reader (research) · Finished"]), { timeout: 5000 });
+	});
+
+	/** AGY ends its turn as an image message joins, sends a second subagent while waking and asks for approval, and refuses the join with -32603. Returns the harness with the retried message running under `signal`. */
+	const retriedImage = async (flags: string, signal: AbortSignal, whileRunning?: (h: Harness) => Promise<unknown>) => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 200, ...(/\bendlate\b/.test(flags) ? { presentApproval: async () => { await settlePause(250); return "accept"; } } : {}) });
+		const r = await steered(h, `[steer-subagent] endask ${flags} ms=6000 Run it`);
+		await waitWorking(h, 1);
+		await settlePause(300);
+		await r.enter("Look");
+		const m1 = await r.first;
+		await h.emit("message_end", { message: m1 }); h.append({ type: "message", message: m1 }); await h.emit("turn_end", { message: m1, toolResults: [] });
+		const content = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }];
+		await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+		const next = run(h, r.queue.shift()!, { signal }, { content });
+		await vi.waitFor(() => expect(h.subagents.size).toBe(2), { timeout: 5000, interval: 1 });
+		await whileRunning?.(h);
+		return { h, next };
+	};
+
+	it("reads Not reported, not Finished, for a subagent AGY sent after its end_turn when Esc comes on the retried message: that message has no reply of its own, and the end_turn closed only the turn before", async () => {
+		const esc = new AbortController();
+		const { h, next } = await retriedImage("endasksub", esc.signal);
+		esc.abort();
+		await next;
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Not reported", "1. File Reader (research) · Finished"]);
+	});
+
+	it("reads Finished for the subagent of the turn AGY ended with end_turn before the message that AGY then accepted, when Esc on that message is answered cancelled: the end_turn closed it", async () => {
+		const esc = new AbortController();
+		const { h, next } = await retriedImage("endasksub endaskok", esc.signal, () => settlePause(3600));
+		esc.abort();
+		await next;
+		const rows = subagentRows(h);
+		expect(rows[1], "the turn before the message").toBe("1. File Reader (research) · Finished");
+		expect(rows[0], "the message's own turn, which Esc stopped").toBe("2. Version Checker (research) · Stopped");
+	});
+
+	it("leaves the subagent AGY sent after its end_turn Working when the refusal of the message ends the turn before it: the reply closes only its own turn", async () => {
+		const { h, next } = await retriedImage("endlate", new AbortController().signal);
+		await next;
+		expect(subagentRows(h)).toEqual([WORKING_VERSION_CHECKER, "1. File Reader (research) · Finished"]);
+	});
+
+	it("reads Finished when AGY ended the released turn with end_turn before Esc came between two messages: its own reply said how it ended", async () => {
+		const h = harness("normal", { acp: "" });
+		const r = await steered(h, "[steer-subagent] ms=800 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		await vi.waitFor(() => expect(subagentRows(h), "settled the moment AGY replied").toEqual(["1. File Reader (research) · Finished"]), { timeout: 5000 });
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: true });
+		await settlePause(300);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]);
+	});
+
+	/** Message 1 is handed over, AGY's turn ends (`end_turn`) while nothing shows it, and Pi then shows the released turn as a wake. */
+	async function endedThenShown(h: Harness, text: string, pauseMs = 2200, whileWaiting?: () => Promise<void>) {
+		const r = await steered(h, text);
+		await waitWorking(h, 1);
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		await settlePause(pauseMs);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		await whileWaiting?.();
+		h.state.busy = true;
+		const call = h.sent.at(-1)!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const stream = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+		for await (const _ of stream);
+		await stream.result();
+	}
+
+	it("does not call a subagent AGY sends after its turn's end_turn Finished: the reply settled the turn, and what came later is AGY waking up", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 300 });
+		await endedThenShown(h, "[steer-subagent] sub2=after ms=800 Run it");
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Not reported", "1. File Reader (research) · Finished"]);
+	});
+
+	it("reads Finished the moment AGY replies to a released turn's prompt that Pi's wake already waits to show, and Not reported for a subagent sent after that reply", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 300 });
+		await endedThenShown(h, "[steer-subagent] sub2=after ms=1500 Run it", 0, async () => {
+			await vi.waitFor(() => expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]), { timeout: 5000 });
+			await settlePause(700);
+		});
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Not reported", "1. File Reader (research) · Finished"]);
+	});
+
+	it("calls a subagent AGY sent before the end_turn Finished even when Pi only shows it afterwards: it belongs to the turn the reply ended", async () => {
+		const h = harness("normal", { acp: "", wakeQuietMs: 300 });
+		await endedThenShown(h, "[steer-subagent] sub2=before ms=1400 Run it");
+		expect(subagentRows(h)).toEqual(["2. Version Checker (research) · Finished", "1. File Reader (research) · Finished"]);
+	});
+
+	it("reads Not reported when Esc between two messages gets no answer and Pi shuts AGY down", async () => {
+		const h = harness("normal", { acp: "cancel-timeout", cancelGraceMs: 200 });
+		const r = await steered(h, "[steer-subagent] ms=8000 Run it");
+		await waitWorking(h, 1);
+		await r.enter("Taken back");
+		const m1 = await r.first;
+		r.queue.length = 0;
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: true });
+		await vi.waitFor(() => expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]), { timeout: 8000 });
+	});
+});
+
+describe("pi-21.9 wake", { timeout: 40000 }, () => {
+	const QUIET = 200;
+	const wakeHarness = (acp: string, opts: Parameters<typeof harness>[1] = {}) => harness("normal", { acp, wakeQuietMs: QUIET, ...opts });
+	const statuses = (h: Harness) => { const seen: string[] = []; h.subagents.onChange(() => seen.push(subagentRows(h).join("|"))); return seen; };
+	/** Pi's side of a wake: the marker the provider asked for, the run's start, and the provider call. */
+	async function wakeRun(h: Harness, signal?: AbortSignal) {
+		await vi.waitFor(() => expect(h.sent.length).toBeGreaterThan(0), { timeout: 15000 });
+		const call = h.sent.at(-1)!;
+		h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+		await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+		const stream = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, { signal });
+		for await (const _ of stream);
+		return stream.result();
+	}
+
+	it("a wake that goes quiet leaves its subagent Not reported", async () => {
+		const h = wakeHarness("");
+		await h.persist((await run(h, "[subagent-wake] go")).message);
+		const seen = statuses(h);
+		await wakeRun(h);
+		expect(seen).toEqual(["1. File Reader (research) · Working", "1. File Reader (research) · Not reported"]);
+	});
+
+	it("an Esc on a wake with no message open leaves it Not reported: AGY said nothing", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 5000 }), controller = new AbortController();
+		await h.persist((await run(h, "[subagent-wake] go")).message);
+		const stopped = wakeRun(h, controller.signal);
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 15000, interval: 5 });
+		controller.abort();
+		await stopped;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+	});
+
+	/** A wake AGY started itself shows one subagent, and Enter hands it over: no message of Tom's is open for AGY to answer. Returns once Pi has saved the wake's message. */
+	async function handedOverWake(h: Harness) {
+		await h.persist((await run(h, "[subagent-wake] go")).message);
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const wake = wakeRun(h);
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 15000, interval: 5 });
+		h.state.busy = true;
+		await h.emit("input", { text: "Taken back", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Taken back");
+		await h.persist(await wake);
+		queue.length = 0;
+	}
+	/** Esc comes between the two messages. */
+	async function escBetweenMessages(h: Harness) {
+		await handedOverWake(h);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: true });
+		await settlePause(500);
+	}
+	const nextMessage = async (h: Harness, text: string, extra: Parameters<typeof run>[2] = {}) => {
+		await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() } });
+		return run(h, text, extra);
+	};
+
+	it("a released wake that has nothing to show when Pi settles reads Not reported, and the footer label stops counting it", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 5000 });
+		await handedOverWake(h);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await settlePause(500);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+		expect(h.subagents.working()).toBe(0);
+	});
+
+	it("a released wake that went quiet before Tom's next message is Not reported, and that message's own end does not settle it", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 1500 });
+		await handedOverWake(h);
+		await settlePause(2500);
+		await nextMessage(h, "[subagent-maxtokens] go");
+		expect(subagentRows(h)).toEqual(["2. File Reader (research) · Stopped", "1. File Reader (research) · Not reported"]);
+	});
+
+	it("a released wake AGY went on with, which no run picked up, leaves its subagent Not reported", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 5000, wakeAttachMs: 400 });
+		await h.persist((await run(h, "[subagent-wake-late] go")).message);
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const wake = wakeRun(h);
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 15000, interval: 5 });
+		h.state.busy = true;
+		await h.emit("input", { text: "Taken back", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Taken back");
+		await h.persist(await wake);
+		queue.length = 0;
+		await settlePause(1800);
+		h.sent.length = 0;
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		expect(h.subagents.working(), "the wake is waiting for a run").toBe(1);
+		await vi.waitFor(() => expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]), { timeout: 5000 });
+	});
+
+	it("an Esc while Tom's next message is accepted, after AGY refuses that message and nothing else answered, leaves the subagent Not reported, not Stopped", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 5000 });
+		await h.persist((await run(h, "[steer-wake] sub refimg gap=100 ms=8000 go")).message);
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const wake = wakeRun(h);
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 15000, interval: 5 });
+		await settlePause(300);
+		h.state.busy = true;
+		await h.emit("input", { text: "Look", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Look");
+		await h.persist(await wake);
+		queue.length = 0;
+		const content = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }];
+		await h.emit("message_start", { message: { role: "user", content, timestamp: Date.now() } });
+		const controller = new AbortController();
+		const next = run(h, "Look", { signal: controller.signal }, { content });
+		await settlePause(5);
+		controller.abort();
+		await next;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+	});
+
+	it("an Esc on the message being accepted that AGY answers with end_turn reads Finished: the cancel came too late to stop anything", async () => {
+		const h = wakeHarness("cancel-end-turn", { wakeQuietMs: 5000 });
+		await h.persist((await run(h, "[steer-wake] sub gap=100 ms=8000 go")).message);
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const wake = wakeRun(h);
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 15000, interval: 5 });
+		h.state.busy = true;
+		await h.emit("input", { text: "Look", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Look");
+		await h.persist(await wake);
+		queue.length = 0;
+		await h.emit("message_start", { message: { role: "user", content: [{ type: "text", text: "Look" }], timestamp: Date.now() } });
+		const controller = new AbortController();
+		const next = run(h, "Look", { signal: controller.signal });
+		await settlePause(200);
+		controller.abort();
+		await next;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]);
+	});
+
+	it("a turn a wake shows, whose open prompt AGY answers with end_turn, reads Finished", async () => {
+		const h = wakeHarness("");
+		await h.ready;
+		h.state.busy = true;
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const stream = await h.stream("[steer-subagent] ms=1500 Run it");
+		const first = (async () => { for await (const _ of stream); return stream.result(); })();
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 5000 });
+		await h.emit("input", { text: "Taken back", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Taken back");
+		const m1 = await first;
+		queue.length = 0;
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		h.state.busy = true;
+		await wakeRun(h);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Finished"]);
+	});
+
+	it("an Esc between messages on a wake AGY started itself, with no message of Tom's open, leaves the subagent Not reported", async () => {
+		const h = wakeHarness("", { wakeQuietMs: 5000 });
+		await escBetweenMessages(h);
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Not reported"]);
+	});
+
+	it("a wake Tom's typed message takes over keeps the subagent working, and finishes it at that message's end_turn", async () => {
+		const h = wakeHarness("wake-hold,slow-set:500");
+		await h.persist((await run(h, "[subagent-wake] go")).message);
+		const seen = statuses(h);
+		const typed = run(h, "Typed while AGY wakes", { reasoning: "low" });
+		await vi.waitFor(() => expect(received(h, "session/set_config_option").length).toBeGreaterThan(2), { timeout: 15000 });
+		writeFileSync(join(h.root, "wake-go"), "");
+		expect((await typed).message.stopReason).toBe("stop");
+		expect(seen).toEqual(["1. File Reader (research) · Working", "1. File Reader (research) · Finished"]);
+	});
+
+	it("an Esc on a wake that shows a turn with its message open, which AGY answers, reads Stopped", async () => {
+		const h = wakeHarness("");
+		await h.ready;
+		h.state.busy = true;
+		const queue: string[] = [];
+		h.ctx.hasPendingMessages = () => queue.length > 0;
+		const stream = await h.stream("[steer-subagent] ms=8000 Run it");
+		const first = (async () => { for await (const _ of stream); return stream.result(); })();
+		await vi.waitFor(() => expect(h.subagents.working()).toBe(1), { timeout: 5000 });
+		await h.emit("input", { text: "Taken back", source: "interactive", streamingBehavior: "steer" });
+		queue.push("Taken back");
+		const m1 = await first;
+		queue.length = 0;
+		await h.persist(m1);
+		h.state.busy = false;
+		await h.emit("agent_settled", { aborted: false });
+		await vi.waitFor(() => expect(h.sent).toHaveLength(1), { timeout: 5000 });
+		const controller = new AbortController();
+		h.state.busy = true;
+		const wake = wakeRun(h, controller.signal);
+		await settlePause(300);
+		expect(h.subagents.working(), "still working while the wake shows the turn").toBe(1);
+		controller.abort();
+		await wake;
+		expect(subagentRows(h)).toEqual(["1. File Reader (research) · Stopped"]);
 	});
 });
