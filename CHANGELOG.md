@@ -6,6 +6,16 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.12 (2026-12-16)
+## 🟠⋯ Changed for End Users
+- 2026-12-16 - feat | see how close AGY is to compacting the chat: set your own compact point per AGY model in Pi's settings (`"agyCompactAt": { "agy-harness": "512k" }`, or `"agy-harness/<model>"` for one model), and the footer shows it between AGY's count and the model's capacity, like `AGY context: 29k/512k/1.0M`. Display only: AGY never sees it. An edit shows from your next AGY turn. AGY's `/context` shows each model's own point (#pi-21.12.2)
+- 2026-12-16 - fix | a long AGY footer row keeps the effort and the `💬 2m` age cue: it drops `(agy-harness)` first, then the age cue, and only then cuts the model text, where v0.33.11 could cut `• medium` to `• med` or lose the cue with room to spare (#pi-21.12.2)
+
+## 🟠⋯ Added for Builders
+- 2026-12-16 - feat (technical) | `extensions/lib/agy-settings.ts` reads `agyCompactAt` from the agent dir's and the project's `settings.json`, merged per key; the AGY install is now eleven files. The test shim logs each start's environment key names, a hash and `AGY_*` values, never other values (#pi-21.12.2)
+
+---
+
 # 🔵⋯ v0.33.11 (2026-12-16)
 ## 🟠⋯ Changed for End Users
 - 2026-12-16 - feat | see how many tokens AGY holds in an AGY chat: the footer shows AGY's own count, like `AGY context: 32k/1.0M`, where it always said `AGY context: unknown`. That count is what an effort change makes AGY read again. A reopened chat shows the count saved with its last turn, before you send anything, and the next message brings the live count back. It says `unknown` before AGY's first count, once the chat has ended (after `/tree`, a non-AGY model or a lost AGY process), after `/fork`, when Pi wouldn't resume the chat, and for a chat saved before this release (#pi-21.12.1)
