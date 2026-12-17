@@ -834,7 +834,7 @@ Local Pi provider extension that lets you use Google Antigravity (AGY) as the `a
 
 Pi sends AGY the text you type and the images you attach. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
 
-The implementation consists of ten files:
+The implementation consists of eleven files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
 - `extensions/lib/agy-acp.ts` — the JSON-RPC client over the child's stdin and stdout: frames, size limits, requests and notifications
 - `extensions/lib/agy-acp-session.ts` — the AGY session owner: open or resume a session, set and confirm model and effort, send one prompt, cancel, wake-ups, the stop sequence, and the user-facing messages
@@ -845,6 +845,7 @@ The implementation consists of ten files:
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
 - `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, and the sanitizer that cleans every piece of AGY text before it is drawn or saved
 - `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command, its output or an image
+- `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
 
 ## 🟠⋯ Capabilities & Behavior
 
@@ -928,8 +929,9 @@ The implementation consists of ten files:
 - **A save that failed:** if a record can't be confirmed on disk, Pi warns `AGY recovery checkpoint could not be confirmed. The answer is visible, but recovery may be unavailable after restart.`
 
 ### 🟣⋯ Context and Stop Disclosures
-- **Usage truth:** the footer's second row shows `AGY context: <tokens>/<limit>`, AGY's own count, like `AGY context: 30k/1.0M`. It shows `AGY context: unknown` when Pi has no count for the chat. Pi does not price AGY usage.
+- **Usage truth:** the footer's second row shows `AGY context: <tokens>/<capacity>`, AGY's own count out of the model's raw capacity, like `AGY context: 30k/1.0M`. It shows `AGY context: unknown` when Pi has no count for the chat. Pi does not price AGY usage. On a narrow terminal a row too long for the context text and the model text gives up room in this order: the `(agy-harness) ` label in front of the model, then the `💬 <age> | ` cue, then the end of the model text.
 - **What the count means:** it is everything AGY holds for the chat, its own instructions and tools included, which is what an effort change makes AGY read again. It follows AGY's latest count while the chat runs in this Pi session. A reopened chat shows the count saved with the turn Pi would resume from, before you send anything, and the next message brings the live count back. It reads `unknown` before the first AGY turn, when Pi would not resume the chat (a cut-off turn, another model's answer after it, a later turn on another branch, AGY's settings file changed or unreadable), for a chat saved before this release, and once the chat has ended in this Pi session (after `/tree`, after picking a non-AGY model, or when AGY's process was lost).
+- **Your compact point (optional, display only):** AGY compacts a chat at a point of its own, which ACP never tells Pi, so Pi can't show it. If you want to see it, copy it from AGY's `/context` into Pi's `settings.json`: `"agyCompactAt": { "agy-harness": "512k" }`. That is the default for every AGY model; add `"agy-harness/<model id>": "400k"` (for example `"agy-harness/gemini-4-neon"`) to give one model its own. A model's own line beats the default, and a project's `.pi/settings.json` key beats the global one while the global keys it doesn't name stay. A value is a whole token count (`512000`) or a number with `k` or `M` (`512k`, `0.5M`, `1.2345k` is 1,235); anything else (`80%`, `0`, `512kb`) counts as unset. With it set and a count known, the row reads `AGY context: 29k/512k/1.0M`: the count, **your compact point**, then the model's capacity. Without it the row is `AGY context: 29k/1.0M`, and `AGY context: unknown` never gets a middle number. A count past your point shows as it is (`530k/512k/1.0M`): your setting is out of date. A project's value for a key wins even when it is invalid: that model then shows no middle number, and the global line for the same key isn't tried. Pi reads the file at session start, when you pick an AGY model, and at the start of each AGY turn, so an edit shows from your next turn with no `/reload`. A model pick in the middle of a chat shows the new model's compact point at once, next to the chat's current count. Pi never sends the setting to AGY and never sets AGY's own compact point: `AGY_CLI_AUTO_COMPACT_OVERRIDE` stays yours.
 - **Stop notice:** after a verified clean stop, the widget and the line under an error read `AGY stopped, along with its subagents and background tasks.` When Pi can't verify the stop, it warns `AGY stop could not be verified. Commands it started may still be running.`
 
 ## 🟠⋯ Setup & Verification
@@ -945,28 +947,28 @@ The implementation consists of ten files:
 ## 🟠⋯ Installation & Rollback
 
 ### 🟣⋯ Global Installation
-Install from the checkout this README came with. All ten files must match each other.
+Install from the checkout this README came with. All eleven files must match each other.
 
 1. Finish or stop any active AGY turn in Pi, so no AGY child process is running.
 2. Back up any installed copies in `~/.pi/agent/extensions/`. `cp -n` never overwrites a backup, so a second install keeps the first backup:
    ```bash
    EXT=~/.pi/agent/extensions
    mkdir -p "$EXT/lib"
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
    ```
-3. Copy the ten files into place and check each one:
+3. Copy the eleven files into place and check each one:
    ```bash
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
    ```
    Run it from the repo root, in the same shell as step 2. Every line must start with `ok`.
 4. Fully restart Pi.
 
 ### 🟣⋯ Rollback
-1. Remove nine of the ten files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
+1. Remove ten of the eleven files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
    ```bash
    EXT=~/.pi/agent/extensions
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
    ```
 2. Fully restart Pi. Your saved messages stay readable. This puts Pi back to having no AGY provider, so nothing can send a message into a chat that started on ACP.
 

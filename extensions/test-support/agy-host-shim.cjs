@@ -8,8 +8,15 @@ const path = require("node:path");
 const root = process.env.PI213_OFFLINE_ROOT;
 if (!root || !path.isAbsolute(root)) throw new Error("PI213_OFFLINE_ROOT required");
 const args = process.argv.slice(2);
-// Every start is logged here, before anything decides what to serve, so a start the shim then refuses (`--print`, `--version`) is still seen: <root>/launches.jsonl, one `{ args }` row each.
-require("node:fs").appendFileSync(path.join(root, "launches.jsonl"), JSON.stringify({ args, t: Date.now() }) + "\n");
+// Every start is logged here, before anything decides what to serve, so a start the shim then refuses (`--print`, `--version`) is still seen: <root>/launches.jsonl, one `{ args, envKeys, envHash, agyEnv }` row each.
+// The environment itself is never written (it holds the session's tokens): its sorted key names, a sha256 of its sorted `key=value` lines without `PWD` and `PI213_OFFLINE_ROOT`, which name the case's own folder (so a check can see two starts had the same environment, A21.12-14) and the values of keys that start `AGY_`.
+const env = process.env, keys = Object.keys(env).sort();
+require("node:fs").appendFileSync(path.join(root, "launches.jsonl"), JSON.stringify({
+	args, envKeys: keys,
+	envHash: require("node:crypto").createHash("sha256").update(keys.filter(k => k !== "PWD" && k !== "PI213_OFFLINE_ROOT").map(k => `${k}=${env[k]}`).join("\n")).digest("hex"),
+	agyEnv: Object.fromEntries(keys.filter(k => k.startsWith("AGY_")).map(k => [k, env[k]])),
+	t: Date.now(),
+}) + "\n");
 if (args[0] === "acp") require("./agy-acp-fake.cjs")({ log: path.join(root, "acp.jsonl"), mode: process.env.PI213_ACP_MODE || "", release: path.join(root, "release") });
 else if (args[0] === "models" && process.env.PI213_MODELS_FILE) process.stdout.write(require("node:fs").readFileSync(process.env.PI213_MODELS_FILE)); // a saved `agy models` list, e.g. fixtures/agy-models-1.5.14.txt
 else if (args[0] === "models") {
