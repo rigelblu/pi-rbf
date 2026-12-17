@@ -101,7 +101,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { VERSION, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
@@ -111,6 +111,7 @@ import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStar
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
 import { wireLog } from "./lib/agy-wire-log.js";
+import { readAgyCompactAt, compactPointFor } from "./lib/agy-settings.js";
 import { challengeText } from "./lib/question-form.js";
 import { AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AcpApprovalQueue, DialogLane, approvalPresenter, extractAgyAcpQuestion, fitAgyAcpQuestionRecord, renderAgyAcpPermission, renderAgyAcpQuestion, type AgyAcpQuestionRecord, type ApprovalPresenter } from "./lib/agy-acp-approval.js";
 import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, agyAnswerContent, agyFormPresenter, askAgyQuestions, drawsSameAfter, parseAgyQuestionForm, partSeparator, questionCounts, recordAnswers, type FormPresenter } from "./lib/agy-acp-question.js";
@@ -318,17 +319,32 @@ export function formatAgyTokens(count: number): string {
 		return `${(count / 1000000).toFixed(1)}M`;
 	return `${Math.round(count / 1000000)}M`;
 }
-export const agyContextText = (count: AcpContextCount | null | undefined): string => count ? `AGY context: ${formatAgyTokens(count.used)}/${formatAgyTokens(count.size)}` : AGY_CONTEXT_UNKNOWN;
+/** `AGY context: <used>/<size>`, with Tom's compact point between them when he set one (#pi-21.12.2). With no count there is nothing to compare it to, so `unknown` never gets a middle number. */
+export const agyContextText = (count: AcpContextCount | null | undefined, compactAt?: number | null): string => count ? `AGY context: ${formatAgyTokens(count.used)}/${compactAt ? `${formatAgyTokens(compactAt)}/` : ""}${formatAgyTokens(count.size)}` : AGY_CONTEXT_UNKNOWN;
 export function projectAgyFooter(lines: string[], width: number, text = AGY_CONTEXT_UNKNOWN): string[] {
 	if (!lines[1])
 		return lines;
 	const out = lines.map(line => truncateToWidth(line, Math.max(0, width), ""));
 	const pad = lines[1].match(/^(.*?)( {2,})(.*)$/);
 	let left = pad ? pad[1] : lines[1];
-	const right = pad?.[3] ?? "";
+	let right = pad?.[3] ?? "";
 	left = left.replace(/(?:↑|↓|R|W)\d+(?:\.\d+)?[kM]?/g, "").replace(/CH\d+(?:\.\d+)?%/g, "").replace(/\$\d+(?:\.\d+)?(?: \(sub\))?/g, "");
 	left = CONTEXT_METRIC.test(left) ? left.replace(CONTEXT_METRIC, () => text) : text;
-	left = left.replace(/ {2,}/g, " ").trim();
+	// Removing Pi's numbers can leave a space after the colour code that starts the row, or after the age cue's ` | `, and `trim` can't see past a code.
+	left = left.replace(/ {2,}/g, " ").trim().replace(/^((?:\x1b\[[0-9;]*m)*(?:💬 \S+ \| )?(?:\x1b\[[0-9;]*m)*) +/, "$1");
+	// Drop order for a row too long to fit: label, then cue, then the end of the model text (Decisions 2026-12-16, pi-21.12.2).
+	// `lines` is laid out at 512 columns, so the cue is in front when the status line's wrap is inside this one. When that wrap is outside it adds the cue after this runs: its width (the cue, plus the ` | ` it puts after it) is held back here. The status line's own `getAgeState`, by symbol, because AGY doesn't import another extension. It adds the cue only when 2 cells stay free, which `fits` asks for too.
+	const CUE = /^((?:\x1b\[[0-9;]*m)*)💬 \S+ \| /;
+	let coming = 0;
+	if (!CUE.test(left)) {
+		try { const cue = (FooterComponent.prototype as any)[Symbol.for("rbf.statusLine.getAgeState")]?.()?.cue(Date.now()); if (cue?.text) coming = visibleWidth(cue.text) + 3; }
+		catch { }
+	}
+	const fits = (held: number) => visibleWidth(left) + held + 2 + visibleWidth(right) <= width;
+	if (!fits(coming))
+		right = right.replace(/^((?:\x1b\[[0-9;]*m)*)\(agy-harness\) /, "$1");
+	if (!fits(coming))
+		left = left.replace(CUE, "$1");
 	left = truncateToWidth(left, Math.max(0, width), "");
 	const room = width - visibleWidth(left) - 2;
 	const model = room > 0 ? truncateToWidth(right, room, "") : "";
@@ -353,7 +369,9 @@ export function installAgyUi(selected: () => boolean, contextText: () => string 
 		id: "agy-context", render(this: any, lines: string[], width: number) {
 			if (!active || !selected())
 				return lines;
-			const base = CONTEXT_METRIC.test(lines[1] ?? "") ? lines : registry.originalRender.call(this, Math.max(width, 512));
+			// Lay the row out at 512 columns first: at the real width Pi has already cut its model text (and dropped its label) against numbers this hook hides, and the status line has judged its cue against them.
+			const base = [...lines];
+			base[1] = registry.originalRender.call(this, Math.max(width, 512))[1] ?? lines[1];
 			let text = AGY_CONTEXT_UNKNOWN;
 			try { text = contextText(); } catch { }
 			return projectAgyFooter(base, width, text);
@@ -403,6 +421,8 @@ export interface AgyProviderOptions {
 	wakeQuietMs?: number;
 	/** Test seam: how long a wake waits for Pi's turn before the owner gives it up. 15 s in use. */
 	wakeAttachMs?: number;
+	/** Test seam: the agent dir whose settings.json holds agyCompactAt; defaults to Pi's getAgentDir(). */
+	agentDir?: string;
 }
 interface AgyPrompt { text: string; images: Extract<AcpPromptBlock, { type: "image" }>[] }
 /** A user message as AGY gets it: its text blocks joined, and each image exactly as Pi saved it, in order. */
@@ -522,6 +542,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let lastMessageTimestamp = 0;
 		let ui: ReturnType<typeof installAgyUi> | undefined;
 		let acpSavedCount: AcpContextCount | null = null;
+		/** Tom's `agyCompactAt` for the chat's model, shown between the count and the size. Display only: nothing passes it to AGY. */
+		let compactAt: number | null = null;
 		let contextDrawn = AGY_CONTEXT_UNKNOWN;
 		const attempted = new Set<string>();
 		const selected = () => currentModel?.provider === AGY_PROVIDER;
@@ -532,7 +554,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		const ownerGone = () => acpOwner?.state === "retired" || acpOwner?.state === "ineligible";
 		function contextRowText(): string {
 			if (ownerGone()) return AGY_CONTEXT_UNKNOWN;
-			return agyContextText(acpOwner?.contextCount ?? acpSavedCount);
+			return agyContextText(acpOwner?.contextCount ?? acpSavedCount, compactAt);
+		}
+		/** Read Tom's compact point again for this model (one small file, so an edit shows from the next turn with no `/reload`); a read error or bad value gives none. */
+		function readCompactAt(modelId: string | undefined) {
+			try { compactAt = modelId && ctx ? compactPointFor(readAgyCompactAt(options.agentDir ?? getAgentDir(), ctx.cwd), modelId) : null; }
+			catch { compactAt = null; }
 		}
 		/** Make Pi redraw the footer: `setStatus` re-renders on every call, and this key never holds a status. */
 		function redrawContextRow() {
@@ -1075,6 +1102,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			catch { return undefined; }
 		}
 		function acpStreamSimple(model: Model<any>, context: Context, streamOptions?: SimpleStreamOptions) {
+			readCompactAt(model.id); redrawContextRow();
 			const stream = createAssistantMessageEventStream();
 			const message: AssistantMessage = { role: "assistant", api: AGY_API, provider: AGY_PROVIDER, model: model.id, content: [], usage: structuredClone(ZERO_USAGE), stopReason: "stop", timestamp: Math.max(Date.now(), lastMessageTimestamp + 1) };
 			lastMessageTimestamp = message.timestamp;
@@ -1751,6 +1779,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				policyError = (e as Error).message;
 			}
 			present();
+			readCompactAt(currentModel?.provider === AGY_PROVIDER ? currentModel.id : undefined);
 			workOutSavedCount();
 		});
 		pi.on("model_select", async (event, c) => {
@@ -1761,6 +1790,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (previous?.provider !== event.model.provider || previous?.id !== event.model.id) acpSelectionGeneration++;
 			if (acpOwner && acpOwner.state !== "retired" && event.model.provider !== AGY_PROVIDER) await retireAcp();
 			present();
+			if (event.model.provider === AGY_PROVIDER) { readCompactAt(event.model.id); redrawContextRow(); }
 			if (previous?.provider !== AGY_PROVIDER && event.model.provider === AGY_PROVIDER) workOutSavedCount();
 		});
 		pi.on("thinking_level_select", async (event) => {

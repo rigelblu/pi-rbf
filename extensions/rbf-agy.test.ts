@@ -145,6 +145,10 @@ export function harness(mode = "normal", opts: {
 	/** How long a wake waits for Pi's turn before the owner gives it up (15 s in use). */
 	wakeAttachMs?: number;
 	beforeStart?: (entries: any[]) => void;
+	/** The agent dir holding `settings.json` (`agyCompactAt`): a private `<root>/agent-dir` unless given, so no case reads Tom's real settings. Pass `undefined` to use Pi's own `getAgentDir()`. */
+	agentDir?: string | undefined;
+	/** The `agy` the provider starts, in place of the harness's inline fake (A21.12-14 passes `agy-host-shim.cjs`). */
+	executable?: string;
 } = {}) {
 	const root = opts.root ?? mkdtempSync(join(roots!, "case-")), log = join(root, "native.jsonl"), exe = join(root, "fake-agy.cjs");
 	// The one fake `agy`: `models` prints the list a real `agy models` would (Gemini rows and the Claude and GPT-OSS rows Pi must drop; `slow-metadata` holds it for 5 s), anything else is the fake ACP server.
@@ -174,7 +178,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	const ctx: any = { mode: opts.mode ?? 'tui', hasUI: true, isIdle: () => !state.busy, cwd: opts.cwd ?? root, sessionManager: sm, model, ui: { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; } } };
 	const append = (value: any) => { const entry = { id: `e${++seq}`, parentId: sm.getLeafId(), ...value }; entries.push(entry); appendFileSync(sessionFile, JSON.stringify(entry) + "\n"); return entry; };
 	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); }, sendUserMessage: (text: string, options: any) => { userMessages.push({ text, options }); } };
-	createRbfAgy({ executable: exe, piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs })(pi);
+	createRbfAgy({ executable: opts.executable ?? exe, agentDir: "agentDir" in opts ? opts.agentDir : join(root, "agent-dir"), piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs })(pi);
 	const emit = async (name: string, event: any = {}) => {
 		let out: any;
 		for (const fn of handlers.get(name) ?? [])
@@ -4892,6 +4896,17 @@ import { FooterComponent, initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import rbfStatusLine, { unpatchFooterComponent } from "./rbf-status-line.ts";
 import { formatAgyTokens, agyContextText, installAgyUi } from "./rbf-agy.js";
+import { readAgyCompactAt, compactPointFor, parseTokens } from "./lib/agy-settings.js";
+// Pi's own footer, taken before any extension wraps it, so a footer case can start from it.
+const FOOTER_REGISTRY = Symbol.for("@earendil-works/pi-rbf:footer-registry");
+const PI_FOOTER_RENDER = FooterComponent.prototype.render, PI_FOOTER_MOUSE = (FooterComponent.prototype as any).handleMouse;
+function resetFooter() {
+	unpatchFooterComponent();
+	const proto = FooterComponent.prototype as any;
+	proto.render = PI_FOOTER_RENDER;
+	if (PI_FOOTER_MOUSE) proto.handleMouse = PI_FOOTER_MOUSE; else delete proto.handleMouse;
+	delete proto[FOOTER_REGISTRY];
+}
 
 describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 	const COUNTS = "context-counts", SIZE = 1048576;
@@ -4902,10 +4917,10 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 	const finished = async (h: Harness, text: string, extra: any = {}) => { const out = await run(h, text, extra); await h.persist(out.message); return out; };
 	const settingsFile = (json: string) => { const dir = mkdtempSync(join(roots!, "context-policy-")), file = join(dir, "settings.json"); writeFileSync(file, json, { mode: 0o600 }); return file; };
 	const reopen = async (first: Harness, opts: { acp?: string; policy?: string } = {}) => (await reload(first, { ...opts, acp: opts.acp ?? COUNTS })).next;
-	const piFooter = (provider = AGY_PROVIDER) => {
+	const piFooter = (provider = AGY_PROVIDER, modelId = "gemini-3.8-flash", thinkingLevel = "low", usage = false) => {
 		initTheme();
-		const model = { id: "gemini-3.8-flash", provider, reasoning: true, contextWindow: 1_000_000_000 };
-		const session = { sessionManager: { getCwd: () => "/test/project", getEntries: () => [], getSessionName: () => undefined }, state: { model, thinkingLevel: "low" }, modelRuntime: { isUsingSubscription: () => false }, getContextUsage: () => ({ percent: 0, contextWindow: 1_000_000_000 }) };
+		const model = { id: modelId, provider, reasoning: true, contextWindow: 1_000_000_000 };
+		const session = { sessionManager: { getCwd: () => "/test/project", getEntries: () => usage ? [{ type: "message", message: { role: "assistant", usage: { input: 12000, output: 3400, cacheRead: 480000, cacheWrite: 20000, totalTokens: 515400, cost: { total: 0 } } } }] : [], getSessionName: () => undefined }, state: { model, thinkingLevel }, modelRuntime: { isUsingSubscription: () => false }, getContextUsage: () => ({ percent: 0, contextWindow: 1_000_000_000 }) };
 		return new FooterComponent(session as any, { getGitBranch: () => undefined, getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 2 } as any);
 	};
 	const row = (width = 120, footer = piFooter()) => stripTerminalSequences(footer.render(width)[1]);
@@ -5330,6 +5345,231 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 		});
 	});
 
+	// pi-21.12.2: Tom's own compact point, from `agyCompactAt` in Pi's settings.json, shown between the count and the size. Display only.
+	const agentFile = (h: Harness) => join(h.root, "agent-dir", "settings.json");
+	const setGlobal = (h: Harness, agyCompactAt: unknown) => { mkdirSync(join(h.root, "agent-dir"), { recursive: true }); writeFileSync(agentFile(h), JSON.stringify(agyCompactAt === undefined ? {} : { agyCompactAt })); };
+	const setProject = (h: Harness, agyCompactAt: unknown) => { mkdirSync(join(h.root, ".pi"), { recursive: true }); writeFileSync(join(h.root, ".pi", "settings.json"), JSON.stringify({ agyCompactAt })); };
+	const agyModel = (id: string) => full(toAgyProviderModel(parseAgyCatalogue(inventory).find(m => m.id === id)!));
+	/** A chat whose last completed turn saved `used`, so a reopened chat shows it with no AGY running. */
+	const savedAt = async (used: number) => { const h = harness("normal", { acp: COUNTS }); await finished(h, "one"); edit(h, entries => entries.map(e => e.customType === AGY_ACP_COMPLETION ? { ...e, data: { ...e.data, context: { used, size: SIZE } } } : e)); return h; };
+
+	describe("compact point", () => {
+		it.each([
+			[512000, 512000], ["512k", 512000], ["512K", 512000], ["0.5M", 500000], ["1M", 1000000], ["1.2345k", 1235], ["  512k ", 512000], [512000.4, 512000], ["100", 100],
+		])("reads %j as %j tokens", (value, tokens) => expect(parseTokens(value)).toBe(tokens));
+		it.each(["80%", "abc", "", "k", "512kb", "-1k", "0", "0k", "1e3", "5 12k", "Infinity", 0, -1, 0.4, NaN, Infinity, 2 ** 60, "9".repeat(20), null, undefined, true, {}, []])("reads %j as no compact point", value => expect(parseTokens(value)).toBeNull());
+
+		it("picks the model's own line, else the default line, else none", () => {
+			const map = { "agy-harness": "512k", "agy-harness/gemini-4-neon": "400k" };
+			expect(compactPointFor(map, "gemini-4-neon")).toBe(400000);
+			expect(compactPointFor(map, "gemini-4-hydrogen")).toBe(512000);
+			expect(compactPointFor({ "agy-harness": "512k", "agy-harness/gemini-4-neon": "80%" }, "gemini-4-neon"), "an invalid model line falls back to the default").toBe(512000);
+			expect(compactPointFor({ "agy-harness/gemini-4-neon": "400k" }, "gemini-4-hydrogen"), "an override alone gives other models nothing").toBeNull();
+			for (const bad of [{}, { "agy-harness": "80%" }, { "agy-harness": 0 }, { "agy-harness": "abc" }, { "agy-harness": -1 }, { "agy-harness": "512kb" }]) expect(compactPointFor(bad, "gemini-4-neon")).toBeNull();
+		});
+
+		it("reads the agent dir's and the project's settings.json, merged per key, and treats a missing file, bad JSON or a non-object as unset", () => {
+			const base = mkdtempSync(join(roots!, "settings-")), agent = join(base, "agent"), project = join(base, "project");
+			mkdirSync(agent); mkdirSync(join(project, ".pi"), { recursive: true });
+			const write = (dir: string, text: string) => writeFileSync(join(dir, "settings.json"), text);
+			expect(readAgyCompactAt(agent, project), "no files").toEqual({});
+			write(agent, "{ not json");
+			expect(readAgyCompactAt(agent, project), "bad JSON").toEqual({});
+			for (const value of ["512k", 512000, ["512k"], null, true]) { write(agent, JSON.stringify({ agyCompactAt: value })); expect(readAgyCompactAt(agent, project), `agyCompactAt ${JSON.stringify(value)}`).toEqual({}); }
+			write(agent, JSON.stringify([1]));
+			expect(readAgyCompactAt(agent, project), "settings.json is an array").toEqual({});
+			write(agent, JSON.stringify({ agyCompactAt: { "agy-harness": "512k", "agy-harness/a": "1k" } }));
+			write(join(project, ".pi"), JSON.stringify({ agyCompactAt: { "agy-harness/a": "2k", "agy-harness/b": "3k" } }));
+			expect(readAgyCompactAt(agent, project), "a project key beats the global one; the global default stays").toEqual({ "agy-harness": "512k", "agy-harness/a": "2k", "agy-harness/b": "3k" });
+			write(join(project, ".pi"), "oops");
+			expect(readAgyCompactAt(agent, project), "a bad project file leaves the global map").toEqual({ "agy-harness": "512k", "agy-harness/a": "1k" });
+		});
+
+		it("never puts a middle number on unknown", () => {
+			expect(agyContextText(null, 512000)).toBe("AGY context: unknown");
+			expect(agyContextText(undefined, 512000)).toBe("AGY context: unknown");
+			expect(agyContextText({ used: 29270, size: SIZE }, 512000)).toBe("AGY context: 29k/512k/1.0M");
+			expect(agyContextText({ used: 29270, size: SIZE }, null)).toBe("AGY context: 29k/1.0M");
+			expect(agyContextText({ used: 29270, size: SIZE })).toBe("AGY context: 29k/1.0M");
+		});
+	});
+
+	describe("compact point row", () => {
+		it("reads <used>/<compact point>/<size> with the setting, and stays as it was unset, unreadable, or without a count", async () => {
+			const h = await savedAt(29270);
+			setGlobal(h, { "agy-harness": "512k" });
+			const set = await reopen(h);
+			expect(row()).toContain("AGY context: 29k/512k/1.0M");
+			expect(row()).not.toContain("AGY context: unknown");
+			for (const [value, expected] of [[undefined, "AGY context: 29k/1.0M"], [{ "agy-harness": "80%" }, "AGY context: 29k/1.0M"], [{ "agy-harness": 0 }, "AGY context: 29k/1.0M"]] as const) {
+				setGlobal(h, value);
+				await reopen(set);
+				expect(row(), JSON.stringify(value)).toContain(expected);
+				setGlobal(h, { "agy-harness": "512k" });
+				await reopen(set);
+			}
+			expect(row()).toContain("AGY context: 29k/512k/1.0M");
+			const none = harness("normal", { acp: COUNTS, root: mkdtempSync(join(roots!, "case-")) });
+			setGlobal(none, { "agy-harness": "512k" });
+			await reopen(none);
+			expect(row(), "no count, no middle number").toContain("AGY context: unknown");
+			expect(row()).not.toMatch(/unknown\/|\/512k/);
+		});
+
+		it("shows a count past the compact point as it is", async () => {
+			const h = await savedAt(530000);
+			setGlobal(h, { "agy-harness": "512k" });
+			await reopen(h);
+			expect(row()).toContain("AGY context: 530k/512k/1.0M");
+			expect(row(), "no color in the context text").not.toMatch(/\x1b/);
+		});
+
+		it("shows a live count with the point, and a model's own line over the default", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			setGlobal(h, { "agy-harness": "512k", "agy-harness/gemini-4-hydrogen": "400k" });
+			await h.ready;
+			await h.select(agyModel("gemini-3.8-flash"));
+			await finished(h, "one");
+			expect(row()).toContain("AGY context: 31k/512k/1.0M");
+			await h.select(agyModel("gemini-4-hydrogen"));
+			expect(row(), "a model pick reads the model's own line").toContain("AGY context: 31k/400k/1.0M");
+		});
+
+		it("asks Pi to redraw when the point changes the row's text, and not when it does not", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			setGlobal(h, { "agy-harness": "512k" });
+			await h.ready;
+			row(120, piFooter());
+			await finished(h, "one");
+			await afterTurn(h, 1);
+			const before = redraws(h);
+			await h.select(agyModel("gemini-3.8-flash"));
+			expect(redraws(h), "the same point: no redraw").toBe(before);
+			setGlobal(h, { "agy-harness": "256k" });
+			await h.select(agyModel("gemini-3.8-flash"));
+			expect(redraws(h), "a new point: one redraw").toBe(before + 1);
+			expect(row()).toContain("/256k/");
+		});
+	});
+
+	describe("compact point display only", () => {
+		it("starts AGY with the same arguments and environment whether agyCompactAt is set or not, and never names it", async () => {
+			const shim = join(import.meta.dirname, "test-support/agy-host-shim.cjs");
+			const seen = process.env.PI213_OFFLINE_ROOT, override = process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, SENTINEL = "sentinel-value-7391";
+			process.env.RBF_TEST_ENV_SENTINEL = SENTINEL;
+			const start = async (set: boolean, exported?: string) => {
+				const h = harness("normal", { acp: "", executable: shim });
+				if (set) { setGlobal(h, { "agy-harness": "512k", "agy-harness/gemini-3.8-flash": "400k" }); setProject(h, { "agy-harness/gemini-3.8-flash": "300k" }); }
+				process.env.PI213_OFFLINE_ROOT = h.root;
+				if (exported) process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = exported; else delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+				await h.ready;
+				expect((await finished(h, "Task")).message.stopReason).toBe("stop");
+				const rows = readFileSync(join(h.root, "launches.jsonl"), "utf8").trim().split("\n").map(x => JSON.parse(x)).filter(x => x.args?.[0] === "acp");
+				expect(rows, "one acp start").toHaveLength(1);
+				expect(Object.keys(rows[0]).sort(), "a row holds names, a hash and AGY_ values, never the environment").toEqual(["agyEnv", "args", "envHash", "envKeys", "t"]);
+				expect(rows[0].envKeys, "the sentinel's name is logged").toContain("RBF_TEST_ENV_SENTINEL");
+				expect(JSON.stringify(rows[0]), "its value is not").not.toContain(SENTINEL);
+				return { args: rows[0].args, keys: rows[0].envKeys, hash: rows[0].envHash, agyEnv: rows[0].agyEnv, raw: JSON.stringify(rows[0]) };
+			};
+			try {
+				const unset = await start(false), withSetting = await start(true);
+				expect(unset.keys.length, "the shim logged the environment's key names").toBeGreaterThan(3);
+				expect(unset.hash, "and a hash of it").toMatch(/^[0-9a-f]{64}$/);
+				expect(withSetting.args).toEqual(unset.args);
+				expect(withSetting.keys).toEqual(unset.keys);
+				expect(withSetting.hash, "the same environment, value for value").toBe(unset.hash);
+				for (const run of [unset, withSetting]) expect(run.raw).not.toMatch(/agyCompactAt|512k|AGY_CLI_AUTO_COMPACT_OVERRIDE|AGY_COMPACT/);
+				expect(withSetting.agyEnv).toEqual({});
+				const exported = await start(true, "777000");
+				expect(exported.agyEnv, "what Tom exported himself still passes through").toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "777000" });
+				expect(exported.hash, "and changes the environment").not.toBe(unset.hash);
+				expect(exported.args).toEqual(unset.args);
+			}
+			finally {
+				delete process.env.RBF_TEST_ENV_SENTINEL;
+				if (seen === undefined) delete process.env.PI213_OFFLINE_ROOT; else process.env.PI213_OFFLINE_ROOT = seen;
+				if (override === undefined) delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE; else process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = override;
+			}
+		});
+	});
+
+	describe("compact point reload", () => {
+		it("shows an edit from the next AGY turn, not before, with no /reload", async () => {
+			const h = harness("normal", { acp: COUNTS });
+			setGlobal(h, { "agy-harness": "512k" });
+			await h.ready;
+			await finished(h, "one");
+			expect(row()).toContain("AGY context: 31k/512k/1.0M");
+			setGlobal(h, { "agy-harness": "400k" });
+			expect(row(), "Pi does not watch the file").toContain("AGY context: 31k/512k/1.0M");
+			await afterTurn(h, 1);
+			expect(row(), "still the old point until a turn starts").toContain("/512k/");
+			await finished(h, "two");
+			expect(row()).toMatch(/AGY context: \d+k\/400k\/1\.0M/);
+			setGlobal(h, undefined);
+			await finished(h, "[no-count] three");
+			expect(row(), "removing the setting takes the middle number away").not.toMatch(/\/400k\/|\/512k\//);
+		});
+
+		it("is read again when AGY carries on by itself: the setting changed before a wake turn shows after it", async () => {
+			const h = harness("normal", { acp: COUNTS, wakeQuietMs: 200 });
+			setGlobal(h, { "agy-harness": "512k" });
+			await finished(h, "one");
+			await finished(h, "[wake] go");
+			expect(row()).toContain("AGY context: 31k/512k/1.0M");
+			await vi.waitFor(() => expect(h.sent.length).toBeGreaterThan(0), { timeout: 15000 });
+			setGlobal(h, { "agy-harness": "400k" });
+			expect(row(), "not before the wake turn starts").toContain("/512k/");
+			const call = h.sent.at(-1)!;
+			h.append({ type: "custom_message", customType: call.message.customType, content: call.message.content, display: call.message.display });
+			await h.emit("before_agent_start", { messageType: "custom", message: { role: "custom", ...call.message, timestamp: Date.now() } });
+			const stream = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [] }, {});
+			for await (const _ of stream);
+			expect(recordsOf(h, AGY_ACP_WAKE), "it was a wake turn").toHaveLength(1);
+			expect(row()).toContain("AGY context: 31k/400k/1.0M");
+		});
+
+		it("is read again by a model pick into AGY and by a new session", async () => {
+			const h = await savedAt(29270);
+			setGlobal(h, { "agy-harness": "512k" });
+			const next = await reopen(h);
+			expect(row()).toContain("AGY context: 29k/512k/1.0M");
+			setGlobal(next, { "agy-harness": "300k" });
+			await next.select(agyModel("gemini-4-hydrogen"));
+			expect(row(), "a pick between AGY models").toContain("AGY context: 29k/300k/1.0M");
+			setGlobal(next, { "agy-harness": "200k" });
+			await reopen(next);
+			expect(row(), "a new session").toContain("AGY context: 29k/200k/1.0M");
+		});
+
+		it("keeps the global default when the project's settings.json holds only an override", async () => {
+			const h = await savedAt(29270);
+			setGlobal(h, { "agy-harness": "512k" });
+			setProject(h, { "agy-harness/gemini-3.8-flash": "100k" });
+			const next = await reopen(h);
+			expect(row(), "the project's override for this model").toContain("AGY context: 29k/100k/1.0M");
+			await next.select(agyModel("gemini-4-hydrogen"));
+			expect(row(), "the global default for a model the project does not name").toContain("AGY context: 29k/512k/1.0M");
+			setProject(h, { "agy-harness": "64k" });
+			await reopen(next);
+			expect(row(), "a project default beats the global default").toContain("AGY context: 29k/64k/1.0M");
+		});
+
+		it("reads Pi's own agent dir (PI_CODING_AGENT_DIR) when none is injected, never Tom's real settings", async () => {
+			const dir = mkdtempSync(join(roots!, "pi-agent-dir-")), seen = process.env.PI_CODING_AGENT_DIR;
+			writeFileSync(join(dir, "settings.json"), JSON.stringify({ agyCompactAt: { "agy-harness": "123k" } }));
+			process.env.PI_CODING_AGENT_DIR = dir;
+			try {
+				const h = await savedAt(29270);
+				await reload(h);
+				const next = harness("normal", { root: h.root, acp: COUNTS, agentDir: undefined });
+				await next.ready;
+				expect(row()).toContain("AGY context: 29k/123k/1.0M");
+			}
+			finally { if (seen === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = seen; }
+		});
+	});
+
 	describe("composed footer", () => {
 		const ageStart = () => {
 			const handlers = new Map<string, (...args: any[]) => any>();
@@ -5338,6 +5578,85 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 			handlers.get("session_start")!({}, ctx);
 			return () => handlers.get("session_shutdown")?.({}, ctx);
 		};
+
+		// Which extension wraps Pi's footer last decides what the age cue does with a long row. Each case starts from Pi's own footer: A21.12-7's test and `unpatchFooterComponent` leave a stale registry that would make every case build the same order.
+		const footerAt = async (agyOver: boolean, used: number, modelId: string, level: string, width: number, point = true, usage = false) => {
+			resetFooter();
+			let stop = agyOver ? ageStart() : () => { }, open: Harness | undefined;
+			try {
+				const h = await savedAt(used);
+				setGlobal(h, point ? { "agy-harness": "512k" } : undefined);
+				open = await reopen(h);
+				if (!agyOver) stop = ageStart();
+				const registry = (FooterComponent.prototype as any)[FOOTER_REGISTRY];
+				expect(registry, "AGY's hook is installed").toBeTruthy();
+				if (agyOver) {
+					expect(FooterComponent.prototype.render, "AGY's hook is the outermost render").toBe(registry.installedRender);
+					expect(registry.originalRender, "with the status line's render inside it").not.toBe(PI_FOOTER_RENDER);
+				}
+				else {
+					expect(FooterComponent.prototype.render, "the status line is the outermost render").not.toBe(registry.installedRender);
+					expect(registry.originalRender, "with Pi's own render inside AGY's hook").toBe(PI_FOOTER_RENDER);
+				}
+				return stripTerminalSequences(piFooter(AGY_PROVIDER, modelId, level, usage).render(width)[1]);
+			}
+			finally { await open?.close(); stop(); resetFooter(); }
+		};
+
+		it.each([[true, "AGY's hook over the status line"], [false, "the status line over AGY's hook"]])("compact point row: keeps the cue at 80 columns for gemini-4-hydrogen • low, with %j (%s)", async (agyOver) => {
+			const plain = await footerAt(agyOver, 29270, "gemini-4-hydrogen", "low", 80);
+			expect(plain).toMatch(/^💬 2m \| AGY context: 29k\/512k\/1\.0M +\(agy-harness\) gemini-4-hydrogen • low$/);
+			expect(visibleWidth(plain), "exactly 80 columns").toBe(80);
+		});
+
+		const orders = [[true, "AGY's hook over the status line"], [false, "the status line over AGY's hook"]] as const;
+		const CUE = "💬 2m \\| ", LABEL = "\\(agy-harness\\) ", LONG = "gemini-pro-orchestrator-neon • medium";
+
+		// Too long a row gives up room in Tom's order: the model text's `(agy-harness) ` label, then the age cue, and only then the end of the model text.
+		it.each(orders)("compact point row: at 80 columns with 530k and the longest model, the label drops and the cue stays, and the model text ends at column 80, with %j (%s)", async (agyOver) => {
+			const plain = await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 80);
+			expect(plain).toMatch(new RegExp(`^${CUE}AGY context: 530k/512k/1\\.0M +${LONG}$`));
+			expect(visibleWidth(plain), "exactly 80 columns").toBe(80);
+			expect(await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 120)).toMatch(new RegExp(`^${CUE}AGY context: 530k/512k/1\\.0M +${LABEL}${LONG}$`));
+		});
+
+		it.each(orders)("compact point row: at 60 columns with 530k and the longest model, the label and the cue both drop before the model text is cut, with %j (%s)", async (agyOver) => {
+			const plain = await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 60);
+			expect(plain).toMatch(/^AGY context: 530k\/512k\/1\.0M +gemini-pro-orchestrator-neon/);
+			expect(plain).not.toMatch(/💬|agy-harness/);
+			expect(plain, "only now is the model text cut").not.toMatch(/medium$/);
+			expect(visibleWidth(plain)).toBe(60);
+		});
+
+		it.each(orders)("compact point row: with no compact point set, a long row follows the same order, with %j (%s)", async (agyOver) => {
+			const at80 = await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 80, false);
+			expect(at80, "label dropped, cue kept").toMatch(new RegExp(`^${CUE}AGY context: 530k/1\\.0M +${LONG}$`));
+			expect(visibleWidth(at80)).toBe(80);
+			const at64 = await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 64, false);
+			expect(at64, "label and cue dropped, model whole").toMatch(new RegExp(`^AGY context: 530k/1\\.0M +${LONG}$`));
+			expect(visibleWidth(at64)).toBe(64);
+		});
+
+		// Pi's own row, with the session's token numbers, is already cut against them before AGY's hook runs unless the hook lays the row out wide first. 30 of 40 real AGY messages carry usage.
+		it.each(orders)("compact point row: with usage in the chat, hydrogen keeps its label and the cue at 80 and 90 columns, with %j (%s)", async (agyOver) => {
+			for (const width of [80, 90]) {
+				const plain = await footerAt(agyOver, 29270, "gemini-4-hydrogen", "low", width, true, true);
+				expect(plain, `${width} columns`).toMatch(/^💬 2m \| AGY context: 29k\/512k\/1\.0M +\(agy-harness\) gemini-4-hydrogen • low$/);
+				expect(plain).not.toMatch(/\| {2,}\S/);
+				expect(visibleWidth(plain)).toBe(width);
+			}
+		});
+
+		it.each(orders)("compact point row: with usage in the chat, a too-long row gives up its label, then the cue, before the model is cut, with %j (%s)", async (agyOver) => {
+			const at70 = await footerAt(agyOver, 29270, "gemini-4-hydrogen", "low", 70, true, true);
+			expect(at70, "label dropped, cue kept, model whole").toMatch(/^💬 2m \| AGY context: 29k\/512k\/1\.0M +gemini-4-hydrogen • low$/);
+			expect(visibleWidth(at70)).toBe(70);
+			const at56 = await footerAt(agyOver, 29270, "gemini-4-hydrogen", "low", 56, true, true);
+			expect(at56, "label and cue dropped, model whole").toMatch(/^AGY context: 29k\/512k\/1\.0M +gemini-4-hydrogen • low$/);
+			expect(visibleWidth(at56)).toBe(56);
+			const long = await footerAt(agyOver, 530000, "gemini-pro-orchestrator-neon", "medium", 80, true, true);
+			expect(long, "the longest model at 80 columns, with usage").toMatch(/^💬 2m \| AGY context: 530k\/512k\/1\.0M +gemini-pro-orchestrator-neon • medium$/);
+		});
 
 		it("keeps the cue in front, hides Pi's numbers, ends with the model, fills the width and adds no color, at 80 and 120 columns", async () => {
 			unpatchFooterComponent();
