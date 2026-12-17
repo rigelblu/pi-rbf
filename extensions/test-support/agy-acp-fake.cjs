@@ -183,7 +183,7 @@ module.exports = function run(cfg) {
 			else if (countsOn && !turn.noCount) void countAfterTurn(sid);
 		};
 		// pi-21.9: AGY 1.5.32's `invoke_subagent` frames (probe 2026-12-16): one `tool_call` carrying Prompt, Role and TypeName, and its `completed` update 18 ms later, which is the dispatch and not the result.
-		const subagentCall = (toolCallId, rawInput, name = "invoke_subagent") => notify(sid, { sessionUpdate: "tool_call", toolCallId, name, kind: "other", title: "Run " + name, status: "in_progress", rawInput });
+		const subagentCall = (toolCallId, rawInput, name = "invoke_subagent", status = "in_progress") => notify(sid, { sessionUpdate: "tool_call", toolCallId, name, kind: "other", title: "Run " + name, status, rawInput });
 		const subagentUpdate = (toolCallId, status, name = "invoke_subagent") => notify(sid, { sessionUpdate: "tool_call_update", toolCallId, name, kind: "other", title: "Run " + name, status });
 		const FILE_READER = { Prompt: "Read the file code.txt and report the code word in it.", Role: "File Reader", TypeName: "research" };
 		const VERSION_CHECKER = { Prompt: "Read package.json and report the version field.", Role: "Version Checker", TypeName: "research" };
@@ -233,6 +233,13 @@ module.exports = function run(cfg) {
 					return end();
 				}
 				case "subagent-maxtokens": subagentCall("call_sub_1", FILE_READER); await sleep(18); subagentUpdate("call_sub_1", "completed"); chunk("cut off"); return end("max_tokens");
+				// A subagent call AGY holds for Tom's approval: `pending`, and no update until the release file appears.
+				case "subagent-pending": {
+					subagentCall("call_sub_1", FILE_READER, "invoke_subagent", "pending");
+					while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+					if (turn.settled) return;
+					subagentUpdate("call_sub_1", "completed"); chunk("Approved."); return end();
+				}
 				case "subagent-failed": subagentCall("call_sub_1", FILE_READER); await sleep(18); subagentUpdate("call_sub_1", "failed"); chunk("No subagent started."); return end();
 				// The shapes AGY might send one day: a string, an array, a number in place of a name, and another tool whose name only starts like the subagent's.
 				case "subagent-odd":

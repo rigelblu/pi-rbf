@@ -6697,3 +6697,37 @@ describe("pi-21.9 list", { timeout: 60000 }, () => {
 		await list;
 	});
 });
+
+describe("pi-21.9 row", { timeout: 40000 }, () => {
+	const plain = { fg: (_role: string, text: string) => text } as any;
+	const liveLines = (h: Harness) => (h.ctx.ui.setWidget as ReturnType<typeof vi.fn>).mock.calls.filter((c: any[]) => c[0] === "rbf-agy-activity").map((c: any[]) => c[1]?.[0]);
+	const rowOf = (h: Harness) => {
+		const call = (h.pi.registerEntryRenderer as ReturnType<typeof vi.fn>).mock.calls.find((c: any[]) => c[0] === AGY_ACP_ACTIVITY)!;
+		const [entry] = recordsOf(h, AGY_ACP_ACTIVITY).filter(e => (e.data as any).name === "invoke_subagent");
+		initTheme();
+		return (call[1] as (e: any, o: { expanded: boolean }, t: any) => { render(width: number): string[] })(entry, { expanded: false }, plain).render(80);
+	};
+
+	it("names the subagent on the live line while it starts, and the saved row says sent with the name", async () => {
+		const h = harness("normal", { acp: "" });
+		const turn = run(h, "[subagent-hold] go");
+		await waitWorking(h, 1);
+		expect(liveLines(h)).toContain("Subagent · File Reader (research) · starting");
+		releaseTurn(h);
+		const { message } = await turn;
+		await h.persist(message);
+		await vi.waitFor(() => expect(recordsOf(h, AGY_ACP_ACTIVITY).some(e => (e.data as any).name === "invoke_subagent")).toBe(true));
+		const row = rowOf(h);
+		expect(row[0]).toMatch(/^AGY subagent · step \d+ · sent$/);
+		expect(row[1]).toBe("  Subagent: File Reader (research)");
+		expect(row.at(-1)).toBe("  Subagent outcome: unknown");
+	});
+
+	it("says `waiting for approval` on the live line while AGY holds the subagent call for Tom", async () => {
+		const h = harness("normal", { acp: "" });
+		const turn = run(h, "[subagent-pending] go");
+		await vi.waitFor(() => expect(liveLines(h)).toContain("Subagent · File Reader (research) · waiting for approval"), { timeout: 5000 });
+		releaseTurn(h);
+		await turn;
+	});
+});
