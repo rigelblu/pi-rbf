@@ -327,7 +327,7 @@ describe("pi-21.3 ACP mapping", () => {
 		}
 	});
 
-	it.each(["read_file", "invoke_subagent"])("renders non-command tool %s with Tool and Parameters in both collapsed and expanded views", toolName => {
+	it.each(["read_file", "search_files"])("renders non-command tool %s with Tool and Parameters in both collapsed and expanded views", toolName => {
 		const data = captureAgyAcpActivity(acpInput({
 			name: toolName,
 			kind: "read",
@@ -384,4 +384,69 @@ describe("pi-21.3 ACP mapping", () => {
 		}
 	});
 
+});
+
+describe("pi-21.9 row", () => {
+	const plain = { fg: (_role: string, text: string) => text } as any;
+	const FILE_READER = { Prompt: "Read extensions/README.md and report its first heading.", Role: "File Reader", TypeName: "research" };
+	const record = (overrides: Partial<AgyAcpActivityInput> = {}, sequence = 3) => ({ ...captureAgyAcpActivity({ piSessionId: "pi-1", inputEntryId: "input-1", acpSessionId: "acp-1", toolCallId: "tc-1", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", state: "completed", parameters: FILE_READER, ...overrides }, newAgyActivityBudget()).data, sequence });
+	const draw = (data: unknown, expanded = false) => renderAgyAcpActivity(data, expanded, plain, "ctrl+o to expand").render(80);
+
+	it("names the subagent in a saved row: `sent`, the Subagent line in place of Tool, and `Subagent outcome: unknown`", () => {
+		expect(draw(record())).toEqual([
+			"AGY subagent · step 3 · sent",
+			"  Subagent: File Reader (research)",
+			'  Parameters: {"Prompt":"Read extensions/README.md and report its first',
+			"  Output: not reported",
+			"    ... (ctrl+o to expand)",
+			"  Subagent outcome: unknown",
+		]);
+		expect(draw(record(), true).join("\n")).toContain("Historical report; current subagent state is unknown.");
+	});
+
+	it("keeps the state label for a failed call, and for a call rejected by Tom or by Pi", () => {
+		expect(draw(record({ state: "failed" }))).toEqual([
+			"AGY subagent · step 3 · reported ERROR",
+			"  Subagent: File Reader (research)",
+			'  Parameters: {"Prompt":"Read extensions/README.md and report its first',
+			"  Output: not reported",
+			"  Error details: not reported",
+			"    ... (ctrl+o to expand)",
+			"  Subagent outcome: unknown",
+		]);
+		expect(draw(record({ state: "failed", approval: { reply: "reject_once", reason: "user" } }))[0]).toBe("AGY subagent · step 3 · rejected by you");
+		expect(draw(record({ state: "failed", approval: { reply: "reject_once", reason: "turn-stopped" } }))[0]).toBe("AGY subagent · step 3 · rejected by Pi");
+	});
+
+	it("says `name not recorded` for parameters that were cut, never a name read from the cut text", () => {
+		const cut = record({ parameters: { Prompt: "Review every file under extensions/ and " + "x".repeat(80 * 1024), Role: "File Reader", TypeName: "research" } });
+		expect(cut.parameters?.encoding).toBe("json-prefix");
+		expect(draw(cut)).toEqual([
+			"AGY subagent · step 3 · sent",
+			"  Subagent: name not recorded",
+			'  Parameters (JSON prefix): {"Prompt":"Review every file under extensions/ and',
+			"  Recorded output is incomplete.",
+			"  Output: not reported",
+			"    ... (ctrl+o to expand)",
+			"  Subagent outcome: unknown",
+		]);
+	});
+
+	it("says `Unnamed subagent` when AGY sent no parameters, and when they name nothing", () => {
+		expect(draw(record({ parameters: undefined }))[1]).toBe("  Subagent: Unnamed subagent");
+		expect(draw(record({ parameters: { Prompt: "x" } }))[1]).toBe("  Subagent: Unnamed subagent");
+		expect(draw(record({ parameters: { Role: "Evil\x1b]0;pwned\x07", TypeName: "t" } }))[1]).toBe("  Subagent: Evil (t)");
+	});
+
+	it("draws every other tool exactly as before", () => {
+		expect(draw(record({ name: "read_file", parameters: { Path: "a.txt" }, output: "hello" }, 1))).toEqual([
+			"AGY tool · step 1 · reported DONE",
+			"  Tool: read_file",
+			'  Parameters: {"Path":"a.txt"}',
+			"  Output:",
+			"    hello",
+			"  Tool outcome: unknown",
+		]);
+		expect(draw(record({ name: "run_command", command: "ls -1", parameters: { CommandLine: "ls -1" }, output: "a.txt", exitCode: 0 }, 2))[0]).toBe("AGY command · step 2 · reported DONE");
+	});
 });

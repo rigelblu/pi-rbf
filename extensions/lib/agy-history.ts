@@ -2,6 +2,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
 import { sanitizeDisplayText } from "./agy-native.js";
+import { AGY_SUBAGENT_TOOL, subagentName } from "./agy-subagents.js";
 
 export const AGY_ACP_ACTIVITY = "rbf-agy-acp-activity/v1";
 export const AGY_HISTORY_FAILURE = "AGY activity could not be saved. History may be incomplete.";
@@ -231,6 +232,7 @@ interface AgyActivityRenderView {
 	stepIndex: number;
 	stateLabel: string;
 	isError: boolean;
+	subagent?: string;
 	childId?: string;
 	command?: CapturedText;
 	parameters?: CapturedText & { encoding: "json" | "json-prefix" };
@@ -255,9 +257,11 @@ function drawAgyActivity(view: AgyActivityRenderView | undefined, expanded: bool
 				hidden ||= rows.length > max;
 				lines.push(...rows.slice(0, max).map(row => theme.fg(role, row)));
 			};
-			add(`AGY ${command ? "command" : "tool"} · step ${view.stepIndex} · ${view.stateLabel}`, view.isError ? "error" : "toolTitle");
+			const noun = view.subagent !== undefined ? "subagent" : command ? "command" : "tool";
+			add(`AGY ${noun} · step ${view.stepIndex} · ${view.stateLabel}`, view.isError ? "error" : "toolTitle");
 			if (view.childId !== undefined) add(`  Child: ${view.childId}`, "muted");
 			if (command) add(`  Command: ${view.command ? view.command.text : "not reported"}`, "toolOutput", expanded ? Infinity : 1);
+			else if (view.subagent !== undefined) add(`  Subagent: ${view.subagent}`, "toolTitle");
 			else add(`  Tool: ${view.toolName}`, "toolTitle");
 			if (expanded || !command) add(`  Parameters${view.parameters?.encoding === "json-prefix" ? " (JSON prefix)" : ""}: ${view.parameters ? view.parameters.text : "not reported"}`, "toolOutput", expanded ? Infinity : 1);
 			if (Object.values(view.omittedFields).some(t => t !== undefined && t.omittedBytes > 0)) add("  Recorded output is incomplete.", "warning");
@@ -278,7 +282,7 @@ function drawAgyActivity(view: AgyActivityRenderView | undefined, expanded: bool
 			if (view.exitCode !== undefined) add(`  Exit code: ${view.exitCode}`, "toolOutput", expanded ? Infinity : 1);
 			if (expanded) for (const [name, field] of Object.entries(view.omittedFields)) if (field?.omittedBytes) add(`  ${name}: ${Buffer.byteLength(field.text)} bytes retained; ${field.omittedBytes} bytes omitted (capture limit).`, "dim");
 			if (!expanded && hidden) lines.push(...wrapTextWithAnsi(`    ... (${hint ?? keyHint("app.tools.expand", "to expand")})`, width).map(line => truncateToWidth(line, width, "")));
-			add(`  ${command ? "Command" : "Tool"} outcome: unknown`, "muted");
+			add(`  ${command ? "Command" : view.subagent !== undefined ? "Subagent" : "Tool"} outcome: unknown`, "muted");
 			if (expanded) for (const line of view.footerLines) add(line, "dim");
 			return lines;
 		},
@@ -295,14 +299,25 @@ function acpActivityState(data: AgyAcpActivityObservation): { stateLabel: string
 	return { stateLabel: "reported ERROR", isError: true };
 }
 
+/** The name a saved subagent row shows. A cut copy of the parameters is never parsed: AGY sends `Prompt` first, so a cut drops the name and a guess would show a wrong one. */
+function savedSubagentName(parameters: AgyAcpActivityObservation["parameters"]): string {
+	if (!parameters) return subagentName(undefined);
+	if (parameters.encoding !== "json") return "name not recorded";
+	try { return subagentName(JSON.parse(parameters.text)); }
+	catch { return "name not recorded"; }
+}
+
 export function renderAgyAcpActivity(value: unknown, expanded: boolean, theme: Theme, hint?: string): Component {
 	const validated = parseAgyAcpActivity(value);
 	const data = validated ? structuredClone(validated) : undefined;
 	const command = data?.name === "run_command";
+	// A subagent call completes 18 ms after it is sent, and that says nothing of the subagent, so the row says `sent` where other tools say `reported DONE`.
+	const subagent = data?.name === AGY_SUBAGENT_TOOL;
 	return drawAgyActivity(data ? {
 		toolName: data.name,
 		stepIndex: data.sequence,
 		...acpActivityState(data),
+		...(subagent ? { subagent: savedSubagentName(data.parameters), ...(data.state === "completed" ? { stateLabel: "sent" } : {}) } : {}),
 		command: data.command,
 		parameters: data.parameters,
 		output: data.output,
@@ -311,7 +326,7 @@ export function renderAgyAcpActivity(value: unknown, expanded: boolean, theme: T
 		footerLines: [
 			`  ACP session: ${data.acpSessionId} · tool call ${data.toolCallId}`,
 			`  Pi input: ${data.inputEntryId} · report ${data.sequence}`,
-			`  Historical report; current ${command ? "command" : "tool"} state is unknown.`,
+			`  Historical report; current ${command ? "command" : subagent ? "subagent" : "tool"} state is unknown.`,
 		],
 	} : undefined, expanded, theme, hint);
 }
