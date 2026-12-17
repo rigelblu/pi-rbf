@@ -834,7 +834,7 @@ Local Pi provider extension that lets you use Google Antigravity (AGY) as the `a
 
 Pi sends AGY the text you type and the images you attach. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
 
-The implementation consists of eleven files:
+The implementation consists of twelve files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
 - `extensions/lib/agy-acp.ts` — the JSON-RPC client over the child's stdin and stdout: frames, size limits, requests and notifications
 - `extensions/lib/agy-acp-session.ts` — the AGY session owner: open or resume a session, set and confirm model and effort, send one prompt, cancel, wake-ups, the stop sequence, and the user-facing messages
@@ -845,6 +845,7 @@ The implementation consists of eleven files:
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
 - `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, and the sanitizer that cleans every piece of AGY text before it is drawn or saved
 - `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command, its output or an image
+- `extensions/lib/agy-subagents.ts` — the subagent list: what each `invoke_subagent` call AGY sends records, how its status settles, the list's text, and the footer label's mouse pointer
 - `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
 
 ## 🟠⋯ Capabilities & Behavior
@@ -928,6 +929,15 @@ The implementation consists of eleven files:
 - **After a rollback to v0.33.4,** a chat that sent an image asks for `/new`: v0.33.4 doesn't know a saved message can hold an image, so it refuses with `AGY history no longer matches this Pi branch. Your message was not sent. Use /new to start a new conversation.` A chat with no image carries on as before.
 - **A save that failed:** if a record can't be confirmed on disk, Pi warns `AGY recovery checkpoint could not be confirmed. The answer is visible, but recovery may be unavailable after restart.`
 
+### 🟣⋯ AGY Subagents
+- **The footer shows them.** Once AGY has sent a subagent in this chat, the footer's second row adds `· agents (<n> working)` after the context text while any subagent works, and plain `· agents` once none does. It is hidden until AGY sends the first one, and it shows only while the chat is on an AGY model: under another model the footer has no `agents`, but `/agents-agy` still opens the list.
+- **The list.** Click `agents`, or run `/agents-agy`, to open a read-only list: the newest subagent first, each with its name (`Role (TypeName)`), status, the time Pi saw AGY send it, and its task. Up and Down scroll, PgUp and PgDn page, Home and End jump, Esc or Enter close it. It holds the last 128; `Older subagents not shown` closes a longer one. It starts empty in a new or reopened chat, as `No subagents since this chat opened.`, and lasts while Pi runs.
+- **While AGY's dialog is open** (an approval or a question), the list won't open and Pi says `Finish AGY's dialog before opening the subagent list.`
+- **Status.** `Working` lasts until the AGY turn that sent the subagent ends, because AGY sends nothing when one subagent finishes. Then it reads `Finished` (AGY ended the turn), `Stopped` (AGY or Pi confirmed a stop) or `Not reported` (nothing said how the turn ended, as after a quiet wake-up or a stop Pi couldn't verify). Once settled, a status never changes.
+- **Not shown:** anything from inside a subagent. Only the call AGY sends is recorded; Pi reads no subagent's own transcript.
+- **The transcript row.** A saved subagent call reads `AGY subagent · step <n> · sent` with `Subagent: <name>`, and the live line above the editor names it, `Subagent · <name> · starting` or `Subagent · <name> · waiting for approval`. AGY marks the call done within milliseconds of sending it, so you see that line only while AGY waits for your approval; the subagent itself keeps working after it.
+- **A too-long footer row** drops the `(agy-harness) ` label first. While a subagent works it then drops the `💬` cue, then `· agents (<n> working)`, so the label outlasts the cue. Once none is working, plain `· agents` goes before the `💬` cue. After those, the model text is cut. A row with no subagent is unchanged.
+
 ### 🟣⋯ Context and Stop Disclosures
 - **Usage truth:** the footer's second row shows `AGY context: <tokens>/<capacity>`, AGY's own count out of the model's raw capacity, like `AGY context: 30k/1.0M`. It shows `AGY context: unknown` when Pi has no count for the chat. Pi does not price AGY usage. On a narrow terminal a row too long for the context text and the model text gives up room in this order: the `(agy-harness) ` label in front of the model, then the `💬 <age> | ` cue, then the end of the model text.
 - **What the count means:** it is everything AGY holds for the chat, its own instructions and tools included, which is what an effort change makes AGY read again. It follows AGY's latest count while the chat runs in this Pi session. A reopened chat shows the count saved with the turn Pi would resume from, before you send anything, and the next message brings the live count back. It reads `unknown` before the first AGY turn, when Pi would not resume the chat (a cut-off turn, another model's answer after it, a later turn on another branch, AGY's settings file changed or unreadable), for a chat saved before this release, and once the chat has ended in this Pi session (after `/tree`, after picking a non-AGY model, or when AGY's process was lost).
@@ -947,28 +957,28 @@ The implementation consists of eleven files:
 ## 🟠⋯ Installation & Rollback
 
 ### 🟣⋯ Global Installation
-Install from the checkout this README came with. All eleven files must match each other.
+Install from the checkout this README came with. All twelve files must match each other.
 
 1. Finish or stop any active AGY turn in Pi, so no AGY child process is running.
 2. Back up any installed copies in `~/.pi/agent/extensions/`. `cp -n` never overwrites a backup, so a second install keeps the first backup:
    ```bash
    EXT=~/.pi/agent/extensions
    mkdir -p "$EXT/lib"
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
    ```
-3. Copy the eleven files into place and check each one:
+3. Copy the twelve files into place and check each one:
    ```bash
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
    ```
    Run it from the repo root, in the same shell as step 2. Every line must start with `ok`.
 4. Fully restart Pi.
 
 ### 🟣⋯ Rollback
-1. Remove ten of the eleven files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
+1. Remove eleven of the twelve files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
    ```bash
    EXT=~/.pi/agent/extensions
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
    ```
 2. Fully restart Pi. Your saved messages stay readable. This puts Pi back to having no AGY provider, so nothing can send a message into a chat that started on ACP.
 
