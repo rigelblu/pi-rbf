@@ -180,7 +180,8 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	const state = { busy: false };
 	const ctx: any = { mode: opts.mode ?? 'tui', hasUI: true, isIdle: () => !state.busy, cwd: opts.cwd ?? root, sessionManager: sm, model, ui: { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; } } };
 	const append = (value: any) => { const entry = { id: `e${++seq}`, parentId: sm.getLeafId(), ...value }; entries.push(entry); appendFileSync(sessionFile, JSON.stringify(entry) + "\n"); return entry; };
-	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); }, sendUserMessage: (text: string, options: any) => { userMessages.push({ text, options }); } };
+	const commands = new Map<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }>();
+	const pi: any = { on: (name: string, fn: Function) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerCommand: (name: string, def: any) => commands.set(name, def), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: () => opts.policy, appendEntry: (type: string, data: any) => append({ type: 'custom', customType: type, data }), registerProvider: (_id: string, value: any) => registration = value, sendMessage: (message: any, options: any) => { sent.push({ message, options }); }, sendUserMessage: (text: string, options: any) => { userMessages.push({ text, options }); } };
 	createRbfAgy({ executable: opts.executable ?? exe, agentDir: "agentDir" in opts ? opts.agentDir : join(root, "agent-dir"), piVersion: opts.piVersion ?? '1.4.0', argv: opts.argv ?? [], seal: opts.seal ?? {}, trace: opts.trace, presentApproval: opts.presentApproval, presentQuestion: opts.presentQuestion, approvalReviewTimeoutMs: opts.approvalReviewTimeoutMs, cancelGraceMs: opts.cancelGraceMs, wakeQuietMs: opts.wakeQuietMs, wakeAttachMs: opts.wakeAttachMs, subagents })(pi);
 	const emit = async (name: string, event: any = {}) => {
 		let out: any;
@@ -191,7 +192,7 @@ else require(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fa
 	opts.beforeStart?.(entries);
 	const ready = emit('session_start');
 	const h = {
-		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor, subagents,
+		root, entries, ctx, pi, registration, emit, ready, full, append, sent, state, userMessages, editor, subagents, commands,
 		logs: () => {
 			try {
 				return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
@@ -6502,5 +6503,197 @@ describe("pi-21.9 click", { timeout: 60000 }, () => {
 			expect(m.open).not.toHaveBeenCalled();
 		}
 		finally { m.stop(); }
+	});
+});
+
+describe("pi-21.9 list", { timeout: 60000 }, () => {
+	const owner = {}, at = new Date(2026, 11, 17, 21, 47, 3).getTime();
+	const FILE_READER = { Role: "File Reader", TypeName: "research", Prompt: "Read extensions/README.md and report its first heading." };
+	const VERSION_CHECKER = { Role: "Version Checker", TypeName: "research", Prompt: "Read package.json and report the version field." };
+	const plainTheme = { fg: (role: string, text: string) => role === "dim" ? `<dim>${text}</dim>` : text } as any;
+	const HINT = "↑↓ scroll · PgUp/PgDn page · Home/End · Esc/Enter close";
+	/** Pi's overlay host as a stand-in: the list's factory is called with a TUI that counts redraws, and its promise settles when the list calls `done`. */
+	function overlay(h: Harness) {
+		const shown: { render(width: number): string[]; handleInput(data: string): void; dispose(): void; requests: ReturnType<typeof vi.fn>; options: any }[] = [];
+		h.ctx.ui.custom = vi.fn((factory: any, options: any) => new Promise<void>(resolve => {
+			const requests = vi.fn(), component = factory({ requestRender: requests }, plainTheme, {}, resolve);
+			shown.push(Object.assign(component, { requests, options }));
+		}));
+		return { shown, current: () => shown.at(-1)!, opened: () => (h.ctx.ui.custom as any).mock.calls.length as number };
+	}
+	const command = (h: Harness) => h.commands.get("agents-agy")!;
+	const KEYS = { up: "\x1b[A", down: "\x1b[B", pageUp: "\x1b[5~", pageDown: "\x1b[6~", home: "\x1b[H", end: "\x1b[F", esc: "\x1b", enter: "\r" };
+
+	it("registers /agents-agy with its description", () => {
+		const h = harness("normal", { acp: "" });
+		expect(command(h).description).toBe("See AGY's subagents in this chat: names, statuses and tasks");
+	});
+
+	it("opens, newest first under the header, with each subagent's name, status, sent time and task, and the keys line last in dim", async () => {
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		await h.ready;
+		h.subagents.sent("a", FILE_READER, at, owner, 0);
+		h.subagents.sent("b", VERSION_CHECKER, at + 1000, owner, 0);
+		const open = command(h).handler("", h.ctx);
+		await vi.waitFor(() => expect(host.opened()).toBe(1));
+		expect(host.current().options).toEqual({ overlay: true, overlayOptions: { width: "100%", maxHeight: "80%" } });
+		expect(host.current().render(80)).toEqual([
+			"AGY subagents · since this chat opened",
+			"2. Version Checker (research) · Working",
+			"   Sent 21:47:04",
+			"   Read package.json and report the version field.",
+			"1. File Reader (research) · Working",
+			"   Sent 21:47:03",
+			"   Read extensions/README.md and report its first heading.",
+			`<dim>${HINT}</dim>`,
+		]);
+		host.current().handleInput(KEYS.esc);
+		await open;
+	});
+
+	it("shows a subagent sent while it is open at the top, in view, and redraws a status that changes", async () => {
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		await h.ready;
+		h.subagents.sent("a", FILE_READER, at, owner, 0);
+		const open = command(h).handler("", h.ctx);
+		await vi.waitFor(() => expect(host.opened()).toBe(1));
+		const requests = host.current().requests;
+		h.subagents.sent("b", VERSION_CHECKER, at + 1000, owner, 0);
+		expect(requests).toHaveBeenCalledTimes(1);
+		expect(host.current().render(80).slice(0, 3)).toEqual(["AGY subagents · since this chat opened", "2. Version Checker (research) · Working", "   Sent 21:47:04"]);
+		h.subagents.turnEnded("finished", owner);
+		expect(requests).toHaveBeenCalledTimes(2);
+		expect(host.current().render(80).filter(l => /^\d+\. /.test(l))).toEqual(["2. Version Checker (research) · Finished", "1. File Reader (research) · Finished"]);
+		host.current().handleInput(KEYS.enter);
+		await open;
+	});
+
+	it("says there are none, in any chat model", async () => {
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		await h.ready;
+		await h.select({ ...h.ctx.model, id: "claude-opus-5-5", provider: "anthropic" });
+		const open = command(h).handler("", h.ctx);
+		await vi.waitFor(() => expect(host.opened()).toBe(1));
+		expect(host.current().render(80)).toEqual(["AGY subagents · since this chat opened", "No subagents since this chat opened.", `<dim>${HINT}</dim>`]);
+		host.current().handleInput(KEYS.esc);
+		await open;
+	});
+
+	it("keeps the list for another model, and a second command while it is open opens nothing new", async () => {
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		await h.ready;
+		h.subagents.sent("a", FILE_READER, at, owner, 0);
+		await h.select({ ...h.ctx.model, id: "claude-opus-5-5", provider: "anthropic" });
+		const open = command(h).handler("", h.ctx);
+		await vi.waitFor(() => expect(host.opened()).toBe(1));
+		expect(host.current().render(80).join("\n")).toContain("1. File Reader (research) · Working");
+		await command(h).handler("", h.ctx);
+		expect(host.opened()).toBe(1);
+		host.current().handleInput(KEYS.esc);
+		await open;
+	});
+
+	it("scrolls with Up, Down, PageUp, PageDown, Home and End, and closes on Esc and on Enter, with the editor's draft untouched", async () => {
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		await h.ready;
+		for (let i = 0; i < 12; i++) h.subagents.sent(`id${i}`, { Role: `R${i}`, Prompt: "task" }, at + i * 1000, owner, 0);
+		h.editor.text = "Draft stays here";
+		const rows = process.stdout.rows;
+		(process.stdout as any).rows = 24;
+		try {
+			const open = command(h).handler("", h.ctx);
+			await vi.waitFor(() => expect(host.opened()).toBe(1));
+			const view = () => host.current().render(80);
+			const first = () => view()[0];
+			expect(view()).toHaveLength(19);
+			expect(first()).toBe("AGY subagents · since this chat opened");
+			host.current().handleInput(KEYS.down);
+			expect(first()).toBe("12. R11 · Working");
+			host.current().handleInput(KEYS.up);
+			expect(first()).toBe("AGY subagents · since this chat opened");
+			host.current().handleInput(KEYS.pageDown);
+			expect(first()).not.toBe("AGY subagents · since this chat opened");
+			const afterPage = first();
+			host.current().handleInput(KEYS.end);
+			expect(view().at(-2), "the oldest row's task, at the end").toBe("   task");
+			expect(view().at(-1)).toBe(`<dim>${HINT}</dim>`);
+			host.current().handleInput(KEYS.pageUp);
+			expect(first()).not.toBe(afterPage);
+			host.current().handleInput(KEYS.home);
+			expect(first()).toBe("AGY subagents · since this chat opened");
+			host.current().handleInput(KEYS.esc);
+			await open;
+			expect(h.editor.text).toBe("Draft stays here");
+			const again = command(h).handler("", h.ctx);
+			await vi.waitFor(() => expect(host.opened()).toBe(2));
+			host.current().handleInput(KEYS.enter);
+			await again;
+		}
+		finally { (process.stdout as any).rows = rows; }
+	});
+
+	it("opens on a click on the label in the real footer, and not on a click beside it", async () => {
+		resetFooter();
+		const h = harness("normal", { acp: "" }), host = overlay(h);
+		try {
+			await h.ready;
+			h.subagents.sent("a", FILE_READER, at, owner, 0);
+			h.subagents.sent("b", VERSION_CHECKER, at + 1000, owner, 0);
+			const footer = usageFooter();
+			const row = stripTerminalSequences(footer.render(120)[1]), col = visibleWidth(row.slice(0, row.indexOf("agents (2 working)")));
+			const mouse = (type: string, x: number) => ({ type, button: "left", x, y: 1, width: 120, height: 2, screenX: x, screenY: 23 });
+			(footer as any).handleMouse(mouse("click", col - 2));
+			expect(host.opened()).toBe(0);
+			(footer as any).handleMouse(mouse("press", col + 5));
+			(footer as any).handleMouse(mouse("click", col + 5));
+			await vi.waitFor(() => expect(host.opened()).toBe(1));
+			expect(host.current().render(80)[1]).toBe("2. Version Checker (research) · Working");
+			host.current().handleInput(KEYS.esc);
+		}
+		finally { resetFooter(); }
+	});
+
+	it("refuses while an AGY approval is open, with the notice and no overlay", async () => {
+		let approve!: (v: "accept") => void, opened = false;
+		const h = harness("normal", { acp: "", presentApproval: () => new Promise(resolve => { opened = true; approve = resolve as any; }) }), host = overlay(h);
+		const turn = run(h, "[perm] go");
+		await vi.waitFor(() => expect(opened).toBe(true), { timeout: 5000 });
+		await command(h).handler("", h.ctx);
+		expect(h.ctx.ui.notify).toHaveBeenCalledWith("Finish AGY's dialog before opening the subagent list.", "warning");
+		expect(host.opened()).toBe(0);
+		approve("accept");
+		await turn;
+	});
+
+	it("refuses while an AGY question is open, with the notice and no overlay", async () => {
+		let answer!: (v: any) => void, opened = false;
+		const presentQuestion = vi.fn<FormPresenter>(() => new Promise(resolve => { opened = true; answer = resolve; }));
+		const h = harness("normal", { acp: "", presentQuestion }), host = overlay(h);
+		const turn = run(h, "[question-one] go");
+		await vi.waitFor(() => expect(opened).toBe(true), { timeout: 5000 });
+		await command(h).handler("", h.ctx);
+		expect(h.ctx.ui.notify).toHaveBeenCalledWith("Finish AGY's dialog before opening the subagent list.", "warning");
+		expect(host.opened()).toBe(0);
+		answer({ kind: "pick", option: 2 });
+		await turn;
+	});
+
+	it("lets an AGY approval open on top of the open list, which stays open beneath it", async () => {
+		let approve!: (v: "accept") => void, opened = false;
+		const h = harness("normal", { acp: "", presentApproval: () => new Promise(resolve => { opened = true; approve = resolve as any; }) }), host = overlay(h);
+		await h.ready;
+		h.subagents.sent("a", FILE_READER, at, owner, 0);
+		let listClosed = false;
+		const list = command(h).handler("", h.ctx).then(() => { listClosed = true; });
+		await vi.waitFor(() => expect(host.opened()).toBe(1));
+		const turn = run(h, "[perm] go");
+		await vi.waitFor(() => expect(opened, "the approval's dialog opens while the list is open").toBe(true), { timeout: 5000 });
+		expect(listClosed).toBe(false);
+		approve("accept");
+		await turn;
+		expect(listClosed, "answering it leaves the list as it was").toBe(false);
+		expect(host.current().render(80).join("\n")).toContain("1. File Reader (research)");
+		host.current().handleInput(KEYS.esc);
+		await list;
 	});
 });
