@@ -104,7 +104,7 @@ import path from "node:path";
 import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, isSendableContent, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
@@ -652,7 +652,49 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try { if (ctx?.mode === "tui") ctx.ui.setStatus("rbf-agy-context-redraw", undefined); }
 			catch { }
 		}
-		subagents.onChange(redrawFooter);
+		let listRender: (() => void) | undefined, listClose: (() => void) | undefined, listOpen: Promise<void> | undefined;
+		subagents.onChange(() => { redrawFooter(); try { listRender?.(); } catch { } });
+		const SUBAGENTS_DIALOG_OPEN = "Finish AGY's dialog before opening the subagent list.";
+		const SUBAGENTS_KEYS = "↑↓ scroll · PgUp/PgDn page · Home/End · Esc/Enter close";
+		/** The read-only subagent list, as an overlay with the keys of `/agents-codex`. It opens at its top, where the newest subagent is. */
+		async function openSubagents(c: ExtensionContext): Promise<void> {
+			ui?.reset();
+			if (c.mode !== "tui" || listOpen) return;
+			if ((acpQueue?.liveCount ?? 0) > 0 || acpQuestionsOpen > 0) { c.ui.notify(SUBAGENTS_DIALOG_OPEN, "warning"); return; }
+			let offset = 0;
+			try {
+				listOpen = c.ui.custom<void>((tui, theme, _keys, done) => {
+					let closed = false;
+					const close = () => { if (!closed) { closed = true; done(); } };
+					listClose = close; listRender = () => tui.requestRender();
+					let page = 10, count = 0;
+					return {
+						render(width: number) {
+							const rows = subagents.lines(width);
+							page = Math.max(1, Math.floor((process.stdout.rows ?? 24) * 0.8) - 1); count = rows.length;
+							offset = Math.max(0, Math.min(offset, count - page));
+							return [...rows.slice(offset, offset + page), theme.fg("dim", truncateToWidth(SUBAGENTS_KEYS, width))];
+						},
+						invalidate() { },
+						handleInput(data: string) {
+							if (matchesKey(data, Key.escape) || matchesKey(data, Key.enter)) { close(); return; }
+							if (matchesKey(data, Key.up)) offset--;
+							else if (matchesKey(data, Key.down)) offset++;
+							else if (matchesKey(data, Key.pageUp)) offset -= page;
+							else if (matchesKey(data, Key.pageDown)) offset += page;
+							else if (matchesKey(data, Key.home)) offset = 0;
+							else if (matchesKey(data, Key.end)) offset = count;
+							tui.requestRender();
+						},
+						dispose: close,
+					};
+				}, { overlay: true, overlayOptions: { width: "100%", maxHeight: "80%" } });
+				await listOpen;
+			}
+			catch { }
+			finally { listClose = listRender = undefined; listOpen = undefined; }
+		}
+		pi.registerCommand("agents-agy", { description: "See AGY's subagents in this chat: names, statuses and tasks", handler: async (_args, c) => openSubagents(c) });
 		/** The count saved with the completion a wake would resume from. Keep this in step with the wake path's `selectAcpRecoveryAnchor(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't resume. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
@@ -696,7 +738,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (ctx?.mode !== "tui")
 				return;
 			if (selected()) {
-				ui ??= installAgyUi(selected, () => (contextDrawn = contextRowText()), { state: () => ({ working: subagents.working(), any: subagents.size > 0 }), theme: () => ctx?.ui.theme, pointer: hostPointer() });
+				ui ??= installAgyUi(selected, () => (contextDrawn = contextRowText()), { state: () => ({ working: subagents.working(), any: subagents.size > 0 }), theme: () => ctx?.ui.theme, pointer: hostPointer(), open: () => { const c = ctx; if (c) void openSubagents(c).catch(() => { }); } });
 				uiInputOff?.();
 				uiInputOff = ctx.ui.onTerminalInput?.(data => { if (ui?.pointerInput(data)) redrawFooter(); return undefined; });
 			}
@@ -1992,6 +2034,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			return { cancel: true };
 		});
 		pi.on("session_shutdown", async (event, c) => {
+			listClose?.();
 			if (event.reason !== "quit") handBackHeldInputs(c, true);
 			dropHeldInputs();
 			await retireAcp();
