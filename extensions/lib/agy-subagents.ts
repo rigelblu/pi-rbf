@@ -36,12 +36,14 @@ export function subagentTask(rawInput: unknown): string {
 	return text ? cut(text, SUBAGENT_LIMITS.task) : SUBAGENTS_NO_TASK;
 }
 
-interface SubagentRow { toolCallId: string; name: string; task: string; sentAt: number; owner: object; status: SubagentStatus }
+interface SubagentRow { toolCallId: string; name: string; task: string; sentAt: number; owner: object; turn: number; status: SubagentStatus }
 const clock = (at: number) => { const d = new Date(at), two = (n: number) => String(n).padStart(2, "0"); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`; };
 
 /**
  * Every subagent AGY sent in this chat since it opened in Pi, newest last. Only this class changes a row's status, and a row that left `working` never changes again.
  * `owner` is the AGY owner whose turn sent it: a turn's end settles only that owner's rows, so an old owner's late shutdown can't settle a new owner's.
+ * `turn` is the number of the AGY turn that sent it, as the owner counts them: a stop reason AGY gave for one turn settles the rows of that turn and the ones before it, never a later turn's. Only `unreported`, and the
+ * stop a verified shutdown makes, may cover every row of the owner.
  */
 export class AgySubagents {
 	private readonly rows = new Map<string, SubagentRow>();
@@ -53,16 +55,17 @@ export class AgySubagents {
 	onChange(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
 	private changed(): void { for (const listener of [...this.listeners]) { try { listener(); } catch { } } }
 
-	sent(toolCallId: string, rawInput: unknown, at: number, owner: object): void {
+	sent(toolCallId: string, rawInput: unknown, at: number, owner: object, turn: number): void {
 		if (this.rows.has(toolCallId)) return;
-		this.rows.set(toolCallId, { toolCallId, name: subagentName(rawInput), task: subagentTask(rawInput), sentAt: at, owner, status: "working" });
+		this.rows.set(toolCallId, { toolCallId, name: subagentName(rawInput), task: subagentTask(rawInput), sentAt: at, owner, turn, status: "working" });
 		if (this.rows.size > SUBAGENT_LIMITS.rows) { this.rows.delete(this.rows.keys().next().value!); this.truncated = true; }
 		this.changed();
 	}
 	failed(toolCallId: string): void { if (this.rows.get(toolCallId)?.status === "working" && this.rows.delete(toolCallId)) this.changed(); }
-	turnEnded(how: SubagentEnd, owner: object): boolean {
+	/** Settles the owner's working rows: all of them, or with `throughTurn` only those sent in that turn or an earlier one. */
+	turnEnded(how: SubagentEnd, owner: object, throughTurn = Infinity): boolean {
 		let moved = false;
-		for (const row of this.rows.values()) if (row.status === "working" && row.owner === owner) { row.status = how; moved = true; }
+		for (const row of this.rows.values()) if (row.status === "working" && row.owner === owner && row.turn <= throughTurn) { row.status = how; moved = true; }
 		if (moved) this.changed();
 		return moved;
 	}

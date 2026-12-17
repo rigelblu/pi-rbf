@@ -166,7 +166,7 @@ describe("pi-21.3 ACP owner: a turn", () => {
 		const f = fake(), owner = await f.open(), seen = collect();
 		const result = await owner.prompt("hello", seen.handlers);
 		expect(seen.text).toEqual(["Hello", " from", " ACP."]);
-		expect(result).toEqual({ stopReason: "end_turn", diverged: false, usage: { input: 4331, output: 60, cacheRead: 48051, cacheWrite: 0, totalTokens: 52442 } });
+		expect(result).toEqual({ stopReason: "end_turn", turn: 0, diverged: false, usage: { input: 4331, output: 60, cacheRead: 48051, cacheWrite: 0, totalTokens: 52442 } });
 		expect(f.received("session/prompt")).toHaveLength(1);
 		expect(f.received("session/prompt")[0].params).toEqual({ sessionId: owner.acpSessionId, prompt: [{ type: "text", text: "hello" }] });
 		expect(owner.state).toBe("idle");
@@ -1129,7 +1129,7 @@ describe("pi-21.3 ACP owner: wake turns", { timeout: 30000 }, () => {
 		const wake = owner.attachWake(seen.handlers, { quietMs: 5000, signal: controller.signal });
 		await vi.waitFor(() => expect(seen.text.length).toBeGreaterThan(2), { timeout: 10000 });
 		controller.abort();
-		expect(await wake).toEqual({ ended: "cancelled", diverged: false });
+		expect(await wake).toMatchObject({ ended: "cancelled", diverged: false });
 		await vi.waitFor(() => expect(f.received("session/cancel")).toHaveLength(1), { timeout: 10000 });
 		expect(owner.state).toBe("idle");
 		await vi.waitFor(() => expect(f.rows().some(r => r.trailingSent)).toBe(true), { timeout: 10000 });
@@ -1297,6 +1297,624 @@ describe("pi-21.15.2 ACP owner: a released turn", { timeout: 30000 }, () => {
 		await expect(shown).rejects.toBeInstanceOf(AcpCancelTimeoutError);
 		expect((await owner.close()).classification).not.toBe("clean");
 	});
+	it("pi-21.9: Esc already pressed when the next message reaches a released wake with no prompt open ends it cancelled and unconfirmed: nothing AGY said confirms a stop", async () => {
+		const f = fake(""), owner = await f.open();
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[subagent-wake] go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		await new Promise(r => setTimeout(r, 200));
+		expect(owner.release()).toBe(true);
+		expect(await shown).toMatchObject({ ended: "released" });
+		const result = await owner.prompt("Next", collect().handlers, { signal: AbortSignal.abort() });
+		expect(result).toMatchObject({ stopReason: "cancelled", unconfirmed: true });
+		expect(owner.state).toBe("idle");
+	});
+
+	it("pi-21.9: tells the provider when a released wake that shows nothing goes back to idle, with no stop reason", async () => {
+		const f = fake(""), owner = await f.open();
+		const closed: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => closed.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[subagent-wake] go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		await new Promise(r => setTimeout(r, 200));
+		expect(owner.release()).toBe(true);
+		await shown;
+		owner.showReleased();
+		expect(closed).toEqual([undefined]);
+		expect(owner.state).toBe("idle");
+	});
+
+	it("pi-21.9: tells the provider how a released turn ended the moment AGY replies to its prompt, before any run shows it", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-silent] ms=300 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		expect(ended).toEqual([]);
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+		expect(owner.state, "still released: nothing showed it").toBe("released");
+	});
+
+	it("pi-21.9: stopReleased on an owner with no released turn is unanswered: no reply confirmed anything", async () => {
+		const f = fake(""), owner = await f.open();
+		expect(await owner.stopReleased()).toBe("unanswered");
+	});
+
+	it("pi-21.9: Esc while the next message is accepted, which AGY then refuses, on a released wake with no prompt open ends cancelled and unconfirmed", async () => {
+		const f = fake(""), owner = await f.open();
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[steer-wake] refimg gap=100 ms=3000 go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		await new Promise(r => setTimeout(r, 500));
+		expect(owner.release()).toBe(true);
+		expect(await shown).toMatchObject({ ended: "released" });
+		const look = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }] as AcpPromptBlock[];
+		const esc = new AbortController();
+		const next = owner.prompt(look, collect().handlers, { signal: esc.signal });
+		await new Promise(r => setTimeout(r, 5));
+		esc.abort();
+		expect(await next).toMatchObject({ stopReason: "cancelled", unconfirmed: true });
+		expect(owner.state).toBe("idle");
+	});
+
+	it("pi-21.9: a released turn that ended with a usage update and nothing to show is dropped by the next message, which tells the provider it closed with no stop reason", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] mute ms=300 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+		await owner.prompt("Next", collect().handlers);
+		expect(ended).toEqual(["end_turn@0", undefined]);
+	});
+
+	it("pi-21.9: a retire does not call the turn-end listener for a wake nobody attached to: the provider settles a retire's rows by whether the close verified the stop", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[steer-wake] gap=100 ms=3000 go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		expect(owner.state).toBe("waking");
+		await owner.close();
+		expect(owner.state).toBe("retired");
+		expect(ended).toEqual([]);
+	});
+
+	it("pi-21.9: AGY's bare end_turn to the earlier prompt as a message takes the turn over ends nothing: the listener is not called, and the message's own result reports how the turn ends", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-silent] ms=1500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const second = await owner.prompt("Taken over", collect().handlers);
+		expect(second.stopReason).toBe("end_turn");
+		expect(ended).toEqual([]);
+	});
+
+	it("pi-21.9: a message AGY refuses after it already closed the earlier prompt with end_turn settles that turn with AGY's reply, since nothing takes it over now", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-refused] endfirst ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const look = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }] as AcpPromptBlock[];
+		await expect(owner.prompt(look, collect().handlers)).rejects.toThrow();
+		expect(ended).toEqual(["end_turn@0"]);
+	});
+
+	it("pi-21.9: a message AGY refuses on a released wake that only went quiet tells the provider nothing: silence is not AGY's word that the turn ended", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.releasedQuietMs = 200;
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		await owner.prompt("[steer-wake] refimg gap=100 ms=1000 tail=4000 go", collect().handlers);
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const shown = owner.attachWake(collect().handlers, { quietMs: 5000 });
+		await new Promise(r => setTimeout(r, 400));
+		expect(owner.release()).toBe(true);
+		expect(await shown).toMatchObject({ ended: "released" });
+		await new Promise(r => setTimeout(r, 1200));
+		const look = [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }] as AcpPromptBlock[];
+		await expect(owner.prompt(look, collect().handlers)).rejects.toThrow();
+		expect(owner.state).toBe("released");
+		expect(ended).toEqual([]);
+	});
+
+	it("pi-21.9: Esc before the message is sent, answered by AGY's reply to the earlier prompt with end_turn, reports that reply: the cancel came too late to stop anything", async () => {
+		const f = fake("cancel-end-turn"), owner = await f.open();
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-silent] ms=8000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const esc = new AbortController();
+		esc.abort();
+		expect(await owner.prompt("Taken over", collect().handlers, { signal: esc.signal })).toMatchObject({ stopReason: "cancelled", repliedWith: "end_turn", turn: 0 });
+	});
+
+	it("pi-21.9: showing a released turn whose prompt AGY already answered, with nothing else buffered, starts no wake and closes it with no stop reason", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		const first = owner.prompt("[steer-subagent] mute ms=300 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+		owner.showReleased();
+		await new Promise(r => setTimeout(r, 100));
+		expect(woke).toBe(0);
+		expect(owner.state).toBe("idle");
+		expect(ended).toEqual(["end_turn@0", undefined]);
+	});
+
+	const lookBlocks = () => [{ type: "text", text: "Look" }, { type: "image", mimeType: "image/png", data: pngBytes(1, 1).toString("base64") }] as AcpPromptBlock[];
+
+	it("pi-21.9: Esc on an image message AGY refuses after it closed the earlier prompt with end_turn reports that reply, not an unconfirmed stop", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-refused] endfirst ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const esc = new AbortController();
+		const next = owner.prompt(lookBlocks(), collect().handlers, { signal: esc.signal });
+		await new Promise(r => setTimeout(r, 10));
+		esc.abort();
+		const result = await next;
+		expect(result).toMatchObject({ stopReason: "cancelled", repliedWith: "end_turn", turn: 0 });
+		expect(result.unconfirmed).toBeUndefined();
+	});
+
+	it("pi-21.9: a subagent buffered before AGY's end_turn, which came as an image message was joining and was then refused, settles by that end_turn when a wake shows it", async () => {
+		const f = fake(""), owner = await f.open();
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		let woke = 0;
+		owner.setWakeListener(() => { woke++; });
+		const first = owner.prompt("[steer-subagent] endfirst sub2=before ms=5000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await new Promise(r => setTimeout(r, 1000));
+		await expect(owner.prompt(lookBlocks(), collect().handlers)).rejects.toThrow();
+		expect(order, "the refusal turns AGY's held reply into the turn's end").toEqual(["end:end_turn@0"]);
+		owner.showReleased();
+		await vi.waitFor(() => expect(woke).toBe(1), { timeout: 5000 });
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate) => { if (u.toolCallId === "call_sub_2" && !order.includes("tool:sub2")) order.push("tool:sub2"); } };
+		await owner.attachWake(handlers, { quietMs: 200 });
+		expect(order).toEqual(["end:end_turn@0", "tool:sub2", "end:end_turn@0"]);
+	});
+
+	it("pi-21.9: a reply AGY sent while released ends that turn for good: a later refusal settles nothing for a subagent the wake after it sent", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] sub2=after wakeperm ms=600 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await new Promise(r => setTimeout(r, 1500));
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate) => { if (u.toolCallId === "call_sub_2" && !order.includes("tool:sub2")) order.push("tool:sub2"); } };
+		await owner.prompt(lookBlocks(), handlers).catch(() => undefined);
+		expect(order).toContain("tool:sub2");
+		expect(order.slice(order.indexOf("tool:sub2") + 1)).not.toContain("end:end_turn@0");
+		expect(order.filter(o => o === "end:end_turn@0"), "the reply, and its marker once").toHaveLength(2);
+	});
+
+	it("pi-21.9: a marker played while answering a request before a message is sent does not fire again when that message is accepted", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] sub2=after wakeperm ms=600 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await new Promise(r => setTimeout(r, 1500));
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate) => { if (u.toolCallId === "call_sub_2" && !order.includes("tool:sub2")) order.push("tool:sub2"); } };
+		const next = owner.prompt("Next", handlers);
+		await vi.waitFor(() => expect(owner.state).toBe("prompting"), { timeout: 5000 });
+		expect(order.slice(order.indexOf("tool:sub2") + 1)).toEqual([]);
+		expect(order).toContain("tool:sub2");
+		await next.catch(() => undefined);
+	});
+
+	it("pi-21.9: a held end_turn survives a -32603 retry, and AGY refusing the retried message settles the turn by it", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await expect(owner.prompt(lookBlocks(), collect().handlers)).rejects.toMatchObject({ code: -32602 });
+		expect(order).toEqual(["end:end_turn@0"]);
+	});
+
+	it("pi-21.9: a message AGY refuses after it closed the earlier prompt with a reason other than end_turn settles the turn by that reason", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endfirst endreason=max_tokens ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await expect(owner.prompt(lookBlocks(), collect().handlers)).rejects.toThrow();
+		expect(ended).toEqual(["max_tokens@0"]);
+	});
+
+	it("pi-21.9: Esc on an image message, with AGY answering the earlier prompt cancelled and then refusing the image, reports cancelled", async () => {
+		const f = fake(""), owner = await f.open();
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] refimg ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const esc = new AbortController();
+		const next = owner.prompt(lookBlocks(), collect().handlers, { signal: esc.signal });
+		await new Promise(r => setTimeout(r, 5));
+		esc.abort();
+		expect(await next).toMatchObject({ stopReason: "cancelled", repliedWith: "cancelled", turn: 0 });
+	});
+
+	it("pi-21.9: a subagent AGY sends after its end_turn, played while answering the approval, belongs to the next turn: the refusal ends only the turn before it", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask endasksub ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { if (u.toolCallId === "call_sub_2" && !order.some(o => o.startsWith("tool:sub2"))) order.push(`tool:sub2@${turn}`); } };
+		await expect(owner.prompt(lookBlocks(), handlers)).rejects.toMatchObject({ code: -32602 });
+		expect(order, "the reply ends turn 0 at its place, before the subagent of turn 1").toEqual(["end:end_turn@0", "tool:sub2@1"]);
+	});
+
+	it("pi-21.9: Esc while the retried message's approval is open: AGY's end_turn already ended turn 0 when the retry played it, and the Esc adds nothing it can confirm", async () => {
+		const f = fake("");
+		let asked = 0, letGo: (() => void) | undefined;
+		const owner = await f.open([], { permission: async () => { asked++; await new Promise<void>(r => { letGo = r; }); return { outcome: { outcome: "selected", optionId: "allow_once" } }; } } as any);
+		const ended: string[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(`${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const esc = new AbortController();
+		const next = owner.prompt(lookBlocks(), collect().handlers, { signal: esc.signal });
+		await vi.waitFor(() => expect(asked).toBe(1), { timeout: 5000 });
+		esc.abort();
+		const result = await next;
+		letGo?.();
+		expect(result, "AGY's end_turn settled turn 0 when the retry played it; the Esc has no reply of its own").toMatchObject({ stopReason: "cancelled", unconfirmed: true });
+		expect(ended).toEqual(["end_turn@0"]);
+	});
+
+	it("pi-21.9: AGY's end_turn to the earlier prompt ends that turn when the message is sent again after a -32603, even if AGY then accepts the retried message", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask endaskok ms=3000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const result = await owner.prompt(lookBlocks(), collect().handlers);
+		expect(result).toMatchObject({ stopReason: "end_turn", turn: 1 }); // the held end_turn closed turn 0; the message's own reply closes turn 1
+		expect(ended).toEqual(["end_turn@0"]);
+	});
+
+	it("pi-21.9: a wake no run has attached to hears AGY's reply to its own prompt at once, and again at its place among the frames when a run plays them", async () => {
+		const f = fake(""), owner = await f.open();
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => order.push("wake"));
+		const first = owner.prompt("[steer-subagent] sub2=before ms=1200 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		await vi.waitFor(() => expect(order).toEqual(["wake", "end:end_turn@0"]), { timeout: 5000 });
+		const handlers = { ...collect().handlers, tool: () => { if (order.at(-1) !== "tool") order.push("tool"); } };
+		await owner.attachWake(handlers, { quietMs: 200 });
+		expect(order).toEqual(["wake", "end:end_turn@0", "tool", "end:end_turn@0"]);
+	});
+
+	it("pi-21.9: AGY's end_turn that came before the retried message ends turn 0 when the message is sent again, once: showing the released turn afterwards does not call it again", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => order.push("wake"));
+		const first = owner.prompt("[steer-subagent] endask endasksub ms=1500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { if (u.toolCallId === "call_sub_2" && !order.some(o => o.startsWith("tool:sub2"))) order.push(`tool:sub2@${turn}`); } };
+		await expect(owner.prompt(lookBlocks(), handlers)).rejects.toMatchObject({ code: -32602 });
+		await new Promise(r => setTimeout(r, 2500));
+		order.push("--show");
+		owner.showReleased();
+		if (owner.state === "waking") await owner.attachWake(handlers, { quietMs: 200 });
+		const show = order.indexOf("--show");
+		expect(order.slice(0, show).filter(o => o.startsWith("end:")), "heard once, when the message was sent again").toEqual(["end:end_turn@0"]);
+		expect(order.slice(show).filter(o => o.startsWith("end:")), "not again when the wake plays the buffer").toEqual([]);
+		expect(order.filter(o => o.startsWith("tool:sub2")), "the subagent after it belongs to the next turn").toEqual(["tool:sub2@1"]);
+	});
+
+	/** An attached wake whose own prompt AGY answers, then AGY's next turn in the same read: `after(owner, sid)` sends what AGY sent then. Returns what the first run saw, and the owner with its next wake waiting. */
+	async function repliedWhileAttached(permission: (params: any) => Promise<unknown>, after: (o: any, sid: string) => unknown) {
+		const f = fake(""), owner = await f.open([], { permission } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		let wakes = 0;
+		owner.setWakeListener(() => { wakes++; order.push("wake"); });
+		const first = owner.prompt("[steer-subagent] ms=4000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		await vi.waitFor(() => expect(wakes).toBe(1), { timeout: 5000 });
+		const handlers = { ...collect().handlers, text: (t: string) => order.push(`text:${t}`), tool: (u: AcpToolUpdate, turn: number) => order.push(`tool:${u.toolCallId}@${turn}`) };
+		const woke = owner.attachWake(handlers, { quietMs: 200 });
+		await new Promise(r => setTimeout(r, 50));
+		const o = owner as any;
+		expect(o.wake.prompt).toBeDefined();
+		o.onPromptReply(o.wake.prompt, { stopReason: "end_turn" });
+		const sent = after(o, owner.acpSessionId);
+		await woke;
+		await vi.waitFor(() => expect(wakes).toBe(2), { timeout: 5000 });
+		return { owner, order, sent };
+	}
+	const nextTurnTool = (sid: string, sessionUpdate = "tool_call", toolCallId = "late_sub", status = "in_progress") => ({ sessionId: sid, update: { sessionUpdate, toolCallId, title: "invoke_subagent", name: "invoke_subagent", kind: "other", status, rawInput: { Role: "Late" } } });
+
+	it("pi-21.9: AGY's next turn, sent in the same read as its reply to an attached wake's prompt, starts a wake of its own at the next turn number: its text and tool call reach that run, not the one the reply ended", async () => {
+		const { owner, order } = await repliedWhileAttached(async () => ({ outcome: { outcome: "cancelled" } }), (o, sid) => {
+			o.onNotification("session/update", { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "NEXT-TURN-TEXT" } } });
+			o.onNotification("session/update", nextTurnTool(sid));
+		});
+		expect(order, "the first run saw its own reply and nothing of the next turn").toEqual(["wake", "end:end_turn@0", "wake"]);
+		(owner as any).onNotification("session/update", nextTurnTool(owner.acpSessionId, "tool_call_update")); // a later read joins the same wake
+		const seen: string[] = [];
+		await owner.attachWake({ ...collect().handlers, text: (t: string) => seen.push(`text:${t}`), tool: (u: AcpToolUpdate, turn: number) => seen.push(`tool:${u.toolCallId}@${turn}`) }, { quietMs: 100 });
+		expect(seen).toEqual(["text:NEXT-TURN-TEXT", "tool:late_sub@1", "tool:late_sub@1"]);
+	});
+
+	it("pi-21.9: a permission request in the same read as AGY's reply to an attached wake's prompt waits for the next wake's run, not the permission handler of the turn that ended", async () => {
+		const asked: string[] = [];
+		const { owner, order, sent } = await repliedWhileAttached(async (params: any) => { asked.push(String(params?.toolCall?.toolCallId)); return { outcome: { outcome: "cancelled" } }; }, (o, sid) => o.onRequest("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "next_turn_perm" }, options: [] }, 99));
+		expect(asked, "nothing answered it yet").toEqual([]);
+		expect(order).toEqual(["wake", "end:end_turn@0", "wake"]);
+		await owner.attachWake(collect().handlers, { quietMs: 100 });
+		expect(asked).toEqual(["next_turn_perm"]);
+		expect(await sent).toEqual({ outcome: { outcome: "cancelled" } });
+	});
+
+	/** An attached wake whose prompt AGY answers. `between` runs right after the reply, in the same read. */
+	async function attachedThenReplied(opts: { permission?: (p: any) => Promise<unknown>; signal?: AbortSignal; beforeReply?: (o: any, sid: string) => void }, between: (o: any, sid: string, owner: AcpOwner) => unknown) {
+		const f = fake(""), owner = await f.open([], { permission: opts.permission ?? (async () => ({ outcome: { outcome: "cancelled" } })) } as any);
+		let wakes = 0;
+		owner.setWakeListener(() => { wakes++; });
+		const first = owner.prompt("[steer-subagent] ms=4000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		await vi.waitFor(() => expect(wakes).toBe(1), { timeout: 5000 });
+		const woke = owner.attachWake(collect().handlers, { quietMs: 200, signal: opts.signal });
+		await new Promise(r => setTimeout(r, 50));
+		const o = owner as any, sid = owner.acpSessionId;
+		opts.beforeReply?.(o, sid);
+		o.onPromptReply(o.wake.prompt, { stopReason: opts.signal?.aborted ? "cancelled" : "end_turn" });
+		const sent = between(o, sid, owner);
+		const result = await woke;
+		await new Promise(r => setTimeout(r, 30));
+		return { owner, o, sent, result, wakes: () => wakes };
+	}
+	const permissionFrom = (o: any, sid: string) => o.onRequest("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "next_turn_perm" }, options: [] }, 99);
+	const hung = (p: unknown) => Promise.race([p, new Promise(res => setTimeout(() => res("HUNG"), 2000))]);
+
+	it("pi-21.9: AGY's reply to a wake Esc stopped, with a permission request in the same read, answers the request as for a turn that is over: no wake follows Esc", async () => {
+		const esc = new AbortController();
+		const r = await attachedThenReplied({ signal: esc.signal, beforeReply: () => esc.abort() }, (o, sid) => permissionFrom(o, sid));
+		expect(await hung(r.sent)).toEqual({ outcome: { outcome: "cancelled" } });
+		expect(r.result.ended).toBe("cancelled");
+		expect(r.wakes()).toBe(1);
+	});
+
+	it("pi-21.9: an Esc on an attached wake with its prompt open ends the wake cancelled when AGY answers that prompt", async () => {
+		const esc = new AbortController();
+		const r = await attachedThenReplied({ signal: esc.signal, beforeReply: () => esc.abort() }, () => undefined);
+		expect(r.result.ended).toBe("cancelled");
+	});
+
+	it("pi-21.9: closing the owner in the same read as AGY's reply to an attached wake and a permission request leaves it retired, answers the request, and starts no wake", async () => {
+		let closing: Promise<unknown> | undefined;
+		const r = await attachedThenReplied({}, (o, sid, owner) => { const asked = permissionFrom(o, sid); o.onNotification("session/update", nextTurnTool(sid)); closing = owner.close(); return asked; });
+		expect(await hung(r.sent)).toEqual({ outcome: { outcome: "cancelled" } });
+		await closing;
+		expect(r.owner.state).toBe("retired");
+		expect(r.wakes()).toBe(1);
+	});
+
+	it("pi-21.9: a tool left pending in the turn a wake's reply ended does not keep the wake AGY's next turn starts from handing over", async () => {
+		const r = await attachedThenReplied({ beforeReply: (o, sid) => o.onNotification("session/update", nextTurnTool(sid, "tool_call", "old_pending", "pending")) }, (o, sid) => { o.onNotification("session/update", nextTurnTool(sid)); });
+		expect(r.wakes()).toBe(2);
+		const attached = r.owner.attachWake(collect().handlers, { quietMs: 800 });
+		await vi.waitFor(() => expect(r.owner.handOverReady()).toBe(true), { timeout: 2000 });
+		await attached;
+	});
+
+	it("pi-21.9: (control) a prompt's reply followed by AGY's next turn in the same read starts a wake whose buffer holds that frame", async () => {
+		const f = fake(""), owner = await f.open();
+		let wakes = 0;
+		owner.setWakeListener(() => { wakes++; });
+		const p = owner.prompt("[steer-subagent] ms=4000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		const o = owner as any;
+		o.onPromptReply(o.openPrompt, { stopReason: "end_turn" });
+		o.onNotification("session/update", { sessionId: owner.acpSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "NEXT-TURN-TEXT" } } });
+		expect(owner.state).toBe("waking");
+		expect(o.wake.buffer.map((b: any) => b.update?.content?.text)).toEqual(["NEXT-TURN-TEXT"]);
+		p.catch(() => undefined);
+	});
+
+	it("pi-21.9: a wake's reply closes its turn: a subagent AGY sends after it, once a run attaches, belongs to the next turn", async () => {
+		const f = fake(""), owner = await f.open();
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] sub2=after ms=500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		await vi.waitFor(() => expect(order).toEqual(["end:end_turn@0"]), { timeout: 5000 });
+		const turns: string[] = [];
+		await owner.attachWake({ ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { if (u.toolCallId === "call_sub_2" && !turns.length) turns.push(`sub2@${turn}`); } }, { quietMs: 700 });
+		expect(turns).toEqual(["sub2@1"]);
+	});
+
+	it("pi-21.9: AGY's turn numbers keep counting across a reply, a message that takes over and plays what came after it, and the next reply", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: string[] = [], turns: string[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(`${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const seen = (u: AcpToolUpdate, turn: number) => { const k = `${u.toolCallId}@${turn}`; if (!turns.includes(k)) turns.push(k); };
+		const handlers = { ...collect().handlers, tool: seen };
+		const first = owner.prompt("[steer-subagent] sub2=after ms=500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+		await new Promise(r => setTimeout(r, 600)); // the second subagent AGY sent after the reply waits in the buffer
+		const second = owner.prompt("[steer-subagent] ms=3000 two", handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await second;
+		await vi.waitFor(() => expect(ended.at(-1)).toBe("end_turn@1"), { timeout: 5000 });
+		await owner.prompt("[steer-subagent] ms=100 three", handlers);
+		expect(turns, "the frames played after the first reply are turn 1; the live ones of the third message come after two replies").toEqual(["call_sub_2@1", "call_sub_1@1", "call_sub_1@2"]);
+	});
+
+	it("pi-21.9: what a takeover played from the buffer does not number the live frames of a later message: they belong to the turn the owner has reached", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: string[] = [], turns: string[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(`${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { const k = `${u.toolCallId}@${turn}`; if (!turns.includes(k)) turns.push(k); } };
+		const first = owner.prompt("[steer-subagent] sub2=after ms=500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+		await new Promise(r => setTimeout(r, 600));
+		expect((await owner.prompt("[steer-subagent] ms=200 two", handlers)).stopReason).toBe("end_turn");
+		expect((await owner.prompt("[steer-subagent] ms=200 three", handlers)).stopReason).toBe("end_turn");
+		expect(turns).toEqual(["call_sub_2@1", "call_sub_1@1", "call_sub_1@2"]);
+	});
+
+	it("pi-21.9: AGY's end_turn that comes while the retried message waits on Pi's approval dialog, followed by a subagent, closes only the turn before that subagent when the message is refused", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => { await new Promise(r => setTimeout(r, 250)); return { outcome: { outcome: "selected", optionId: "allow_once" } }; } } as any);
+		const order: string[] = [];
+		owner.setTurnEndListener((reason, turn) => order.push(`end:${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask endlate ms=6000 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { if (u.toolCallId === "call_sub_2" && !order.some(o => o.startsWith("tool:sub2"))) order.push(`tool:sub2@${turn}`); } };
+		await expect(owner.prompt(lookBlocks(), handlers)).rejects.toMatchObject({ code: -32602 });
+		expect(order, "the subagent came live under turn 1; the refusal makes the held reply the end of turn 0 only").toEqual(["tool:sub2@1", "end:end_turn@0"]);
+	});
+
+	it("pi-21.9: Esc before the message is sent, after AGY's end_turn came while Pi's approval dialog was open, reports that reply and the turn it closed", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => { await new Promise(r => setTimeout(r, 1500)); return { outcome: { outcome: "selected", optionId: "allow_once" } }; } } as any);
+		const ended: string[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(`${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] askat=500 ms=1400 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		await new Promise(r => setTimeout(r, 700)); // the approval AGY asked waits in the buffer
+		const esc = new AbortController();
+		const next = owner.prompt("Next", collect().handlers, { signal: esc.signal });
+		await new Promise(r => setTimeout(r, 1000)); // AGY's end_turn arrives while the dialog is open and nothing has been sent
+		esc.abort();
+		expect(await next).toMatchObject({ stopReason: "cancelled", repliedWith: "end_turn", turn: 0 });
+	});
+
+	it("pi-21.9: a subagent AGY sends live after a retried message is accepted belongs to the turn after the end_turn that came first", async () => {
+		const f = fake("");
+		const owner = await f.open([], { permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }) } as any);
+		const ended: string[] = [], turns: string[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(`${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-subagent] endask endaskok endasklate ms=1500 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		const handlers = { ...collect().handlers, tool: (u: AcpToolUpdate, turn: number) => { if (u.toolCallId === "call_sub_2" && !turns.length) turns.push(`sub2@${turn}`); } };
+		const result = await owner.prompt(lookBlocks(), handlers);
+		expect(result.stopReason).toBe("end_turn");
+		expect(ended).toEqual(["end_turn@0"]);
+		expect(turns).toEqual(["sub2@1"]);
+	});
+
+	it("pi-21.9: a wake no run attached to, with nothing buffered, still hears AGY's reply to its prompt", async () => {
+		const f = fake(""), owner = await f.open();
+		const ended: (string | undefined)[] = [];
+		owner.setTurnEndListener((reason, turn) => ended.push(reason === undefined ? undefined : `${reason}@${turn}`));
+		owner.setWakeListener(() => {});
+		const first = owner.prompt("[steer-silent] ms=300 go", collect().handlers);
+		await vi.waitFor(() => expect(owner.handOverReady()).toBe(true), { timeout: 10000 });
+		expect(owner.release()).toBe(true);
+		await first;
+		owner.showReleased();
+		await vi.waitFor(() => expect(ended).toEqual(["end_turn@0"]), { timeout: 5000 });
+	});
+
 	/** A turn released before AGY moves its own model and asks for approval: both wait in the buffer for the next message. */
 	async function releasedBeforeMove(f: ReturnType<typeof fake>, owner: AcpOwner, flags = "") {
 		owner.setWakeListener(() => {});
