@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.13 (2026-12-18)
+## 🟠⋯ Changed for End Users
+- 2026-12-18 - feat | in an AGY chat, see whether AGY's subagents are working on your message: the footer shows `· agents (2 working)` while they work and `· agents` after. A click on `agents`, or `/agents-agy`, lists each one's name, status (`Working`, `Finished`, `Stopped`, `Not reported`), sent time and task, newest first. The transcript row reads `AGY subagent · step <n> · sent` with `Subagent: <name>` in place of `invoke_subagent`. Install now copies one more file, `lib/agy-subagents.ts` (#pi-21.9)
+
+---
+
 # 🔵⋯ v0.33.12 (2026-12-16)
 ## 🟠⋯ Changed for End Users
 - 2026-12-16 - feat | see how close AGY is to compacting the chat: set your own compact point per AGY model in Pi's settings (`"agyCompactAt": { "agy-harness": "512k" }`, or `"agy-harness/<model>"` for one model), and the footer shows it between AGY's count and the model's capacity, like `AGY context: 29k/512k/1.0M`. Display only: AGY never sees it. An edit shows from your next AGY turn. AGY's `/context` shows each model's own point (#pi-21.12.2)
