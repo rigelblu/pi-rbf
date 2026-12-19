@@ -395,8 +395,10 @@ export class AcpOwner {
 			request: (method, params, id) => owner ? owner.onRequest(method, params, id) : Promise.reject(new AcpRpcError(-32601)),
 			lost: error => owner?.markLost(error),
 		});
+		// A start Esc stopped closes its AGY behind the throw: that AGY got no prompt, so it runs nothing Pi must see stop, and the next message needn't wait for it to exit.
 		const abandon = async (kind: AcpStartError["kind"] = "startup", detail = ""): Promise<never> => {
-			await new AcpOwner(child, seen, options.cwd, "", [], client, () => { }).close();
+			const closing = new AcpOwner(child, seen, options.cwd, "", [], client, () => { }).close();
+			if (kind === "stopped") void closing.catch(() => { }); else await closing;
 			throw new AcpStartError(kind, detail);
 		};
 		const STOPPED = Symbol("stopped"), signal = options.signal, stopped = new Promise<never>((_, reject) => {
