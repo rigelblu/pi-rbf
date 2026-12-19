@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.14 (2026-12-19)
+## 🟠⋯ Changed for End Users
+- 2026-12-19 - feat | in an AGY chat, go back to an earlier message with `/rewind`, `/tree`, `/fork` or `/clone`, say it differently, and AGY carries on as if the later part never happened. The original stays in `/tree`, and a copied chat never shares its original's AGY conversation. Files AGY already changed stay changed. When Pi can't carry on from a point, it says why, and your message is not sent. Needs AGY 1.6.0 or later. Pi can't carry on from just after a turn saved by v0.33.13 or earlier (#pi-21.5)
+
+---
+
 # 🔵⋯ v0.33.13 (2026-12-18)
 ## 🟠⋯ Changed for End Users
 - 2026-12-18 - feat | in an AGY chat, see whether AGY's subagents are working on your message: the footer shows `· agents (2 working)` while they work and `· agents` after. A click on `agents`, or `/agents-agy`, lists each one's name, status (`Working`, `Finished`, `Stopped`, `Not reported`), sent time and task, newest first. The transcript row reads `AGY subagent · step <n> · sent` with `Subagent: <name>` in place of `invoke_subagent`. Install now copies one more file, `lib/agy-subagents.ts` (#pi-21.9)
