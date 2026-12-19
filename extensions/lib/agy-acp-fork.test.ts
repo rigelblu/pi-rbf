@@ -8,7 +8,7 @@ const idsOf = (t: Turn | undefined) => t ? [t.id, t.late, ...(t.after ?? []).map
 /** AGY's side: each conversation is the turns it holds. A fork copies the turns up to and including the one with that id; an unknown id is refused, as AGY 1.6.0 does (-32602). */
 class Agy {
 	conversations = new Map<string, Turn[]>(); n = 0;
-	/** The fake keeps a wake inside the turn before it, since AGY's wakes have no start marker; whether real AGY does is unproven, so a random chat picks one. */
+	/** With `wakesJoinTurn`, the model keeps a wake inside the turn before it, as the fake `agy acp` does, since AGY's wakes have no start marker. Whether real AGY does is unproven, so a random chat picks either way. */
 	constructor(readonly wakesJoinTurn = false) {}
 	open(): string { const id = `acp-${++this.n}`; this.conversations.set(id, []); return id; }
 	fork(source: string, at: string): string {
