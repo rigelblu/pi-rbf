@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.15 (2026-12-19)
+## 🟠⋯ Changed for End Users
+- 2026-12-19 - feat | switch effort or model in a long AGY chat without paying to re-read all of it: type `/compact` first, and AGY summarizes its own context and goes on in the same chat. Pi's messages stay as they are. Esc or Ctrl+C stops it. The footer reads `AGY context: unknown` until your next message. It pays off past about 200k; a smaller chat shrinks little. Going back to an answer from before the compaction gives the whole chat back. `/compact` with text after it, or while AGY is busy, is refused with nothing sent. Before, Pi cancelled `/compact` in an AGY chat. Other models keep their own `/compact` (#pi-21.11)
+
+## 🟠⋯ Fixed for End Users
+- 2026-12-19 - fix | no second AGY left running after you press Esc while a saved chat reopens, go back, and Pi then fails to save the next message's AGY chat. v0.33.14 could keep one (#pi-21.11)
+
+---
+
 # 🔵⋯ v0.33.14 (2026-12-19)
 ## 🟠⋯ Changed for End Users
 - 2026-12-19 - feat | in an AGY chat, go back to an earlier message with `/rewind`, `/tree`, `/fork` or `/clone`, say it differently, and AGY carries on as if the later part never happened. The original stays in `/tree`, and a copied chat never shares its original's AGY conversation. Files AGY already changed stay changed. When Pi can't carry on from a point, it says why, and your message is not sent. Needs AGY 1.6.0 or later. Pi can't carry on from just after a turn saved by v0.33.13 or earlier (#pi-21.5)
