@@ -1,7 +1,7 @@
-// pi-21.11: /compact in an AGY chat, through the whole provider: the editor's dispatcher, Pi's own session manager and the fake `agy acp` (modes `ids`, `context-counts`, and `compact:<ending>` for what the fake answers `/compact` with).
+// /compact in an AGY chat, through the whole provider: the editor's dispatcher, Pi's own session manager and the fake `agy acp` (modes `ids`, `context-counts`, and `compact:<ending>` for what the fake answers `/compact` with).
 // Runs against the installed Pi (the `pi` on PATH, or PI215_CODING_AGENT), as rbf-agy-fork.test.ts does: Pi 1.4 and later save a chat from its first message, and the package here does not.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Editor } from "@earendil-works/pi-tui";
@@ -23,7 +23,7 @@ beforeAll(async () => {
 	({ resolveTreeNavigationTarget } = await import(join(installed, "dist/core/agent-session.js")));
 	initTheme();
 });
-/** The installed Pi's `pi-coding-agent` folder, found as rbf-agy-fork.test.ts finds it. */
+/** Keep in step with `installedPi` in rbf-agy-fork.test.ts. */
 function installedPi(): string | undefined {
 	if (process.env.PI215_CODING_AGENT) return process.env.PI215_CODING_AGENT;
 	try {
@@ -42,16 +42,24 @@ afterEach(async () => { for (const c of open.splice(0)) await c.quit(); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
+/** Writes an executable that runs the fake `agy acp` in `mode`, logging requests to `log`; returns its path. */
+function writeFakeAgy(exe: string, log: string, mode: string, release: string): string {
+	writeFileSync(exe, `#!${process.execPath}\nrequire(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fake.cjs"))})(${JSON.stringify({ log, mode, release })});\n`);
+	chmodSync(exe, 0o700);
+	return exe;
+}
+/** A stop Pi can't confirm can't be made with a real process (SIGKILL always lands): the close runs for real, then reports what Pi would see (exited? unknown). */
+function unverifiedStops() {
+	const real = AcpOwner.prototype.close, spy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) { await real.call(this); return { classification: "stop-unverified", retirement: "unknown" } as any; });
+	afterEachRestore.push(() => spy.mockRestore());
+}
 /** One chat in one Pi process: the real session file, the events Pi sends rbf-agy, and the editor, box and notices a `/compact` meets. */
 class PiChat {
 	readonly handlers = new Map<string, Function[]>(); readonly notices: { text: string; kind: string }[] = []; registration: any; ready: Promise<void>; done = false;
-	/** Pi's state as `ctx` reports it. */
 	idle = true; pending = false;
 	/** A record type whose write fails. */
 	failWrite?: (type: string) => boolean;
-	/** The box `ctx.ui.custom` is showing, and how many opened. */
 	box: any; boxes = 0;
-	/** The editor Enter was pressed in: what Pi would hold after submitting. */
 	editor = { text: "", getText() { return this.text; }, setText(t: string) { this.text = t; } };
 	readonly dispatcher: any; readonly subagents = new AgySubagents();
 	readonly sent = vi.fn();
@@ -60,8 +68,7 @@ class PiChat {
 	readonly seal: any = {};
 	constructor(readonly root: string, readonly sm: any, readonly acp: string, readonly flags: Record<string, string> = {}, argv: string[] = []) {
 		const log = join(root, "native.jsonl"), exe = join(root, `fake-agy-${acp.replace(/\W+/g, "-")}.cjs`);
-		writeFileSync(exe, `#!${process.execPath}\nrequire(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fake.cjs"))})(${JSON.stringify({ log, mode: acp, release: join(root, "release") })});\n`);
-		chmodSync(exe, 0o700);
+		writeFakeAgy(exe, log, acp, join(root, "release"));
 		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 		const custom = (factory: any) => new Promise(resolve => {
 			const component = factory({ requestRender() { } }, theme, {}, (v: any) => { if (this.box === component) this.box = undefined; component.dispose?.(); resolve(v); });
@@ -85,9 +92,7 @@ class PiChat {
 		await this.emit("turn_end", { message: answer, toolResults: [] }); await this.emit("agent_end", { messages: [answer] });
 		return { text: answer.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join(""), error: answer.errorMessage as string | undefined, stopReason: answer.stopReason };
 	}
-	/** Picking another effort in Pi: nothing reaches AGY until the next message. */
 	async pick(level: string, previousLevel: string) { await this.emit("thinking_level_select", { level, previousLevel }); }
-	/** Enter on `/compact`, as the editor wrapper dispatches it. */
 	async compact(text = "/compact") {
 		await this.ready;
 		this.editor.text = text;
@@ -96,28 +101,22 @@ class PiChat {
 	}
 	asked(text: string): any { return this.entries().find(e => e.message?.role === "user" && e.message.content[0].text === text); }
 	answered(text: string): any { const u = this.asked(text); const at = [u.id]; for (const e of this.entries()) if (at.includes(e.parentId)) { if (e.message?.role === "assistant") return e; at.push(e.id); } }
-	/** `/tree`, and `/rewind`, which is the same move limited to my messages. */
 	async goTo(entry: any) {
 		const oldLeafId = this.sm.getLeafId(), { newLeafId } = resolveTreeNavigationTarget(entry);
 		await this.emit("session_before_tree", { preparation: { userWantsSummary: false } });
 		if (newLeafId === null) this.sm.resetLeaf(); else this.sm.branch(newLeafId);
 		await this.emit("session_tree", { newLeafId: this.sm.getLeafId(), oldLeafId });
 	}
-	/** `/clone` at the leaf: Pi copies the path into a new file and opens it. */
 	async copy(acp = this.acp): Promise<PiChat> {
 		await this.emit("session_before_fork", {});
 		const sm = SessionManager.open(this.sm.getSessionFile(), join(this.root, "sessions")); sm.createBranchedSession(this.sm.getLeafId());
 		return new PiChat(this.root, sm, acp, this.flags);
 	}
-	/** What the fake received from here on: the methods it was called with, and the prompts. */
-	trail(from: number): string[] { return this.calls("").length >= 0 ? this.allCalls().slice(from).map(c => c.method === "session/prompt" ? `prompt:${c.params.prompt[0].text}` : c.method === "session/set_config_option" ? `set:${c.params.configId}=${c.params.value}` : c.method) : []; }
+	trail(from: number): string[] { return this.allCalls().slice(from).map(c => c.method === "session/prompt" ? `prompt:${c.params.prompt[0].text}` : c.method === "session/set_config_option" ? `set:${c.params.configId}=${c.params.value}` : c.method); }
 	allCalls(): any[] { return existsSync(join(this.root, "native.jsonl")) ? readFileSync(join(this.root, "native.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l)).filter(r => r.in?.method && !["initialize"].includes(r.in.method)).map(r => r.in) : []; }
-	/** What the box shows, as text. */
 	boxText(): string { return this.box ? plain(this.box.render(80).join("\n")) : ""; }
 	last() { return this.notices.at(-1); }
-	/** Esc, or Ctrl+C, in the box. */
 	press(key = "\x1b") { this.box.handleInput(key); }
-	/** AGY children started, and those whose input Pi has closed. */
 	children(): { started: number; closed: number } { const rows = existsSync(join(this.root, "native.jsonl")) ? readFileSync(join(this.root, "native.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l)) : []; return { started: rows.filter(r => r.in?.method === "initialize").length, closed: rows.filter(r => r.eof).length }; }
 	stopNotice() { return this.ctx.ui.setWidget.mock.calls.filter((x: any[]) => x[0] === "rbf-agy-stop").at(-1)?.[1]; }
 	entries(): any[] { return this.sm.getEntries(); }
@@ -135,7 +134,6 @@ class PiChat {
 		return /AGY context: \S+/.exec(lines.join("\n").replace(/\x1b\[[0-9;]*m/g, ""))?.[0] ?? lines.join("\n");
 	}
 	calls(method: string): any[] { return existsSync(join(this.root, "native.jsonl")) ? readFileSync(join(this.root, "native.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l)).filter(r => r.in?.method === method).map(r => r.in) : []; }
-	/** The text of each `session/prompt` the fake received. */
 	prompts(): string[] { return this.calls("session/prompt").map(p => p.params.prompt.map((b: any) => b.text).join("\n")); }
 }
 const start = (acp = "ids,context-counts", flags: Record<string, string> = {}, argv: string[] = []) => { const root = realpathSync(mkdtempSync(join(roots, "compact-"))); return new PiChat(root, SessionManager.create(root, join(root, "sessions")), acp, flags, argv); };
@@ -196,11 +194,9 @@ describe("pi-21.11 /compact in an AGY chat: the count", { timeout: 30000 }, () =
 });
 
 describe("pi-21.11 /compact in an AGY chat: the count, at the owner", { timeout: 30000 }, () => {
-	/** An owner on the fake with `mode`, not through Pi. */
 	async function owner(mode: string) {
 		const root = realpathSync(mkdtempSync(join(roots!, "compact-owner-"))), exe = join(root, "agy-fake");
-		writeFileSync(exe, `#!${process.execPath}\nrequire(${JSON.stringify(join(import.meta.dirname, "test-support/agy-acp-fake.cjs"))})(${JSON.stringify({ log: join(root, "fake.jsonl"), mode, release: join(root, "release") })});\n`);
-		chmodSync(exe, 0o700);
+		writeFakeAgy(exe, join(root, "fake.jsonl"), mode, join(root, "release"));
 		return AcpOwner.open({ executable: exe, cwd: root, args: [] });
 	}
 	const handlers = { text() { }, thought() { } };
@@ -260,6 +256,14 @@ describe("pi-21.11 /compact in an AGY chat: a reopened chat and a copy", { timeo
 		expect((await c.send("C")).error).toBeUndefined();
 		expect(c.agyHolds(), "the copy is cut before the compaction").toEqual(["A", "B", "C"]); expect(c.agyHolds(source)).toEqual(["A", "B", "/compact"]);
 	});
+	it("copy: going back to the entry just before the compaction (a branch that holds the last count but not the compaction) makes the next message a copy", async () => {
+		const c = start(); await c.send("A"); await c.send("B"); const source = c.conversation(); await c.compact(); await sleep(100);
+		const count = c.records("completion").at(-1);
+		await c.goTo(count); expect(c.compactions(), "the compaction is off this branch").toEqual([]);
+		expect((await c.send("C")).error).toBeUndefined();
+		expect(c.conversation(), "a copy, not the compacted chat").not.toBe(source); expect(c.agyHolds(source)).toEqual(["A", "B", "/compact"]);
+		expect(c.agyHolds()).toEqual(["A", "B", "C"]);
+	});
 	it("copy: a /clone straight after the compaction is cut at the last answer and shows that turn's saved count", async () => {
 		const c = start(); await c.send("A"); await c.send("B"); await c.compact(); await sleep(100);
 		const clone = await c.copy(); await clone.ready;
@@ -268,7 +272,9 @@ describe("pi-21.11 /compact in an AGY chat: a reopened chat and a copy", { timeo
 		expect(clone.agyHolds(), "cut at AGY's last answer").toEqual(["A", "B", "C"]);
 	});
 	it("last release: v0.33.14's own agy-recovery accepts a saved chat with a compaction in it, a copy of it and one that went on after it", async () => {
-		const old = await import(join(process.env.V03314 ?? "", "extensions/lib/agy-recovery.ts"));
+		// V03314 is v0.33.14's `extensions/` tree (the last release), with the workspace's node_modules linked beside it (agents/pi-21.11/test-scripts/env.sh).
+		if (!process.env.V03314) throw new Error("V03314 is not set: source agents/pi-21.11/test-scripts/env.sh first");
+		const old = await import(/* @vite-ignore */ join(process.env.V03314, "extensions/lib/agy-recovery.ts"));
 		/** What v0.33.14 would decide for a next message typed here. */
 		const decide = (c: PiChat) => { const id = c.sm.appendMessage({ role: "user", content: [{ type: "text", text: "next" }], timestamp: Date.now() }); return old.selectAcpContinuation(old.readSavedSession(c.sm, c.root), id); };
 		const c = start(); await c.send("A"); await c.send("B"); await c.compact(); await sleep(100);
@@ -321,7 +327,7 @@ describe("pi-21.11 /compact in an AGY chat: refuses, sends nothing", { timeout: 
 	it("refuses while a subagent works, and compacts once the turn has finished", async () => {
 		const c = start(); await c.send("A"); const turn = c.send("[subagent-hold] B");
 		await vi.waitFor(() => expect(c.prompts()).toContain("[subagent-hold] B"));
-		await sleep(100); expect(c.subagents.working()).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(c.subagents.working()).toBeGreaterThan(0));
 		await c.compact(); refused(c, LINES.busy);
 		RELEASE(c); await turn;
 		await c.compact(); expect(c.last()).toEqual({ text: COMPACTED, kind: "info" });
@@ -351,7 +357,7 @@ describe("pi-21.11 /compact in an AGY chat: refuses, sends nothing", { timeout: 
 		await c.compact(); refused(c, LINES.stopUnknown);
 	});
 	it("refuses an AGY that has ended, with the ended line and not the busy one", async () => {
-		const c = start("ids,context-counts,compact:ok"); await c.send("[exit-idle] A"); RELEASE(c); await sleep(400);
+		const c = start("ids,context-counts,compact:ok"); await c.send("[exit-idle] A"); RELEASE(c); await vi.waitFor(() => expect(c.stopNotice()).toBeDefined());
 		await c.compact(); refused(c, LINES.ended);
 	});
 	it("refuses with no saved session file", async () => {
@@ -379,8 +385,8 @@ describe("pi-21.11 /compact in an AGY chat: refuses, sends nothing", { timeout: 
 	it("refuses when AGY starts a turn of its own during the settings step of an AGY already open, and sends nothing", async () => {
 		// A message stopped after its settings step leaves another pair set at AGY, so the compaction's own settings step runs, and AGY speaks in the middle of it.
 		const c = start("ids,context-counts,wake-hold,slow-set:400"); await c.send("[wake] A", { reasoning: "low" });
-		const stopped = c.send("B", { reasoning: "high" }); await sleep(150); await c.pick("medium", "high"); expect((await stopped).error).toContain("AGY change cancelled");
-		const done = c.compact(); await vi.waitFor(() => expect(c.boxes).toBe(1)); await sleep(100); writeFileSync(join(c.root, "wake-go"), ""); await done;
+		const setsBefore = c.calls("session/set_config_option").length, stopped = c.send("B", { reasoning: "high" }); await vi.waitFor(() => expect(c.calls("session/set_config_option").length).toBeGreaterThan(setsBefore)); await c.pick("medium", "high"); expect((await stopped).error).toContain("AGY change cancelled");
+		const sets = c.calls("session/set_config_option").length, done = c.compact(); await vi.waitFor(() => expect(c.boxes).toBe(1)); await vi.waitFor(() => expect(c.calls("session/set_config_option").length).toBeGreaterThan(sets)); writeFileSync(join(c.root, "wake-go"), ""); await done;
 		refused(c, LINES.busy, { box: true });
 	});
 	it("refuses in the order the message path does: text, busy, the chat's own gates, then no context", async () => {
@@ -420,7 +426,6 @@ const OTHER = "AGY didn't confirm the compaction. Your next message goes on in t
 const OTHER_RESTART = "AGY didn't confirm the compaction, or that AGY stopped. Restart Pi to go on in this chat.";
 const afterEachRestore: (() => void)[] = [];
 afterEach(() => { for (const f of afterEachRestore.splice(0)) f(); });
-const command_rm = (f: string) => { try { unlinkSync(f); } catch { } };
 /** The next message goes on in the same chat, with `started` AGY children in all, every one but the last closed (`closed` says how many closed their input: a fake that died never does). */
 async function goesOn(c: PiChat, first: string, started: number, closed = started - 1) {
 	const next = await c.send("Next"); expect(next.error).toBeUndefined();
@@ -482,9 +487,7 @@ describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
 		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); await goesOn(c, first, 2, 0);
 	});
 	it("ending: when the stop can't be confirmed, the restart line shows, and the next message gets the ended refusal with nothing sent", async () => {
-		// A child no signal ends can't be made with a real process (SIGKILL always lands), so the close runs for real and then reports what Pi would see: exited? unknown.
-		const real = AcpOwner.prototype.close, spy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) { await real.call(this); return { classification: "stop-unverified", retirement: "unknown" } as any; });
-		afterEachRestore.push(() => spy.mockRestore());
+		unverifiedStops();
 		const c = start("ids,context-counts,compact:error"); await c.send("A");
 		await c.compact(); expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED);
 		const prompts = c.prompts().length, next = await c.send("Next");
@@ -493,15 +496,67 @@ describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
 	});
 	it("ending: Esc during the start sends nothing and the next message goes on", async () => {
 		const first0 = start("ids,context-counts"); await first0.send("A");
-		const c = await first0.restart("ids,context-counts,slow-resume:600"); const first = first0.conversation();
-		const done = c.compact(); await vi.waitFor(() => expect(c.box).toBeDefined()); await sleep(100); c.press(); await done;
+		const c = await first0.restart("ids,context-counts,slow-resume:2500"); const first = first0.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.calls("session/resume")).toHaveLength(1)); const pressed = Date.now(); c.press(); await done;
+		expect(Date.now() - pressed, "Esc ends the start at once, not when AGY answers").toBeLessThan(1500);
 		expect(c.last()).toEqual({ text: "Compaction cancelled. Nothing was sent.", kind: "info" });
 		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
 		const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation()).toBe(first);
 	});
+	it("ending: a turn from another extension that arrives during the start gets the busy line, nothing is sent, and the turn runs once", async () => {
+		const first0 = start("ids,context-counts"); await first0.send("A");
+		const c = await first0.restart("ids,context-counts,slow-resume:2000"); const first = first0.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.box).toBeDefined());
+		c.idle = false; const turn = c.send("Turn"); await done; c.idle = true;
+		expect(c.last()).toEqual({ text: LINES.busy, kind: "warning" });
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		const answer = await turn; expect(answer.error).toBeUndefined();
+		expect(c.prompts().filter(p => p === "Turn")).toHaveLength(1); expect(c.conversation()).toBe(first);
+	});
+	it("ending: a message another extension sends while /compact's copy is being made gets the busy line, nothing is sent, the copy closes, and the turn runs once", async () => {
+		const c = start("ids,context-counts,fork-hold"); await c.send("A"); await c.send("B"); await c.goTo(c.asked("B"));
+		const done = c.compact(); await vi.waitFor(() => expect(c.calls("session/fork")).toHaveLength(1));
+		c.idle = false; const turn = c.send("Turn"); await done; c.idle = true;
+		expect(c.last()).toEqual({ text: LINES.busy, kind: "warning" });
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		const answer = await turn; expect(answer.error).toBeUndefined();
+		expect(c.prompts().filter(p => p === "Turn")).toHaveLength(1);
+		await vi.waitFor(() => { const k = c.children(); expect(k.started - k.closed, "only the turn's AGY is running").toBe(1); });
+	});
+	it("ending: the leaf moving to a sibling branch with more messages during the start gives the branch line, stops the AGY, and the next message goes to the new branch", async () => {
+		const first = start("ids,context-counts"); await first.send("A"); await first.send("B"); const original = first.answered("B");
+		await first.goTo(first.asked("B")); await first.send("S1"); await first.send("S2"); const sibling = first.answered("S2");
+		await first.goTo(original);
+		const c = await first.restart("ids,context-counts,slow-resume:1500");
+		const done = c.compact(); await vi.waitFor(() => expect(c.calls("session/resume")).toHaveLength(1));
+		await c.goTo(c.answered("S2")); expect(c.answered("S2").id).toBe(sibling.id); await done;
+		expect(c.last()).toEqual({ text: "AGY context for this branch cannot be verified. Nothing was compacted.", kind: "warning" });
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		await vi.waitFor(() => { const k = c.children(); expect(k.closed, "every AGY closed").toBe(k.started); });
+		const next = await c.send("Next"); expect(next.error).toBeUndefined();
+	});
+	it("starting: a resume Esc ended leaves no anchor behind, so after /rewind a message whose conversation record can't be saved stops its AGY", async () => {
+		const first = start("ids,context-counts"); await first.send("A"); await first.send("B");
+		const c = await first.restart("ids,context-counts,slow-resume:2500");
+		const stop = new AbortController(), turn = c.send("C", { signal: stop.signal });
+		await vi.waitFor(() => expect(c.calls("session/resume")).toHaveLength(1)); stop.abort(); await turn;
+		await c.goTo(c.asked("B")); c.failWrite = t => t === "rbf-agy-acp-conversation/v1";
+		const bad = await c.send("Next"); c.failWrite = undefined; expect(bad.error).toBeTruthy();
+		await vi.waitFor(() => { const k = c.children(); expect(k.closed, "every AGY closed").toBe(k.started); });
+	});
+	it("ending: an effort change after the AGY resumed and before the send sends nothing, and keeps that AGY for the next message", async () => {
+		const first = start("ids,context-counts,no-commands"); await first.send("A", { reasoning: "low" });
+		const c = await first.restart();
+		const done = c.compact(); await vi.waitFor(() => expect(c.calls("session/resume")).toHaveLength(1)); await sleep(100); // the fake answers resume at once; the command list never comes, so the compaction waits 2 s
+		await c.pick("high", "low"); await done;
+		expect(c.last()?.kind).toBe("warning"); expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		expect(c.children(), "the resumed AGY still runs").toEqual({ started: 2, closed: 1 }); expect(c.stopNotice()).toBeUndefined();
+		const next = await c.send("Next", { reasoning: "high" }); expect(next.error).toBeUndefined(); expect(c.calls("session/resume"), "the same AGY").toHaveLength(1);
+		expect(c.children()).toEqual({ started: 2, closed: 1 });
+	});
 	it("ending: Esc during the command-list wait sends nothing, and keeps the AGY for the next message", async () => {
 		const c = start("ids,context-counts,no-commands"); await c.send("A"); const again = await c.restart();
-		const done = again.compact(); await vi.waitFor(() => expect(again.box).toBeDefined()); await sleep(300); again.press(); await done;
+		const done = again.compact(); await vi.waitFor(() => expect(again.calls("session/resume")).toHaveLength(1)); await sleep(50); /* the fake answers resume in a few ms and never sends the command list */ again.press(); await done;
 		expect(again.last()).toEqual({ text: "Compaction cancelled. Nothing was sent.", kind: "info" });
 		expect(again.prompts().filter(p => p === "/compact")).toEqual([]); expect(again.compactions()).toEqual([]);
 		const next = await again.send("Next"); expect(next.error).toBeUndefined(); expect(again.calls("session/resume"), "the one AGY, kept").toHaveLength(1);
@@ -521,6 +576,25 @@ describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
 		c.failWrite = undefined; const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation(), "a copy, since the chat moved").not.toBe(first);
 		expect(c.children().closed, "every AGY but the running one is closed").toBe(c.children().started - 1);
 	});
+	/** /compact with the copy's conversation record failing to save, after an earlier /compact that Esc ended during a slow start (or not, for the control). */
+	async function copyThatFailsToRecord(escFirst: boolean) {
+		const first = start(); await first.send("A"); await first.send("B");
+		const c = await first.restart(escFirst ? "ids,context-counts,slow-resume:2500" : "ids,context-counts");
+		if (escFirst) {
+			const done = c.compact(); await vi.waitFor(() => expect(c.calls("session/resume")).toHaveLength(1)); c.press(); await done;
+			expect(c.last()?.text).toBe("Compaction cancelled. Nothing was sent.");
+		}
+		await c.goTo(c.asked("B")); c.failWrite = t => t === "rbf-agy-acp-conversation/v1";
+		await c.compact(); c.failWrite = undefined;
+		return c;
+	}
+	for (const escFirst of [true, false])
+		it(`ending: a copy that /compact started and failed to record is stopped${escFirst ? ", also after an earlier /compact ended by Esc during its start" : ""}, and the chat goes on after a restart`, async () => {
+			const c = await copyThatFailsToRecord(escFirst);
+			expect(c.last()?.text).toMatch(/ Nothing was compacted\.$/);
+			await vi.waitFor(() => expect(c.children().closed, "every AGY but none running is closed").toBe(c.children().started));
+			const again = await c.restart("ids,context-counts"); const next = await again.send("Next"); expect(next.error).toBeUndefined();
+		});
 	it("ending: a compaction record that can't be saved sends nothing and keeps the count and the AGY", async () => {
 		const c = start(); await c.send("A"); const first = c.conversation(), footer = c.footer();
 		c.failWrite = t => t === "pi-rbf-agy-compaction/v1";
@@ -554,8 +628,7 @@ describe("pi-21.11 /compact in an AGY chat: waits and closing", { timeout: 40000
 		expect(c.prompts().filter(p => p === "Turn")).toHaveLength(1); expect(c.conversation()).toBe(first); expect(c.children().started).toBe(2);
 	});
 	it("waits: after a stop Pi couldn't confirm, the turn gets today's ended refusal and nothing reaches AGY", async () => {
-		const real = AcpOwner.prototype.close, spy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) { await real.call(this); return { classification: "stop-unverified", retirement: "unknown" } as any; });
-		afterEachRestore.push(() => spy.mockRestore());
+		unverifiedStops();
 		const { c, done, turn } = await holdAndStart("ids,context-counts,compact:hold-die");
 		release(c); await done; const answer = await turn;
 		expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(answer.error).toBe(AGY_COPY.ended);
@@ -567,6 +640,13 @@ describe("pi-21.11 /compact in an AGY chat: waits and closing", { timeout: 40000
 		const stop = new AbortController(), turn = c.send("Turn", { signal: stop.signal }); await sleep(100); stop.abort();
 		const answer = await turn; expect(answer.error).toBe("AGY request cancelled before input. Your message was not sent."); expect(c.prompts()).toEqual(["A", "/compact"]);
 		release(c); await done; expect(c.last()).toEqual({ text: COMPACTED, kind: "info" });
+	});
+	it("waits: a turn that waited through a closed session is refused, and starts no second AGY", async () => {
+		const c = start("ids,context-counts,compact:hold"); await c.send("A");
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact"));
+		const turn = c.send("Turn"); await sleep(100); await c.quit(); await done;
+		const answer = await turn;
+		expect(answer.error).toBe(AGY_COPY.branch); expect(c.prompts(), "nothing reached AGY after the close").toEqual(["A", "/compact"]); expect(c.children().started, "no second AGY").toBe(1);
 	});
 	it("closing: Pi quitting during a compaction says nothing, and the chat reopens with its count unknown", async () => {
 		const c = start("ids,context-counts,compact:hold"); await c.send("A"); const first = c.conversation();
