@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeF
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { readSavedSession, selectAcpRecoveryAnchor } from "./lib/agy-recovery.js";
+import { readSavedSession, selectAcpContinuation } from "./lib/agy-recovery.js";
+const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => selectAcpContinuation(...a)?.anchor;
 import { replayScreen } from "./test-support/rbf-pty-screen.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
 import { pngBytes } from "./test-support/agy-test-images.js";
@@ -629,7 +630,7 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 		expect(completions[2].data.effort).toBe("high");
 		expect(completions[3].data.acpSessionId).toBe(completions[0].data.acpSessionId);
 
-		// readSavedSession + selectAcpRecoveryAnchor accept the saved session file cleanly (no mismatch after [maxtokens]).
+		// readSavedSession + selectAcpContinuation accept the saved session file cleanly (no mismatch after [maxtokens]).
 		const [firstHeader, ...firstBranch] = firstEntries;
 		const savedSession = readSavedSession(
 			{
@@ -641,7 +642,7 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 			firstHeader.cwd,
 		);
 		const probeUser = { id: "probe-next", parentId: savedSession.branch.at(-1).id, type: "message", message: { role: "user", content: [{ type: "text", text: "probe next" }] } };
-		const anchor = selectAcpRecoveryAnchor(
+		const anchor = anchorOf(
 			{ ...savedSession, all: [...savedSession.all, probeUser], branch: [...savedSession.branch, probeUser] },
 			probeUser.id,
 		);
@@ -964,7 +965,7 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 		const acpSessionId = completions[0].data.acpSessionId;
 		expect(completions[1].data.acpSessionId).toBe(acpSessionId);
 
-		// readSavedSession + selectAcpRecoveryAnchor accept the saved session cleanly.
+		// readSavedSession + selectAcpContinuation accept the saved session cleanly.
 		const [header, ...branch] = saved;
 		const savedSession = readSavedSession(
 			{
@@ -976,7 +977,7 @@ describe("pi-21.3 ACP chat in actual Pi with a fake ACP server", () => {
 			header.cwd,
 		);
 		const probeUser = { id: "probe-next", parentId: savedSession.branch.at(-1).id, type: "message", message: { role: "user", content: [{ type: "text", text: "probe next" }] } };
-		const anchor = selectAcpRecoveryAnchor(
+		const anchor = anchorOf(
 			{ ...savedSession, all: [...savedSession.all, probeUser], branch: [...savedSession.branch, probeUser] },
 			probeUser.id,
 		);

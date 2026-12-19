@@ -1,6 +1,7 @@
 // Local consistency evidence for ACP turns: the saved branch read back from disk, and the chain of AGY records on it. This is not native head
 // verification or a cross-process lease: one Pi process must be the sole writer.
 import { createHash } from "node:crypto";
+import { parseVersion, versionAtLeast } from "./agy-native.js";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync, fsyncSync, realpathSync } from "node:fs";
 
 // The record types the deleted CLI route wrote. Nothing reads or writes them any more; the names stay so a session that holds one is recognised as CLI-born and refused (ER9). `rbf-agy-conversation/v1` is AGY_PROVENANCE in rbf-agy.ts.
@@ -114,7 +115,7 @@ export function appendEvidence(pi: { appendEntry(type: string, data: any): unkno
 	return entry;
 }
 
-/** What an ACP chat's saved branch proves: the conversation record, the latest completion (null before the first turn) and the frozen settings identity. */
+/** What an ACP chat's saved branch proves: the conversation record, the latest completion (null before the first turn, and after a turn its answer alone closed) and the frozen settings identity. */
 export interface AcpAnchor {
 	conversation: any;
 	completion: any | null;
@@ -140,21 +141,29 @@ function acpContent(e: any): boolean {
 	return typeof content === "string" || (Array.isArray(content) && content.every((c: any) => (c?.type === "text" && typeof c.text === "string") || (c?.type === "thinking" && typeof c.thinking === "string")));
 }
 
+interface AcpWalk {
+	conversation: any; completion: any | null;
+	/** Set when the branch's last AGY turn is ended by its answer alone: its completion record is on another branch, out of a copy, or was never written. */
+	answerEnd: { intent: any; answer: any } | undefined;
+	c: any; ident: { sessionId: string; sessionFile: string } | undefined; policyHash: string | null | undefined;
+}
 /**
- * The ACP recovery chain. Walks the saved branch from its conversation record and returns the anchor to resume, `undefined` when the branch holds no ACP chat
- * (so a new one starts), or throws RecoveryError: `unknown` for a dispatch no completion closed, `mismatch` for anything the design does not let sit there.
- * Pi's own passive entries (model and thinking-level changes, names, labels) and other extensions' custom entries may sit anywhere after the conversation record;
- * every other Pi entry type (compaction, branch summary, usage, context edit) and every AGY record it does not list is a mismatch.
- * `refusing` asks for the anchor a refusal record would name: the message being refused is the last one and may hold anything, audio included, since nothing will be sent.
- * `wake` asks for the anchor a wake turn would sit on: there is no new user message (`newUserId` is ignored), and the branch after the anchor holds none that nothing answered.
+ * The ACP recovery chain. Walks the saved branch from its last conversation record; `undefined` when the branch holds no ACP chat (so a new one starts), or throws RecoveryError:
+ * `unknown` for a turn whose end the branch can't show, `mismatch` for anything the design does not let sit there. Pi's own passive entries (model and thinking-level changes,
+ * names, labels, branch summaries) and other extensions' custom entries may sit anywhere after the conversation record; every other Pi entry type (compaction, usage, context
+ * edit) and every AGY record it does not list is a mismatch.
  */
-export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, refusing = false, wake = false): AcpAnchor | undefined {
+function walkAcpChain(saved: SavedSession, newUserId: string, refusing: boolean, wake: boolean): AcpWalk | undefined {
 	const entries = saved.branch;
 	const isAcp = (e: any) => e?.type === "custom" && /^rbf-agy-acp-/.test(typeof e.customType === "string" ? e.customType : "");
-	const ci = entries.findIndex(e => e.type === "custom" && e.customType === AGY_ACP_CONVERSATION);
+	const ci = entries.map(e => e.type === "custom" && e.customType === AGY_ACP_CONVERSATION).lastIndexOf(true);
 	if (ci < 0) return entries.some(isAcp) ? mismatch() : undefined;
 	const conversation = entries[ci], c = conversation.data;
-	if (!c || !isString(c.acpSessionId) || c.cwd !== saved.cwd || c.piSessionId !== saved.sessionId) return mismatch();
+	if (!c || !isString(c.acpSessionId) || c.cwd !== saved.cwd || !isString(c.piSessionId)) return mismatch();
+	// A second conversation record on one branch is a fork of the history before it, or a new conversation when nothing before it reached AGY.
+	if (!c.forkedFrom && entries.slice(0, ci).some(e => e.type === "custom" && (e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_WAKE))) return mismatch();
+	if (c.forkedFrom !== undefined && !(isString(c.forkedFrom?.acpSessionId) && isString(c.forkedFrom?.agyMessageId) && entries.slice(0, ci).some(e => e.customType === AGY_ACP_CONVERSATION))) return mismatch();
+	let ident: { sessionId: string; sessionFile: string } | undefined = isString(c.sessionFile) ? { sessionId: c.piSessionId, sessionFile: c.sessionFile } : undefined;
 	const prefixes: string[] = [], prefix = createHash("sha256").update("[");
 	let included = 0;
 	for (let i = 0; i <= entries.length; i++) {
@@ -167,8 +176,12 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 	// `intent` is the open turn: a dispatch (its input is the user's message) or a wake (its input is the marker). Both are closed by a completion that names them.
 	let completion: any = null, intent: { entry: any; index: number; input: string; wake: boolean } | undefined, policyHash: string | null | undefined, activity = 0, anchorIndex = ci;
 	const refused = new Set<string>();
-	const tuple = (d: any) => {
-		if (!d || typeof d !== "object" || d.sessionId !== saved.sessionId || d.sessionFile !== saved.sessionFile || d.cwd !== saved.cwd || d.acpSessionId !== c.acpSessionId || !(d.policyHash === null || digest(d.policyHash))) return false;
+	const isWho = (d: any, who: { sessionId: string; sessionFile: string }) => d.sessionId === who.sessionId && d.sessionFile === who.sessionFile;
+	const tuple = (d: any, refusal = false) => {
+		if (!d || typeof d !== "object") return false;
+		if (!ident && d.sessionId === c.piSessionId && isString(d.sessionFile)) ident = { sessionId: d.sessionId, sessionFile: d.sessionFile };
+		if (!((ident && isWho(d, ident)) || (refusal && isString(d.sessionId) && isString(d.sessionFile)))) return false;
+		if ( d.cwd !== saved.cwd || d.acpSessionId !== c.acpSessionId || !(d.policyHash === null || digest(d.policyHash))) return false;
 		if (policyHash !== undefined && d.policyHash !== policyHash) return false;
 		policyHash = d.policyHash;
 		return true;
@@ -179,13 +192,32 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 		if (messages.length !== (assistantId ? 2 : 1) || messages[0]?.id !== userId || messages[0]?.message?.role !== "user" || !(anyContent || sentContent(messages[0]))) return mismatch();
 		if (assistantId && (messages[1]?.id !== assistantId || messages[1]?.message?.role !== "assistant" || !acpContent(messages[1]))) return mismatch();
 	};
+	let answerEnd: AcpWalk["answerEnd"];
+	{
+		const named = new Set(entries.filter(e => e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_REFUSAL).map(e => e.data?.userId)), chatMessages = entries.slice(ci + 1).filter(isChatMessage);
+		for (let k = 0; k + 1 < chatMessages.length; k++) {
+			const u = chatMessages[k], a = chatMessages[k + 1];
+			if (u.message?.role === "user" && !named.has(u.id) && a.message?.role === "assistant" && (a.message.stopReason === "error" || a.message.stopReason === "aborted") && acpContent(a)) { refused.add(u.id); refused.add(a.id); }
+		}
+	}
+	// Close an open turn on its answer: Pi saves an answer only once its turn has ended (Pi 1.9.1 docs/message-types.md: `pending` is never persisted), even when its completion record is on another branch, out of a copy, or was never written.
+	const endByAnswer = (end: number) => {
+		const a = entries.slice(intent!.index + 1, end).filter(e => isChatMessage(e) && !refused.has(e.id))[0];
+		if (!a || a.message?.role !== "assistant" || !acpContent(a) || !Object.values(ACP_OUTCOME).includes(a.message.stopReason)) throw new RecoveryError("unknown");
+		// Throw `unknown` unless the answer carries `rawStopReason`, this file holds the turn's completion, or the dispatch has no `agyVersion` and names another file: a copy of a turn saved before this build, which says nothing either way.
+		const d = intent!.entry.data, elsewhere = d.sessionFile !== undefined && d.sessionFile !== saved.sessionFile, old = d.agyVersion === undefined;
+		if (!isString(a.message.rawStopReason) && !saved.all.some(x => x.customType === AGY_ACP_COMPLETION && x.data?.dispatchId === intent!.entry.id) && !(elsewhere && old)) throw new RecoveryError("unknown");
+		answerEnd = { intent: intent!.entry, answer: a }; anchorIndex = entries.indexOf(a); windowStart = anchorIndex + 1; completion = null; intent = undefined;
+	};
 	for (let i = ci + 1; i < entries.length; i++) {
 		const e = entries[i];
-		if (!ACP_PASSIVE.has(e.type) && e.type !== "custom") return mismatch();
+		if (!ACP_PASSIVE.has(e.type) && e.type !== "custom" && e.type !== "branch_summary") return mismatch();
 		if (e.type !== "custom" || isForeignEntry(e)) continue;
 		const d = e.data, kind = e.customType;
 		if (![AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_ACTIVITY, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AGY_ACP_WAKE].includes(kind)) return mismatch();
 		if (!d || typeof d !== "object" || d.acpSessionId !== c.acpSessionId || (d.cwd !== undefined && d.cwd !== c.cwd) || (d.piSessionId !== undefined && d.piSessionId !== c.piSessionId)) return mismatch();
+		if (intent && kind === AGY_ACP_REFUSAL && isString(d.answerId)) endByAnswer(i);
+		if (answerEnd && kind !== AGY_ACP_REFUSAL) throw new RecoveryError("unknown");
 		if (kind === AGY_ACP_PERMISSION || kind === AGY_ACP_QUESTION) {
 			// A request between turns carries no message; one during a turn names the dispatch's user message.
 			if (!(d.inputEntryId === null || (intent && d.inputEntryId === intent.input))) return mismatch();
@@ -222,13 +254,13 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 			const a = messages[0];
 			if (messages.length !== 1 || a?.message?.role !== "assistant" || !acpContent(a) || a.id !== d.assistantId || entryFingerprint(a) !== d.assistantFingerprint || d.prefixHash !== prefixes[i]) return mismatch();
 			if (ACP_OUTCOME[d.outcome] === undefined || ACP_OUTCOME[d.outcome] !== a.message.stopReason) return mismatch();
-			completion = e; intent = undefined; windowStart = i + 1; anchorIndex = i; refused.clear();
+			completion = e; intent = undefined; windowStart = i + 1; anchorIndex = i;
 		}
 		else {
 			// A refusal: one user message and one error or aborted answer, nothing sent.
 			// Outside a turn no dispatch may be open. Inside one, accept the pairs that chats saved by v0.33.7 and earlier hold: a message typed while AGY worked, refused right after the turn's answer, its record naming the open dispatch.
 			// Later pairs of the same turn wait for their own records; the completion needs all covered.
-			if (!tuple(d) || d.conversationEntryId !== conversation.id || d.completionId !== (completion?.id ?? null) || d.prefixHash !== prefixes[i]) return mismatch();
+			if (!tuple(d, true) || d.conversationEntryId !== conversation.id || d.completionId !== (completion?.id ?? null) || (d.answerId ?? null) !== (answerEnd?.answer.id ?? null) || d.prefixHash !== prefixes[i]) return mismatch();
 			if (intent ? d.dispatchId !== intent.entry.id : d.dispatchId !== undefined) return mismatch();
 			if (intent) {
 				const inTurn = entries.slice(intent.index + 1, i).filter(x => isChatMessage(x) && !refused.has(x.id));
@@ -240,12 +272,49 @@ export function selectAcpRecoveryAnchor(saved: SavedSession, newUserId: string, 
 			refused.add(u.id); refused.add(a.id);
 		}
 	}
-	if (intent) throw new RecoveryError("unknown");
+	if (intent) endByAnswer(entries.length);
 	// `wake` asks whether a wake turn may start now: no user message is being sent, and none may sit unanswered after the anchor.
 	if (wake) { if (entries.slice(windowStart).some(x => isChatMessage(x) && !refused.has(x.id))) return mismatch(); }
 	else tail(windowStart, entries.length, newUserId, undefined, refusing);
-	// Another branch holding a later dispatch or completion of this ACP session means this branch is not the session's head.
-	const anchorId = (completion ?? conversation).id, anchorFileIndex = saved.all.findIndex(e => e.id === anchorId), selected = new Set(entries.map(e => e.id));
-	if (saved.all.slice(anchorFileIndex + 1).some(e => !selected.has(e.id) && /^rbf-agy-acp-(dispatch|completion)\//.test(e.customType ?? "") && e.data?.acpSessionId === c.acpSessionId)) return mismatch();
-	return { conversation, completion, acpSessionId: c.acpSessionId, cwd: c.cwd, policyHash };
+	return { conversation, completion, answerEnd, c, ident, policyHash };
+}
+
+export const AGY_FORK_VERSION = "1.6.0";
+export const HANDED_OVER = "handed_over";
+export const canFork = (version: unknown) => { const v = parseVersion(version); return v !== null && versionAtLeast(v, parseVersion(AGY_FORK_VERSION)!); };
+export type AcpContinuation =
+	| { kind: "resume"; anchor: AcpAnchor }
+	| { kind: "fork"; source: string; at: string; handedOver: boolean; anchor: AcpAnchor; answerId: string | null; /** The fork point's completion, for the context count saved with it. */ counted: any }
+	| { kind: "new"; anchor: AcpAnchor }
+	| { kind: "no-fork-point"; /** `silent`: the answer has no id: AGY wrote nothing in that turn, or the message took over a running turn. `agy`: the AGY that ran it can't fork (`version`). `old`: saved before this build. */ why: "silent" | "agy" | "old"; version?: string; anchor: AcpAnchor; answerId: string | null };
+/**
+ * How a new message goes on from this branch, or `undefined` when the branch holds no AGY chat; throws RecoveryError when its chain doesn't hold.
+ * `refusing` asks for the anchor a refusal record would name: the message being refused is the last one and may hold anything, audio included, since nothing will be sent.
+ * `wake` asks for the anchor a wake turn would sit on: there is no new user message (`newUserId` is ignored), and the branch after the anchor holds none that nothing answered.
+ */
+export function selectAcpContinuation(saved: SavedSession, newUserId: string, refusing = false, wake = false): AcpContinuation | undefined {
+	const w = walkAcpChain(saved, newUserId, refusing, wake);
+	if (!w) return undefined;
+	const { conversation, completion, answerEnd, c, policyHash } = w, acp = c.acpSessionId;
+	const anchor: AcpAnchor = { conversation, completion, acpSessionId: acp, cwd: c.cwd, policyHash };
+	const mine = c.piSessionId === saved.sessionId && (w.ident ? w.ident.sessionFile === saved.sessionFile : c.sessionFile === undefined || c.sessionFile === saved.sessionFile);
+	const anchorEntry = answerEnd?.answer ?? completion ?? conversation, at = saved.all.findIndex(e => e.id === anchorEntry.id), onBranch = new Set(saved.branch.map(e => e.id));
+	const after = saved.all.slice(at + 1).filter(e => !onBranch.has(e.id));
+	const moved = after.some(e => (/^rbf-agy-acp-(dispatch|completion|wake)\//.test(e.customType ?? "") && e.data?.acpSessionId === acp) || (e.type === "custom_message" && (e.customType === AGY_WAKE_MARKER || e.customType === AGY_WAKE_GONE)));
+	if (mine && !moved && !answerEnd) return { kind: "resume", anchor };
+	const dispatchOf = (id: string) => saved.all.find(e => e.id === id);
+	if (!answerEnd && !completion) {
+		const ff = c.forkedFrom;
+		if (!(ff && isString(ff.acpSessionId) && isString(ff.agyMessageId))) return { kind: "new", anchor };
+		// Fork again: nothing of the last fork was saved but a refusal, which holds the fork point's settings hash. The fork point's own answer says how its turn ended and what it counted.
+		const before = saved.branch.slice(0, saved.branch.indexOf(conversation)), point = before.filter(e => e.message?.role === "assistant" && e.message.responseId === ff.agyMessageId).at(-1);
+		const counted = point ? saved.all.find(e => e.customType === AGY_ACP_COMPLETION && e.data?.assistantId === point.id) ?? null : null;
+		return { kind: "fork", source: ff.acpSessionId, at: ff.agyMessageId, handedOver: point?.message.rawStopReason === HANDED_OVER, anchor, answerId: null, counted };
+	}
+	const answer = answerEnd?.answer ?? dispatchOf(completion.data.assistantId), opened = answerEnd?.intent ?? dispatchOf(completion.data.dispatchId);
+	const id = answer?.message?.responseId;
+	const v = opened?.data?.agyVersion;
+	if (!isString(id)) return { kind: "no-fork-point", why: canFork(v) ? "silent" : isString(v) ? "agy" : "old", ...(isString(v) ? { version: v } : {}), anchor, answerId: answerEnd ? answer.id : null };
+	const own = completion ?? saved.all.find(e => e.customType === AGY_ACP_COMPLETION && e.data?.dispatchId === opened?.id);
+	return { kind: "fork", source: acp, at: id, handedOver: answer.message.rawStopReason === HANDED_OVER, anchor, answerId: answerEnd ? answer.id : null, counted: own ?? null };
 }

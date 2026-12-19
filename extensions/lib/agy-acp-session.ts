@@ -1,6 +1,7 @@
 // One `agy acp` child and the one ACP session it serves for one Pi conversation (ACP 1.5.3).
 // Pi owns the child: it starts it, speaks to it through AcpClient, and is the only thing that stops it.
 // Nothing here knows about Pi's session file, records or UI; rbf-agy.ts joins them.
+import { canFork } from "./agy-recovery.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { AcpClient, AcpLostError, AcpReply, AcpRpcError, type RpcId } from "./agy-acp.js";
 import { BOUNDS, type CleanupOutcome } from "./agy-native.js";
@@ -100,6 +101,8 @@ export interface AcpPromptResult {
 	repliedWith?: string;
 	/** The AGY turn that reply, or `stopReason` when it is AGY's reply, closes: rows of later turns are not that reply's to settle. Absent for a result that is not AGY's word on a turn. */
 	turn?: number;
+	/** AGY's id for the last thing it wrote in this message's own turn: the point AGY can fork after. Absent when AGY wrote nothing in it, or when Pi can't tell its words from the turn it took over. */
+	messageId?: string;
 }
 /**
  * `released`: a turn AGY is still running that no Pi message shows; its frames wait in a buffer until the next prompt takes it over (`prompt()`), or Pi shows (`showReleased()`) or stops it (`stopReleased()`).
@@ -107,7 +110,7 @@ export interface AcpPromptResult {
  */
 export type AcpState = "idle" | "prompting" | "waking" | "released" | "accepting" | "ineligible" | "retired";
 /** How a wake turn ended: AGY went quiet, Pi cancelled it (Esc), or Pi let go of it for the next prompt (`release()`). */
-export interface AcpWakeResult { ended: "quiet" | "cancelled" | "released"; /** AGY changed model or thinking level during the wake, and no call of Pi's explains it. */ diverged: boolean; }
+export interface AcpWakeResult { ended: "quiet" | "cancelled" | "released"; /** AGY changed model or thinking level during the wake, and no call of Pi's explains it. */ diverged: boolean; messageId?: string; }
 export interface AcpWakeOptions {
 	signal?: AbortSignal;
 	/** How long AGY must stay silent before the wake ends. 3 s unless a test shortens it. */
@@ -164,7 +167,8 @@ export class AcpConfigError extends Error {
 	constructor(readonly kind: "unsupported" | "not-confirmed") { super(kind); this.name = "AcpConfigError"; }
 }
 export class AcpStartError extends Error {
-	constructor(readonly kind: "startup" | "sign-in" = "startup") {
+	/** `version`: this AGY can't fork (`detail` is its version). `fork`: AGY refused the fork or its load, with its words in `detail`. `fork-point`: AGY's copy is missing or doesn't end where Pi asked. */
+	constructor(readonly kind: "startup" | "sign-in" | "version" | "fork" | "fork-point" = "startup", readonly detail = "") {
 		super(kind === "sign-in" ? "AGY ACP requires sign-in" : "AGY ACP could not be started");
 		this.name = "AcpStartError";
 	}
@@ -229,6 +233,10 @@ function watchChild(child: ChildProcessWithoutNullStreams): ChildWatch {
 	return seen;
 }
 
+const messageIdOf = (u: any): string | undefined => (u?.sessionUpdate === "agent_message_chunk" || u?.sessionUpdate === "agent_thought_chunk") && typeof u.messageId === "string" && u.messageId.length > 0 ? u.messageId : undefined;
+/** What `session/load` replays of the saved conversation. */
+const REPLAYED = new Set(["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "usage_update", "config_option_update", "session_info_update"]);
+
 export class AcpOwner {
 	private _state: AcpState = "idle";
 	private commands: Set<string> | undefined;
@@ -265,6 +273,14 @@ export class AcpOwner {
 	/** A wake can only follow a turn: set when the first prompt's result arrives. Frames that follow `session/new` or `session/resume` are not AGY waking. */
 	private armed = false;
 	private wakeHoldUntil = 0;
+	/**
+	 * Each message id AGY sent, with the number of the send or wake it first arrived under. AGY answers the earlier prompt as soon as it accepts a new one, and that turn's last words can still follow, so a frame's `turnCounter` does not say
+	 * whose words they are.
+	 */
+	private ids = new Map<string, number>();
+	private idEpoch = 0;
+	private shownId: string | undefined;
+	agyVersion: string | undefined;
 	/** How long a wake waits for the provider's turn before the owner gives it up. WAKE_ATTACH_MS in use; a test seam otherwise. */
 	wakeAttachMs = WAKE_ATTACH_MS;
 	/** How long a released wake, which has no prompt to reply to, must be silent to count as ended. WAKE_QUIET_MS in use; a test seam otherwise. */
@@ -353,35 +369,65 @@ export class AcpOwner {
 	/** The same, but `session/resume` of a session an earlier Pi process created. AGY resets its model and thinking level on resume; configure() sets them again. */
 	static resume(options: { executable: string; cwd: string; args: string[]; acpSessionId: string; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }): Promise<AcpOwner> { return AcpOwner.start(options, options.acpSessionId); }
 
-	private static async start(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }, resumeId?: string): Promise<AcpOwner> {
+	/**
+	 * The same, but a new conversation that holds `source`'s turns up to and including the one that wrote `at`.
+	 */
+	static fork(options: { executable: string; cwd: string; args: string[]; source: string; at: string; handedOver?: boolean; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }): Promise<AcpOwner> { return AcpOwner.start(options, undefined, { source: options.source, at: options.at, handedOver: options.handedOver === true }); }
+
+	private static async start(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }, resumeId?: string, fork?: { source: string; at: string; handedOver: boolean }): Promise<AcpOwner> {
 		let child: ChildProcessWithoutNullStreams;
 		try { child = spawn(options.executable, ["acp", ...options.args], { shell: false, detached: false, cwd: options.cwd, env: { ...process.env, PWD: options.cwd }, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams; }
 		catch { throw new AcpStartError(); }
 		const seen = watchChild(child);
 		let owner: AcpOwner | undefined;
 		const early: Array<[string, any]> = [];
+		let replaying = fork !== undefined, replayed: { id?: string; turn: string[] } = { turn: [] };
 		const client = new AcpClient(child, {
 			notification: (method, params) => {
 				if (owner) owner.onNotification(method, params);
+				else if (replaying && REPLAYED.has(params?.update?.sessionUpdate)) {
+					if (replayed.id === undefined || params.sessionId !== replayed.id) return;
+					const id = messageIdOf(params.update);
+					if (params.update.sessionUpdate === "user_message_chunk") replayed.turn = [];
+					else if (id !== undefined && replayed.turn.at(-1) !== id) replayed.turn.push(id);
+				}
 				else if (early.length < 64) early.push([method, params]);
 			},
 			request: (method, params, id) => owner ? owner.onRequest(method, params, id) : Promise.reject(new AcpRpcError(-32601)),
 			lost: error => owner?.markLost(error),
 		});
-		const abandon = async (kind: "startup" | "sign-in" = "startup"): Promise<never> => {
+		const abandon = async (kind: AcpStartError["kind"] = "startup", detail = ""): Promise<never> => {
 			await new AcpOwner(child, seen, options.cwd, "", [], client, () => { }).close();
-			throw new AcpStartError(kind);
+			throw new AcpStartError(kind, detail);
 		};
 		try {
 			const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } }, clientInfo: { name: "pi-rbf-agy", version: "1" } });
 			if (!isObject(init) || init.protocolVersion !== 1 || !isObject(init.agentCapabilities?.sessionCapabilities) || !isObject(init.agentCapabilities.sessionCapabilities.resume)) return await abandon();
+			const version = isObject(init.agentInfo) && typeof init.agentInfo.version === "string" ? init.agentInfo.version : undefined;
+			if (fork && !canFork(version)) return await abandon("version", version ?? "");
 			let created: unknown;
-			try { created = await client.request(resumeId ? "session/resume" : "session/new", resumeId ? { sessionId: resumeId, cwd: options.cwd, mcpServers: [] } : { cwd: options.cwd, mcpServers: [] }); }
+			if (fork) {
+				try {
+					const copy = await client.request("session/fork", { sessionId: fork.source, cwd: options.cwd, mcpServers: [], _meta: { jetbrains: { air: { fork: { messageId: fork.at } } } } });
+					if (!isObject(copy) || typeof copy.sessionId !== "string" || !copy.sessionId || copy.sessionId === fork.source) return await abandon("fork-point");
+					replayed.id = copy.sessionId;
+					const loaded = await client.request("session/load", { sessionId: copy.sessionId, cwd: options.cwd, mcpServers: [] });
+					created = { ...copy, ...(isObject(loaded) ? loaded : {}), sessionId: copy.sessionId };
+				}
+				catch (error) {
+					if (error instanceof AcpStartError) throw error;
+					return isAcpSignInError(error) ? await abandon("sign-in") : error instanceof AcpRpcError ? await abandon("fork", error.wireMessage ?? "") : await abandon();
+				}
+				replaying = false;
+				if (fork.handedOver ? !replayed.turn.includes(fork.at) : replayed.turn.at(-1) !== fork.at) return await abandon("fork-point");
+			}
+			else try { created = await client.request(resumeId ? "session/resume" : "session/new", resumeId ? { sessionId: resumeId, cwd: options.cwd, mcpServers: [] } : { cwd: options.cwd, mcpServers: [] }); }
 			catch (error) { return await abandon(isAcpSignInError(error) ? "sign-in" : "startup"); }
 			const config = readConfig(isObject(created) ? created.configOptions : undefined);
 			if (!isObject(created) || typeof created.sessionId !== "string" || !created.sessionId || (resumeId !== undefined && created.sessionId !== resumeId) || !config) return await abandon();
 			owner = new AcpOwner(child, seen, options.cwd, created.sessionId, config, client, options.onLost ?? (() => { }), options.requests, isObject(init.agentCapabilities.sessionCapabilities.close));
 			if (options.wakeAttachMs !== undefined) owner.wakeAttachMs = options.wakeAttachMs;
+			owner.agyVersion = version;
 			for (const [method, params] of early) owner.onNotification(method, params);
 			return owner;
 		}
@@ -407,8 +453,10 @@ export class AcpOwner {
 			this.resetSteps();
 			this.noteStep(u);
 			this.startWake([{ kind: "update", update: u, turn: this.turnCounter }]);
+			this.noteId(u);
 			return;
 		}
+		this.noteId(u);
 		this.noteStep(u);
 		if (this.rel) {
 			this.rel.lastFrameAt = Date.now();
@@ -423,7 +471,10 @@ export class AcpOwner {
 		this.applyUpdate(u, this.turnCounter);
 	}
 
+	private noteId(u: any): void { const id = messageIdOf(u); if (id !== undefined && !this.ids.has(id)) this.ids.set(id, this.idEpoch); }
+
 	private applyUpdate(u: any, turn: number): void {
+		if (this.active !== undefined) this.shownId = messageIdOf(u) ?? this.shownId;
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") { this.turnSpoke = true; this.active?.text(u.content.text); } break;
 			case "agent_thought_chunk": if (u.content?.type === "text" && typeof u.content.text === "string") { this.turnSpoke = true; this.active?.thought(u.content.text); } break;
@@ -544,6 +595,7 @@ export class AcpOwner {
 	private canWake(): boolean { return this.armed && this.wakeListener !== undefined && Date.now() >= this.wakeHoldUntil && this.lostReason === undefined; }
 
 	private startWake(buffer: BufferedFrame[] = [], prompt?: PromptSlot) {
+		if (!prompt) this.idEpoch++;
 		const wake: NonNullable<typeof this.wake> = { buffer, attached: false, lastFrameAt: Date.now(), frames: 0, prompt, after: [] };
 		wake.timer = setTimeout(() => {
 			if (this.wake !== wake || wake.attached) return;
@@ -737,6 +789,7 @@ export class AcpOwner {
 		wake.attached = true;
 		clearTimeout(wake.timer);
 		this.active = handlers;
+		this.shownId = undefined;
 		this._diverged = false;
 		// The pair the wake is measured against is frozen here, when the provider attaches, not when AGY first spoke: Pi's own settings step can still be running when a wake starts, and its calls (and their echoes, held
 		// in the buffer) explain the change to the pair. It is the acknowledged pair, or the snapshot when an update nobody asked for cleared the acknowledgement. Frames held in the buffer are not in it yet, so a move
@@ -800,14 +853,15 @@ export class AcpOwner {
 				check();
 			});
 			const diverged = this._diverged;
-			if (ended === "released") return { ended, diverged };
+			const own = this.shownId !== undefined ? { messageId: this.shownId } : {};
+			if (ended === "released") return { ended, diverged, ...own };
 			if (ended === "cancelled") this.wakeHoldUntil = Date.now() + WAKE_HOLDOFF_MS;
 			this.expectedEchoes = [];
 			const after = wake.after.splice(0);
 			this.abandonWake(); // a request still waiting (Esc came before it was handled) gets the reply for a stopped turn; the owner is idle again
 			// What AGY sent in the same read as its reply is its next turn: a wake of its own, unless the owner cannot wake (Pi holds off after an Esc, the link is lost or retired, or no one listens for a wake).
 			if (this.state === "idle" && AcpOwner.shows(after) && this.canWake()) this.startWake(after); else this.dropBuffer(after);
-			return { ended, diverged };
+			return { ended, diverged, ...own };
 		}
 		catch (error) {
 			this.move("waking", "ineligible"); // before abandonWake, which would put an owner back to idle
@@ -924,7 +978,9 @@ export class AcpOwner {
 		const slot: PromptSlot = {};
 		let settled = false, sent = false, retried = false, cancelling = false, endResult: AcpPromptResult | undefined;
 		let acceptTimer: ReturnType<typeof setTimeout> | undefined, cancelTimer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, stopAccepting: ((value?: unknown, turn?: number) => void) | undefined, stopUnconfirmed: (() => void) | undefined;
-		const fail = (error: AcpLostError) => { if (!settled) this.turnOpen = true; done(() => reject(error)); }, released = () => done(() => resolve({ stopReason: "end_turn", diverged: this._diverged, usage: this.lastTurnUsage, released: true }));
+		const fail = (error: AcpLostError) => { if (!settled) this.turnOpen = true; done(() => reject(error)); }, released = () => done(() => resolve({ stopReason: "end_turn", diverged: this._diverged, usage: this.lastTurnUsage, released: true, ...ownId() }));
+		let epoch = -1;
+		const ownId = (): { messageId?: string } => { const own = rel === undefined ? [...this.ids].filter(([, at]) => at === epoch).at(-1)?.[0] : undefined; return own !== undefined ? { messageId: own } : {}; };
 		let resolve!: (result: AcpPromptResult) => void, reject!: (error: unknown) => void;
 		const result = new Promise<AcpPromptResult>((res, rej) => { resolve = res; reject = rej; });
 		const done = (fn: () => void) => {
@@ -966,7 +1022,7 @@ export class AcpOwner {
 			this.move("prompting", "idle");
 			const u = value.usage;
 			// Resolved when the request settles, after the rest of the read: a link that breaks right behind the reply still fails the turn.
-			endResult = { stopReason: value.stopReason, turn: this.turnCounter++, diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
+			endResult = { stopReason: value.stopReason, turn: this.turnCounter++, ...ownId(), diverged, usage: isObject(u) ? { input: tokens(u.inputTokens), output: tokens(u.outputTokens), cacheRead: tokens(u.cachedReadTokens), cacheWrite: tokens(u.cachedWriteTokens), totalTokens: tokens(u.totalTokens) } : undefined };
 		};
 		const refused = (error: AcpRpcError) => {
 			rel!.live = false;
@@ -988,6 +1044,7 @@ export class AcpOwner {
 		};
 		const send = () => {
 			sent = true;
+			epoch = ++this.idEpoch;
 			this.lastTurnUsage = undefined;
 			const req = this.client.request("session/prompt", { sessionId: this.acpSessionId, prompt: blocks }, { timeoutMs: null, maxOutboundBytes: options?.maxOutboundBytes, onResult: value => this.onPromptReply(slot, value) });
 			if (!rel) this.openPrompt = slot;
