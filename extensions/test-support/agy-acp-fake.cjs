@@ -227,19 +227,17 @@ module.exports = function run(cfg) {
 			if (text.length > 300) record({ promptEdges: { length: text.length, head: text.slice(0, 60), tail: text.slice(-40), skillCommand: text.includes("/skill:") } });
 			notify(sid, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 			switch (scenario) {
-				// pi-21.11: `/compact` as AGY 1.6.1 answers it (probes 2026-12-18 and 2026-12-19): `end_turn` with no text and no message id, after one `usage_update` that is the summarizing call's size (66,196), not the chat's; the same count again while idle just after.
-				// `compact:<ending>` picks the ending, `ok` by default.
+				// `/compact` as AGY 1.6.1 answers it, from the probes in agents/pi-21.11/test-results/compact-probe-*: `end_turn` with no text and no message id, after one `usage_update` of the summarizing call's size, and the same count again once idle.
 				case "compact": {
 					turn.noCount = true;
 					const sized = () => notify(sid, { sessionUpdate: "usage_update", used: 66196, size: 1048576 });
 					const done = () => { end(); setTimeout(sized, 5); };
 					sized();
 					switch (compactEnding) {
-						case "hold": // stays open until the release file appears or Esc cancels it
+						case "hold":
 							while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
 							if (turn.settled) return;
 							return done();
-						// AGY carries on by itself right after the compaction: a chunk, then a count of its own.
 						case "wake": { done(); await sleep(60); notify(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "On my own." } }); await sleep(20); notify(sid, { sessionUpdate: "usage_update", used: 40000, size: 1048576 }); return; }
 						// The endings AGY's /compact has not been seen to give, one for each line of the copy table.
 						case "thought": notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Summarizing." } }); return done();
@@ -1150,7 +1148,8 @@ module.exports = function run(cfg) {
 						default: return recorded();
 					}
 				};
-				if (modes.has("hold-set")) { (async () => { while (!fs.existsSync(cfg.release)) await sleep(5); if (modes.has("die-on-release")) process.exit(2); if (modes.has("die-once") && !fs.existsSync(cfg.release + ".died")) { fs.writeFileSync(cfg.release + ".died", ""); process.exit(2); } go(); })(); return; } // replies wait for the release file; die-on-release: AGY dies instead of answering
+				if (modes.has("hold-set")) { (async () => { while (!fs.existsSync(cfg.release)) await sleep(5); if (modes.has("die-on-release")) process.exit(2);
+					if (modes.has("die-once") && !fs.existsSync(cfg.release + ".died")) { fs.writeFileSync(cfg.release + ".died", ""); process.exit(2); } go(); })(); return; } // replies wait for the release file; die-on-release: AGY dies instead of answering; die-once: it dies only the first time
 				if (slowSet > 0) setTimeout(go, slowSet); else go();
 				return;
 			}

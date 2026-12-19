@@ -482,7 +482,7 @@ export function installAgyUi(selected: () => boolean, contextText: () => string 
 		}
 	};
 }
-/** What `/compact` shows in an AGY chat (12_design-experience.md, the copy table). Pi's reasons for refusing a message are reused with `Nothing was compacted.` in place of `Your message was not sent.` */
+/** What `/compact` shows in an AGY chat (the copy table in 12_design-experience.md). */
 export const COMPACT_COPY = {
 	progress: "Compacting AGY context…",
 	compacted: "AGY context compacted. Its new size shows after your next message.",
@@ -513,12 +513,8 @@ const NO_HISTORY = "AGY needs Pi session history. Your message was not sent. Sta
 const COMPACT_BUSY_STATES = new Set(["prompting", "waking", "released", "accepting"]);
 const COMPACT_SUBMIT_INTERCEPTED_KEY = Symbol.for("rbf.agy.compactSubmitIntercepted");
 export const AGY_COMPACT_DISPATCHER_KEY = Symbol.for("rbf.agy.compactDispatcher");
-/** `/compact`, alone or with text after it. */
 const isCompactCommand = (text: unknown): boolean => typeof text === "string" && /^\/compact(?:\s|$)/.test(text.trim());
-/**
- * Wraps `Editor.prototype.submitValue` once per process, as `installCompactSubmitInterceptor` does in rbf-codex.ts (a copy, not an import: one provider's file shouldn't need another's; the wrapper rbf-rewind.ts installs is a third).
- * The wrapper looks the dispatcher up on the class at each Enter, so a `/reload` swaps the handler and never wraps twice, and it passes on everything the dispatcher doesn't take. Keep this in step with the Codex one if Pi renames `submitValue`.
- */
+/** Keep this in step with `installCompactSubmitInterceptor` in rbf-codex.ts (a copy of it) if Pi renames `submitValue`: rbf-rewind.ts wraps the same method. Read the dispatcher off the class at each Enter, so a `/reload` replaces the handler without wrapping `submitValue` again. */
 export function installAgyCompactSubmitInterceptor(EditorClass: typeof Editor = Editor): void {
 	const proto = EditorClass?.prototype as any;
 	if (!proto || proto[COMPACT_SUBMIT_INTERCEPTED_KEY] || typeof proto.submitValue !== "function") return;
@@ -760,7 +756,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			finally { listClose = listRender = undefined; listOpen = undefined; }
 		}
 		pi.registerCommand("agents-agy", { description: "See AGY's subagents in this chat: names, statuses and tasks", handler: async (_args, c) => openSubagents(c) });
-		/** The count saved with the completion the next message would resume or fork from. Keep this in step with the wake path's `selectAcpContinuation(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't go on with. A `resume` with a compaction after its turn (`compacted`) has none: AGY reports the new size on the next turn. */
+		/** The count saved with the completion the next message would resume or fork from. Keep this in step with the wake path's `selectAcpContinuation(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't go on with. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
 			try {
@@ -917,13 +913,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			signal?: AbortSignal;
 			/** Throws the branch copy when the branch moved since the caller last took its fingerprint. */
 			verify: () => void;
-			/** Called as soon as a child exists, before anything else can fail, so the caller can retire it. */
-			started?: (o: AcpOwner) => void;
+			/** Called as soon as a child exists, before anything else can fail, so the caller can retire it. `resumed`: the chat's record is already on the branch. */
+			started?: (o: AcpOwner, resumed: boolean) => void;
 			/** Called once a new chat's conversation record is on the branch, so the caller can take the new fingerprint. */
 			recorded?: () => void;
 			/** Runs on the live owner before Pi's pair is set. */
 			beforePair?: (o: AcpOwner) => Promise<void>;
-			/** A `/compact`, which has no new message: the chat is chosen as for a turn of AGY's own, and none is ever opened. */
+			/** Choose the chat as for a wake: `selectAcpContinuation`'s fourth argument. */
 			compaction?: boolean;
 		}
 		/**
@@ -954,7 +950,6 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				// Keep `workOutSavedCount` in step with this check.
 				if (anchor.policyHash !== undefined && anchor.policyHash !== (policy?.hash ?? null)) throw new Error(AGY_COPY.policy);
 				if (next!.kind === "no-fork-point") throw new Error(next!.why === "silent" ? FORK_COPY.noPoint : next!.why === "agy" ? FORK_COPY.oldAgy(next!.version!) : FORK_COPY.old);
-				if (next!.kind === "resume") acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
 			if (a.compaction) { if (!anchor || next!.kind === "new") throw new CompactLine(COMPACT_COPY.noContext); }
 			else if (!anchor || next!.kind === "new") {
@@ -1026,9 +1021,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			started.setWakeListener(() => onAcpWake(started), () => onAcpWakeDropped(started));
 			started.setContextListener(redrawContextRow);
 			started.setTurnEndListener((stopReason, turn) => settleSubagents(stopReason === undefined ? "unreported" : stopReason === "end_turn" ? "finished" : "stopped", started, turn));
-			a.started?.(started);
+			a.started?.(started, next?.kind === "resume");
 			if (!a.live()) throw new Error(AGY_COPY.ended);
-			if (next?.kind !== "resume") {
+			if (next?.kind === "resume") acpAnchor = { conversationId: anchor!.conversation.id, completionId: anchor!.completion?.id ?? null };
+			else {
+				// The branch may have moved during the start; the record appended below would fold that in.
+				a.verify();
 				try {
 					const entry = appendEvidence(pi, sm, a.cwd, AGY_ACP_CONVERSATION, { acpSessionId: started.acpSessionId, cwd: a.cwd, piSessionId: a.sid, sessionFile: a.saved.sessionFile, ...(next?.kind === "fork" ? { forkedFrom: { acpSessionId: next.source, agyMessageId: next.at } } : {}) });
 					acpAnchor = { conversationId: entry.id, completionId: null };
@@ -1315,9 +1313,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const reservation = Symbol("agy-acp-request");
 			const wakeRun = acpWakeRun; // the run before_agent_start saw start from the wake marker; read once
 			acpWakeRun = false;
-			// What the turn was called in. Taken in the async body, after a running compaction has finished: a compaction that ended by retiring AGY moves `generation`, and this turn is not refused for that.
-			let selectionAtStart = 0, epoch = 0, callSession: string | undefined, callFile: string | undefined, callCwd: string | undefined;
-			const capture = () => { selectionAtStart = acpSelectionGeneration; epoch = generation; callSession = ctx?.sessionManager.getSessionId(); callFile = ctx?.sessionManager.getSessionFile(); callCwd = ctx?.cwd; };
+			const callSession = ctx?.sessionManager.getSessionId(), callFile = ctx?.sessionManager.getSessionFile(), callCwd = ctx?.cwd;
+			// Taken in the async body after a running compaction has finished: one that ended by retiring AGY moves `generation`, and this turn is not refused for that.
+			let selectionAtStart = 0, epoch = 0;
+			const capture = () => { selectionAtStart = acpSelectionGeneration; epoch = generation; };
 			if (!compacting) capture();
 			let finished = false, started = false, revoked = false, claimed = false, createdOwner = false, nativeAttempted = false, limitExceeded = false;
 			let requestUser: { id: string; fingerprint: string } | undefined, requestBranch: string | undefined, used: AcpOwner | undefined;
@@ -1702,6 +1701,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						streamOptions?.signal?.removeEventListener("abort", stopWaiting);
 						capture();
 						if (streamOptions?.signal?.aborted) throw new Error("AGY request cancelled before input. Your message was not sent.");
+						if (shuttingDown || ctx?.sessionManager.getSessionId() !== callSession || ctx?.sessionManager.getSessionFile() !== callFile || ctx?.cwd !== callCwd) throw new Error(AGY_COPY.branch);
 					}
 					// A wake run that fails these is still Pi's own run of the marker: it ends as a stopped wake (runWake), not as a refusal of a message.
 					let admission: string | undefined;
@@ -1984,14 +1984,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (!readable) return refusalStream(model, AGY_COPY.branch);
 			return cliBorn ? refusalStream(model, CLI_BORN_COPY) : acpStreamSimple(model, context, streamOptions);
 		}
-		/** The model and effort of the branch's last AGY turn: the pair a compaction runs on, whatever Pi has selected since. `undefined` when AGY has had no turn on this branch. */
+		/** Run a compaction on the model and effort of the branch's last AGY turn, whatever Pi has selected since. */
 		function lastPair(): AcpSelection | undefined {
 			const record = [...branch()].reverse().find(e => e.type === "custom" && (e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_COMPLETION) && typeof e.data?.model === "string");
 			return record ? { model: record.data.model, ...(typeof record.data.effort === "string" ? { thought: record.data.effort } : {}) } : undefined;
 		}
 		/**
-		 * `/compact` in an AGY chat: sends AGY its own `/compact` as a turn Pi never shows (14_design-technical-system.md, "Flow through the system"). Never rejects: every ending is a line.
-		 * The box holds the editor, so no message, `/tree` or `/new` lands mid-compaction; `acpActive` holds the same reservation a message holds.
+		 * `/compact` in an AGY chat: sends AGY its own `/compact` as a turn Pi never shows (14_design-technical-system.md, "Flow through the system"). Every ending is a line.
+		 * The open box holds the editor, so no message, `/tree` or `/new` can start mid-compaction.
 		 */
 		async function runCompact(editor: any, rawText: string): Promise<void> {
 			const c = ctx;
@@ -2015,7 +2015,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				pair = last;
 			}
 			catch (error) { return notice(lineOf(error)); }
-			const reservation = Symbol("agy-compaction"), esc = new AbortController(), hadOwner = !!acpOwner;
+			const reservation = Symbol("agy-compaction"), esc = new AbortController();
+			let created: AcpOwner | undefined, recordLanded = false, moved = false;
 			let compactionOver!: () => void;
 			const mine = compacting = new Promise<void>(resolve => { compactionOver = resolve; });
 			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined, sent = false;
@@ -2024,7 +2025,19 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				const saved = readSavedSession(sm, cwd);
 				let expectedBranch = acpBranchFingerprint(branch());
 				const live = () => !esc.signal.aborted && epoch === generation && ctx?.sessionManager.getSessionId() === sid && ctx.sessionManager.getSessionFile() === file && ctx.cwd === c.cwd && selected() && sameAgyPolicy(policy, policyFile) && acpSelectionGeneration === selectionAtStart;
-				const checkBranch = () => { if (!live() || realpathSync(ctx!.cwd) !== cwd || acpBranchFingerprint(branch()) !== expectedBranch) throw new Error(AGY_COPY.branch); };
+				const idsAtStart = branch().map(e => e.id);
+				// A message another extension sent during the start extends the branch as it was: that is a busy chat. Anything else is a branch that moved, and an AGY started for the old one is not kept.
+				const checkBranch = () => {
+					if (!live() || realpathSync(ctx!.cwd) !== cwd) {
+						// Only the chat itself changing means a moved branch: Esc, another model or effort, or a changed settings file leave the AGY as it was.
+						moved = epoch !== generation || ctx?.sessionManager.getSessionId() !== sid || ctx.sessionManager.getSessionFile() !== file || ctx.cwd !== c.cwd || realpathSync(ctx.cwd) !== cwd || !selected();
+						throw new Error(AGY_COPY.branch);
+					}
+					if (acpBranchFingerprint(branch()) === expectedBranch) return;
+					const now = branch();
+					if (idsAtStart.every((id, i) => now[i]?.id === id)) throw new CompactLine(COMPACT_COPY.busy);
+					moved = true; throw new Error(AGY_COPY.branch);
+				};
 				editor.setText?.("");
 				acpActive = reservation;
 				void c.ui.custom<void>((tui, theme, _keys, done) => {
@@ -2035,17 +2048,18 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				}).catch(() => { });
 				const { owner: o } = await acquireAcpOwner({
 					cwd, sid, entries: branch(), saved, newUserId: "", wanted: pair, live, signal: esc.signal, verify: checkBranch, compaction: true,
-					recorded: () => { expectedBranch = acpBranchFingerprint(branch()); },
+					started: (child, resumed) => { created = child; recordLanded = resumed; },
+					recorded: () => { recordLanded = true; expectedBranch = acpBranchFingerprint(branch()); },
 					beforePair: async o => {
 						const names = await o.commandList(2000);
 						checkBranch();
-						if (!names) throw new Error(retrySafe(([name]) => ACP_COPY.listMissing(name!), ["compact"]));
+						if (!names) throw new Error(ACP_COPY.listMissing("compact"));
 						if (!names.has("compact")) throw new CompactLine(COMPACT_COPY.noCompact);
 					},
 				});
 				// AGY can start a turn of its own until the send: a send now would take that turn over (`prompt()` from `released`). Nothing awaits between this check and the send.
 				checkBranch();
-				if (o.state !== "idle" || o.working || acpWakeDeferred) throw new CompactLine(COMPACT_COPY.busy);
+				if (!c.isIdle() || o.state !== "idle" || o.working || acpWakeDeferred) throw new CompactLine(COMPACT_COPY.busy);
 				appendEvidence(pi, sm, cwd, AGY_COMPACTION, { acpSessionId: o.acpSessionId });
 				o.forgetCounts(); workOutSavedCount();
 				sent = true;
@@ -2058,7 +2072,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (failure) {
 					if (failure instanceof AcpRpcError && isAcpUpFrontRefusal(failure) && o.state === "idle") {
 						const reason = agyWords(failure.wireMessage);
-						line = { text: reason ? retrySafe(([r]) => COMPACT_COPY.refused(r!), [reason]) : COMPACT_COPY.refusedNoReason, kind: "warning" };
+						line = { text: reason ? COMPACT_COPY.refused(reason) : COMPACT_COPY.refusedNoReason, kind: "warning" };
 					}
 					else other = true;
 				}
@@ -2066,19 +2080,19 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				else if (toolFrame || result!.unconfirmed || result!.released) other = true;
 				else if (result!.stopReason === "cancelled") line = { text: COMPACT_COPY.stopped, kind: "info" };
 				else if (result!.stopReason !== "end_turn") other = true;
-				else line = words ? { text: retrySafe(([w]) => COMPACT_COPY.unconfirmed(w!), [words]), kind: "warning" } : { text: COMPACT_COPY.compacted, kind: "info" };
+				else line = words ? { text: COMPACT_COPY.unconfirmed(words), kind: "warning" } : { text: COMPACT_COPY.compacted, kind: "info" };
 				if (other) {
-					const complete = await retireAcp(o, false);
+					const complete = await retireAcp(o, false).catch(() => false);
 					if (complete && !seal.owner && acpOwner === o) forgetAcp();
 					line = { text: complete && !seal.owner ? COMPACT_COPY.otherEnding : COMPACT_COPY.otherEndingRestart, kind: "warning" };
 				}
 			}
 			catch (error) {
 				line = esc.signal.aborted && !sent ? { text: COMPACT_COPY.cancelled, kind: "info" } : { text: lineOf(error), kind: "warning" };
-				// Leaving with nothing sent: an AGY that still takes a prompt and has its conversation record stays for the next message. One that was lost, or that this compaction started and has no record, would be
+				// Leaving with nothing sent: an AGY that still takes a prompt and has its conversation record stays for the next message. One that was lost, or that this compaction started and has no record or was started for a branch the chat has left, would be
 				// an AGY the saved chat knows nothing about, as the message path retires it too.
 				const kept = acpOwner;
-				if (!sent && kept && (!kept.takesPrompt || (!hadOwner && !acpAnchor))) {
+				if (!sent && kept && (!kept.takesPrompt || (created === kept && (!recordLanded || moved)))) {
 					const complete = await retireAcp(kept, false).catch(() => false);
 					if (complete && !seal.owner && acpOwner === kept) forgetAcp();
 				}
@@ -2094,8 +2108,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		pi.registerFlag("agy-settings", { description: "Explicit user-owned AGY session-settings JSON file", type: "string" });
 		pi.registerProvider(AGY_PROVIDER, { api: AGY_API, baseUrl: "stdio://agy", apiKey: "agy-native-cli", models: [], refreshModels, streamSimple });
-		// The editor's `/compact` handler: this load's, looked up by the wrapper at each Enter (a `/reload` replaces it, and shutdown takes it away if it is still this one's).
-		const compactDispatcher = { owner: pi, shouldIntercept: () => ctx?.mode === "tui" && selected(), dispatch: (editor: any, text: string) => runCompact(editor, text) };
+		const compactDispatcher = { shouldIntercept: () => ctx?.mode === "tui" && selected(), dispatch: (editor: any, text: string) => runCompact(editor, text) };
 		installAgyCompactSubmitInterceptor();
 		(Editor as any)[AGY_COMPACT_DISPATCHER_KEY] = compactDispatcher;
 		function forgetAcp() { acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll(); }

@@ -294,7 +294,7 @@ export class AcpOwner {
 	private lastTurnUsage: AcpUsage | undefined;
 	private latestCount: AcpContextCount | undefined;
 	private untakenCount: AcpContextCount | undefined;
-	/** Set by `forgetCounts` and cleared when a later turn starts, a prompt's or AGY's own: a count AGY sends before that is the summarizing call's size, not the chat's, and is dropped. */
+	/** Drop counts until the next turn starts: after a compaction AGY sends the summarizing call's size, not the chat's. */
 	private dropCounts = false;
 	private contextListener: (() => void) | undefined;
 
@@ -318,7 +318,7 @@ export class AcpOwner {
 	get contextCount(): AcpContextCount | undefined { return this.latestCount; }
 	get turnCount(): AcpContextCount | undefined { return this.untakenCount; }
 	takeTurnCount(): AcpContextCount | undefined { const c = this.untakenCount; this.untakenCount = undefined; return c; }
-	/** After a compaction is sent: forgets the running count and the one a turn would save, and drops every count until a later turn starts (`prompt()` without `compaction`, or a wake). Step detection still reads every frame. */
+	/** Call just before sending a compaction. Counts stay dropped until a turn starts: a `prompt()` without `compaction`, or a wake. */
 	forgetCounts(): void { this.latestCount = this.untakenCount = undefined; this.dropCounts = true; try { this.contextListener?.(); } catch { } }
 	setContextListener(listener: (() => void) | undefined): void { this.contextListener = listener; }
 	/**
@@ -969,7 +969,7 @@ export class AcpOwner {
 	 * message before the prompt goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once. A second `-32603`
 	 * also leaves the turn released, with what was played already shown.
 	 */
-	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number; /** The prompt is a `/compact`: it doesn't end the count drop `forgetCounts` began. */ compaction?: boolean }): Promise<AcpPromptResult> {
+	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number; compaction?: boolean }): Promise<AcpPromptResult> {
 		if (this._state === "released" && this.rel?.ended && !this.rel.prompt && !AcpOwner.shows(this.rel.buffer)) { this.dropReleased(); this._state = "idle"; this.turnEnd(undefined, undefined); }
 		if (this._state === "waking" && this.wake && !this.wake.attached) {
 			const wake = this.wake;
