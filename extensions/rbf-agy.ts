@@ -492,6 +492,13 @@ export const COMPACT_COPY = {
 	noCompact: "This AGY version has no /compact. Nothing was compacted. Update AGY, then try again.",
 	/** `AGY_COPY.stopUnknown` is the one copy on the path with no ` Your message was not sent.` to cut at, so it has its own line. */
 	stopUnknown: "AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.",
+	cancelled: "Compaction cancelled. Nothing was sent.",
+	stopped: "AGY stopped the compaction.",
+	unconfirmed: (words: string) => `AGY didn't confirm the compaction. It said: "${words}".`,
+	refused: (reason: string) => `AGY refused the compaction: "${reason}". Nothing was compacted.`,
+	refusedNoReason: "AGY refused the compaction. Nothing was compacted.",
+	otherEnding: "AGY didn't confirm the compaction. Your next message goes on in the same chat.",
+	otherEndingRestart: "AGY didn't confirm the compaction, or that AGY stopped. Restart Pi to go on in this chat.",
 } as const;
 const NOT_SENT = " Your message was not sent.";
 /** The line for a reason Pi would refuse a message with: its text before ` Your message was not sent.`, then ` Nothing was compacted.` An error that is none of Pi-rbf's copies (a failed write, say) shows as it is, cleaned, then the same words. */
@@ -560,9 +567,13 @@ const MIB = 1024 * 1024;
 const decodedBytes = (data: string) => Math.max(0, Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0));
 /** AGY's "MB" is MiB. Rounds up to one decimal (20 MiB plus one byte reads 20.1), in whole tenths so no float rounding decides it. */
 const megabytes = (bytes: number) => { const tenths = Math.ceil(bytes * 10 / MIB); return `${Math.floor(tenths / 10)}.${tenths % 10}`; };
+/** AGY's words for a line: cleaned, on one line, cut to 200 characters, one trailing period dropped. Empty when nothing is left. */
+function agyWords(raw: string | undefined): string {
+	return [...sanitizeDisplayText(raw ?? "").replace(/[\t\r\n]+/g, " ").trim()].slice(0, 200).join("").trim().replace(/\.$/, "");
+}
 /** AGY's own reason for refusing a message up front, as the line Pi shows. AGY's words are untrusted: cleaned, put on one line (the sanitizer keeps tabs and newlines), cut to 200 characters, one trailing period dropped, and written through retrySafe. */
 function agyRefusedLine(wireMessage: string | undefined): string {
-	const cut = [...sanitizeDisplayText(wireMessage ?? "").replace(/[\t\r\n]+/g, " ").trim()].slice(0, 200).join("").trim().replace(/\.$/, "");
+	const cut = agyWords(wireMessage);
 	return cut ? retrySafe(([reason]) => ACP_COPY.agyRefused(reason!), [cut]) : ACP_COPY.agyRefusedNoReason;
 }
 
@@ -1990,8 +2001,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				pair = last;
 			}
 			catch (error) { return notice(lineOf(error)); }
-			const reservation = Symbol("agy-compaction"), esc = new AbortController();
-			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined;
+			const reservation = Symbol("agy-compaction"), esc = new AbortController(), hadOwner = !!acpOwner;
+			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined, sent = false;
 			try {
 				const cwd = realpathSync(c.cwd), sid = sm.getSessionId(), file = sm.getSessionFile();
 				const saved = readSavedSession(sm, cwd);
@@ -2021,10 +2032,41 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (o.state !== "idle" || o.working || acpWakeDeferred) throw new CompactLine(COMPACT_COPY.busy);
 				appendEvidence(pi, sm, cwd, AGY_COMPACTION, { acpSessionId: o.acpSessionId });
 				o.forgetCounts(); workOutSavedCount();
-				const result = await o.prompt([{ type: "text", text: "/compact" }], { text: () => { }, thought: () => { } }, { signal: esc.signal, cancelGraceMs: options.cancelGraceMs ?? 3000, compaction: true });
-				if (result.stopReason === "end_turn") line = { text: COMPACT_COPY.compacted, kind: "info" };
+				sent = true;
+				const said: string[] = [];
+				let toolFrame = false, result: Awaited<ReturnType<typeof o.prompt>> | undefined, failure: unknown;
+				try { result = await o.prompt([{ type: "text", text: "/compact" }], { text: d => { said.push(d); }, thought: () => { }, tool: () => { toolFrame = true; } }, { signal: esc.signal, cancelGraceMs: options.cancelGraceMs ?? 3000, compaction: true }); }
+				catch (error) { failure = error; }
+				const words = agyWords(said.join(""));
+				let other = false;
+				if (failure) {
+					if (failure instanceof AcpRpcError && isAcpUpFrontRefusal(failure) && o.state === "idle") {
+						const reason = agyWords(failure.wireMessage);
+						line = { text: reason ? retrySafe(([r]) => COMPACT_COPY.refused(r!), [reason]) : COMPACT_COPY.refusedNoReason, kind: "warning" };
+					}
+					else other = true;
+				}
+				else if (result!.diverged) { o.markIneligible(); other = true; }
+				else if (toolFrame || result!.unconfirmed || result!.released) other = true;
+				else if (result!.stopReason === "cancelled") line = { text: COMPACT_COPY.stopped, kind: "info" };
+				else if (result!.stopReason !== "end_turn") other = true;
+				else line = words ? { text: retrySafe(([w]) => COMPACT_COPY.unconfirmed(w!), [words]), kind: "warning" } : { text: COMPACT_COPY.compacted, kind: "info" };
+				if (other) {
+					const complete = await retireAcp(o, false);
+					if (complete && !seal.owner && acpOwner === o) forgetAcp();
+					line = { text: complete && !seal.owner ? COMPACT_COPY.otherEnding : COMPACT_COPY.otherEndingRestart, kind: "warning" };
+				}
 			}
-			catch (error) { line = { text: lineOf(error), kind: "warning" }; }
+			catch (error) {
+				line = esc.signal.aborted && !sent ? { text: COMPACT_COPY.cancelled, kind: "info" } : { text: lineOf(error), kind: "warning" };
+				// Leaving with nothing sent: an AGY that still takes a prompt and has its conversation record stays for the next message. One that was lost, or that this compaction started and has no record, would be
+				// an AGY the saved chat knows nothing about, as the message path retires it too.
+				const kept = acpOwner;
+				if (!sent && kept && (!kept.takesPrompt || (!hadOwner && !acpAnchor))) {
+					const complete = await retireAcp(kept, false).catch(() => false);
+					if (complete && !seal.owner && acpOwner === kept) forgetAcp();
+				}
+			}
 			finally {
 				closeBox?.();
 				if (acpActive === reservation) acpActive = undefined;
