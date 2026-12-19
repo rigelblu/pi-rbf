@@ -253,6 +253,10 @@ module.exports = function run(cfg) {
 						case "max-tokens": return end("max_tokens");
 						case "diverge": notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) }); return done();
 						case "die": process.exit(2); return;
+						case "hold-die": // stays open until the release file appears, then the process dies
+							while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+							if (turn.settled) return;
+							process.exit(2); return;
 						default: return done();
 					}
 				}

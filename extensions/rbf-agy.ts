@@ -622,6 +622,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		let acpOwner: AcpOwner | undefined, acpQueue: AcpApprovalQueue | undefined, acpTurn: AcpTurnContext | undefined;
 		let acpActive: symbol | undefined, acpPiSession = "", acpAwaiting = false;
+		/** Settles when the running `/compact` has released `acpActive`. A turn another extension starts meanwhile waits on it (E21). */
+		let compacting: Promise<void> | undefined;
+		/** Set when the session is closing, until the next one starts: a compaction in flight says nothing then. */
+		let shuttingDown = false;
 		// A wake turn (Decisions 2026-11-22): `acpWakeRun` is set by before_agent_start for the run the marker starts, and read once by the provider call that run makes.
 		// `acpWakeDeferred` is an owner whose wake began while Pi was still running; its marker is sent when Pi settles.
 		let acpWakeRun = false, acpWakeDeferred: AcpOwner | undefined;
@@ -1309,10 +1313,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			const message: AssistantMessage = { role: "assistant", api: AGY_API, provider: AGY_PROVIDER, model: model.id, content: [], usage: structuredClone(ZERO_USAGE), stopReason: "stop", timestamp: Math.max(Date.now(), lastMessageTimestamp + 1) };
 			lastMessageTimestamp = message.timestamp;
 			const reservation = Symbol("agy-acp-request");
-			const selectionAtStart = acpSelectionGeneration;
 			const wakeRun = acpWakeRun; // the run before_agent_start saw start from the wake marker; read once
 			acpWakeRun = false;
-			const epoch = generation, callSession = ctx?.sessionManager.getSessionId(), callFile = ctx?.sessionManager.getSessionFile(), callCwd = ctx?.cwd;
+			// What the turn was called in. Taken in the async body, after a running compaction has finished: a compaction that ended by retiring AGY moves `generation`, and this turn is not refused for that.
+			let selectionAtStart = 0, epoch = 0, callSession: string | undefined, callFile: string | undefined, callCwd: string | undefined;
+			const capture = () => { selectionAtStart = acpSelectionGeneration; epoch = generation; callSession = ctx?.sessionManager.getSessionId(); callFile = ctx?.sessionManager.getSessionFile(); callCwd = ctx?.cwd; };
+			if (!compacting) capture();
 			let finished = false, started = false, revoked = false, claimed = false, createdOwner = false, nativeAttempted = false, limitExceeded = false;
 			let requestUser: { id: string; fingerprint: string } | undefined, requestBranch: string | undefined, used: AcpOwner | undefined;
 			let answerBytes = 0;
@@ -1689,6 +1695,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 
 			void (async () => {
 				try {
+					if (compacting) {
+						let stopWaiting = () => { };
+						const aborted = new Promise<void>(resolve => { const signal = streamOptions?.signal; if (!signal) return; signal.addEventListener("abort", stopWaiting = () => resolve(), { once: true }); if (signal.aborted) resolve(); });
+						await Promise.race([compacting, aborted]);
+						streamOptions?.signal?.removeEventListener("abort", stopWaiting);
+						capture();
+						if (streamOptions?.signal?.aborted) throw new Error("AGY request cancelled before input. Your message was not sent.");
+					}
 					// A wake run that fails these is still Pi's own run of the marker: it ends as a stopped wake (runWake), not as a refusal of a message.
 					let admission: string | undefined;
 					try {
@@ -2002,6 +2016,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			catch (error) { return notice(lineOf(error)); }
 			const reservation = Symbol("agy-compaction"), esc = new AbortController(), hadOwner = !!acpOwner;
+			let compactionOver!: () => void;
+			const mine = compacting = new Promise<void>(resolve => { compactionOver = resolve; });
 			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined, sent = false;
 			try {
 				const cwd = realpathSync(c.cwd), sid = sm.getSessionId(), file = sm.getSessionFile();
@@ -2070,7 +2086,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			finally {
 				closeBox?.();
 				if (acpActive === reservation) acpActive = undefined;
-				if (line) notice(line.text, line.kind);
+				if (compacting === mine) compacting = undefined;
+				compactionOver();
+				// A session that is closing says nothing: its chat reopens with the count unknown, as the record was saved before the send.
+				if (line && !shuttingDown) notice(line.text, line.kind);
 			}
 		}
 		pi.registerFlag("agy-settings", { description: "Explicit user-owned AGY session-settings JSON file", type: "string" });
@@ -2081,6 +2100,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		(Editor as any)[AGY_COMPACT_DISPATCHER_KEY] = compactDispatcher;
 		function forgetAcp() { acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll(); }
 		pi.on("session_start", async (_event, c) => {
+			shuttingDown = false;
 			if (acpPiSession && acpPiSession !== c.sessionManager.getSessionId() && acpOwner)
 				await retireAcp();
 			ctx = c;
@@ -2221,6 +2241,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			return { cancel: true };
 		});
 		pi.on("session_shutdown", async (event, c) => {
+			shuttingDown = true;
 			if ((Editor as any)[AGY_COMPACT_DISPATCHER_KEY] === compactDispatcher) delete (Editor as any)[AGY_COMPACT_DISPATCHER_KEY];
 			listClose?.();
 			if (event.reason !== "quit") handBackHeldInputs(c, true);
