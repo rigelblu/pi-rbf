@@ -487,7 +487,23 @@ export const COMPACT_COPY = {
 	progress: "Compacting AGY context…",
 	compacted: "AGY context compacted. Its new size shows after your next message.",
 	noContext: "No AGY context to compact yet. Send a message first.",
+	instructions: "AGY compaction can't take instructions. Run /compact without text.",
+	busy: "AGY is busy. Try /compact after AGY finishes.",
+	noCompact: "This AGY version has no /compact. Nothing was compacted. Update AGY, then try again.",
+	/** `AGY_COPY.stopUnknown` is the one copy on the path with no ` Your message was not sent.` to cut at, so it has its own line. */
+	stopUnknown: "AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.",
 } as const;
+const NOT_SENT = " Your message was not sent.";
+/** The line for a reason Pi would refuse a message with: its text before ` Your message was not sent.`, then ` Nothing was compacted.` An error that is none of Pi-rbf's copies (a failed write, say) shows as it is, cleaned, then the same words. */
+export function compactRefusalLine(message: string): string {
+	if (message === AGY_COPY.stopUnknown) return COMPACT_COPY.stopUnknown;
+	const at = message.indexOf(NOT_SENT);
+	return (at < 0 ? sanitizeDisplayText(message).replace(/[\t\r\n]+/g, " ").trim() : message.slice(0, at)) + " Nothing was compacted.";
+}
+/** An error whose text is already the line to show. */
+class CompactLine extends Error { }
+const NO_HISTORY = "AGY needs Pi session history. Your message was not sent. Start a new Pi session with saving enabled.";
+const COMPACT_BUSY_STATES = new Set(["prompting", "waking", "released", "accepting"]);
 const COMPACT_SUBMIT_INTERCEPTED_KEY = Symbol.for("rbf.agy.compactSubmitIntercepted");
 export const AGY_COMPACT_DISPATCHER_KEY = Symbol.for("rbf.agy.compactDispatcher");
 /** `/compact`, alone or with text after it. */
@@ -925,7 +941,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (next!.kind === "no-fork-point") throw new Error(next!.why === "silent" ? FORK_COPY.noPoint : next!.why === "agy" ? FORK_COPY.oldAgy(next!.version!) : FORK_COPY.old);
 				if (next!.kind === "resume") acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
-			if (a.compaction) { if (!anchor || next!.kind === "new") throw new Error(COMPACT_COPY.noContext); }
+			if (a.compaction) { if (!anchor || next!.kind === "new") throw new CompactLine(COMPACT_COPY.noContext); }
 			else if (!anchor || next!.kind === "new") {
 				let lastAssistant = -1, earlierPiAnswer = false;
 				a.entries.forEach((e, i) => {
@@ -1564,7 +1580,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (!o || (!o.waking && !gone) || acpActive || acpAwaiting) throw new Error(AGY_COPY.ended);
 				const sm = ctx!.sessionManager;
 				if (!sm.getSessionFile())
-					throw new Error("AGY needs Pi session history. Your message was not sent. Start a new Pi session with saving enabled.");
+					throw new Error(NO_HISTORY);
 				// A signal already aborted needs no early exit: attachWake sends AGY session/cancel and holds off the next wake, as Esc during the turn does, and the turn is saved as a cancelled wake.
 				const entries = branch(), marker = [...entries].reverse().find(e => e.type === "custom_message" && e.customType === AGY_WAKE_MARKER);
 				if (!marker || entries.slice(entries.indexOf(marker) + 1).some(e => e.type === "message" && (e.message?.role === "user" || e.message?.role === "assistant")))
@@ -1686,7 +1702,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						throw new Error(AGY_COPY.stillWorking);
 					const sm = ctx!.sessionManager;
 					if (!sm.getSessionFile())
-						throw new Error("AGY needs Pi session history. Your message was not sent. Start a new Pi session with saving enabled.");
+						throw new Error(NO_HISTORY);
 					const entries = branch(), latestUser = [...entries].reverse().find(e => e.type === "message" && e.message?.role === "user");
 					if (!latestUser || typeof latestUser.id !== "string" || attempted.has(latestUser.id))
 						throw new Error("AGY will not resend this user message. Your message was not sent. Submit a new task after /new.");
@@ -1955,12 +1971,29 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		async function runCompact(editor: any, rawText: string): Promise<void> {
 			const c = ctx;
 			if (!c || c.mode !== "tui") return;
+			const lineOf = (error: unknown) => error instanceof CompactLine ? error.message : compactRefusalLine(error instanceof Error ? error.message : "AGY request failed.");
+			if (rawText.trim() !== "/compact") return notice(COMPACT_COPY.instructions);
+			if (!c.isIdle() || piHolds(c) || acpHeld.length > 0 || acpActive || acpAwaiting || (acpOwner && COMPACT_BUSY_STATES.has(acpOwner.state)) || acpWakeDeferred) return notice(COMPACT_COPY.busy);
+			const sm = c.sessionManager, epoch = generation, selectionAtStart = acpSelectionGeneration;
+			let pair: AcpSelection;
+			try {
+				// The message path's own gates, in its order (`streamSimple` and `acpStreamSimple`): each throws the reason a message would get.
+				let cliBorn: boolean;
+				try { cliBorn = cliPriorUse(); } catch { throw new Error(AGY_COPY.branch); }
+				if (cliBorn) throw new Error(CLI_BORN_COPY);
+				hostAdmission(); checkPolicy();
+				if (!selected()) throw new Error(AGY_COPY.unsupported);
+				if (acpOwner && !acpOwner.takesPrompt) throw new Error(AGY_COPY.ended);
+				if (!sm.getSessionFile()) throw new Error(NO_HISTORY);
+				const last = lastPair();
+				if (!last) throw new CompactLine(COMPACT_COPY.noContext);
+				pair = last;
+			}
+			catch (error) { return notice(lineOf(error)); }
 			const reservation = Symbol("agy-compaction"), esc = new AbortController();
 			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined;
 			try {
-				const sm = c.sessionManager, cwd = realpathSync(c.cwd), sid = sm.getSessionId(), file = sm.getSessionFile(), epoch = generation, selectionAtStart = acpSelectionGeneration;
-				const pair = lastPair();
-				if (!pair || !file) return;
+				const cwd = realpathSync(c.cwd), sid = sm.getSessionId(), file = sm.getSessionFile();
 				const saved = readSavedSession(sm, cwd);
 				let expectedBranch = acpBranchFingerprint(branch());
 				const live = () => !esc.signal.aborted && epoch === generation && ctx?.sessionManager.getSessionId() === sid && ctx.sessionManager.getSessionFile() === file && ctx.cwd === c.cwd && selected() && sameAgyPolicy(policy, policyFile) && acpSelectionGeneration === selectionAtStart;
@@ -1976,14 +2009,22 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				const { owner: o } = await acquireAcpOwner({
 					cwd, sid, entries: branch(), saved, newUserId: "", wanted: pair, live, signal: esc.signal, verify: checkBranch, compaction: true,
 					recorded: () => { expectedBranch = acpBranchFingerprint(branch()); },
-					beforePair: async o => { if (!(await o.commandList(2000))?.has("compact")) throw new Error("no /compact"); },
+					beforePair: async o => {
+						const names = await o.commandList(2000);
+						checkBranch();
+						if (!names) throw new Error(retrySafe(([name]) => ACP_COPY.listMissing(name!), ["compact"]));
+						if (!names.has("compact")) throw new CompactLine(COMPACT_COPY.noCompact);
+					},
 				});
+				// AGY can start a turn of its own until the send: a send now would take that turn over (`prompt()` from `released`). Nothing awaits between this check and the send.
 				checkBranch();
+				if (o.state !== "idle" || o.working || acpWakeDeferred) throw new CompactLine(COMPACT_COPY.busy);
 				appendEvidence(pi, sm, cwd, AGY_COMPACTION, { acpSessionId: o.acpSessionId });
 				o.forgetCounts(); workOutSavedCount();
 				const result = await o.prompt([{ type: "text", text: "/compact" }], { text: () => { }, thought: () => { } }, { signal: esc.signal, cancelGraceMs: options.cancelGraceMs ?? 3000, compaction: true });
 				if (result.stopReason === "end_turn") line = { text: COMPACT_COPY.compacted, kind: "info" };
 			}
+			catch (error) { line = { text: lineOf(error), kind: "warning" }; }
 			finally {
 				closeBox?.();
 				if (acpActive === reservation) acpActive = undefined;
