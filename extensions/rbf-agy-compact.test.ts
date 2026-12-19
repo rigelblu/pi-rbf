@@ -529,3 +529,53 @@ describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
 		c.failWrite = undefined; const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation()).toBe(first); expect(c.children()).toEqual({ started: 1, closed: 0 });
 	});
 });
+
+describe("pi-21.11 /compact in an AGY chat: waits and closing", { timeout: 40000 }, () => {
+	const release = (c: PiChat) => writeFileSync(join(c.root, "release"), "");
+	/** A compaction held open at the fake, with a turn started meanwhile the way `pi.sendUserMessage` would start it. */
+	async function holdAndStart(acp: string, text = "Turn") {
+		const c = start(acp); await c.send("A");
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact"));
+		const turn = c.send(text); await sleep(150);
+		expect(c.prompts(), "nothing reached AGY while the compaction runs").toEqual(["A", "/compact"]);
+		return { c, done, turn };
+	}
+	it("waits: a turn started during a compaction waits, then runs once in the same chat", async () => {
+		const { c, done, turn } = await holdAndStart("ids,context-counts,compact:hold"); const first = c.conversation();
+		release(c); await done; const answer = await turn;
+		expect(answer.error).toBeUndefined(); expect(c.last()).toEqual({ text: COMPACTED, kind: "info" });
+		expect(c.prompts(), "once, after the compaction").toEqual(["A", "/compact", "Turn"]); expect(c.conversation()).toBe(first); expect(c.children()).toEqual({ started: 1, closed: 0 });
+		expect(c.footer(), "the count of the turn that followed the compaction").not.toBe("AGY context: unknown");
+	});
+	it("waits: after a compaction where the fake died and the stop was confirmed, the turn runs once in a new AGY on the same chat", async () => {
+		const { c, done, turn } = await holdAndStart("ids,context-counts,compact:hold-die"); const first = c.conversation();
+		release(c); await done; const answer = await turn;
+		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); expect(answer.error).toBeUndefined();
+		expect(c.prompts().filter(p => p === "Turn")).toHaveLength(1); expect(c.conversation()).toBe(first); expect(c.children().started).toBe(2);
+	});
+	it("waits: after a stop Pi couldn't confirm, the turn gets today's ended refusal and nothing reaches AGY", async () => {
+		const real = AcpOwner.prototype.close, spy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) { await real.call(this); return { classification: "stop-unverified", retirement: "unknown" } as any; });
+		afterEachRestore.push(() => spy.mockRestore());
+		const { c, done, turn } = await holdAndStart("ids,context-counts,compact:hold-die");
+		release(c); await done; const answer = await turn;
+		expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(answer.error).toBe(AGY_COPY.ended);
+		expect(c.prompts().filter(p => p === "Turn")).toEqual([]);
+	});
+	it("waits: Esc on the waiting turn ends it at once, with nothing sent, and the compaction goes on", async () => {
+		const c = start("ids,context-counts,compact:hold"); await c.send("A");
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact"));
+		const stop = new AbortController(), turn = c.send("Turn", { signal: stop.signal }); await sleep(100); stop.abort();
+		const answer = await turn; expect(answer.error).toBe("AGY request cancelled before input. Your message was not sent."); expect(c.prompts()).toEqual(["A", "/compact"]);
+		release(c); await done; expect(c.last()).toEqual({ text: COMPACTED, kind: "info" });
+	});
+	it("closing: Pi quitting during a compaction says nothing, and the chat reopens with its count unknown", async () => {
+		const c = start("ids,context-counts,compact:hold"); await c.send("A"); const first = c.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact"));
+		const shown = c.notices.length; await c.quit(); await done;
+		expect(c.notices.length, "no line").toBe(shown); expect(c.compactions()).toHaveLength(1);
+		const again = await c.restart(); await again.ready; expect(again.footer()).toBe("AGY context: unknown");
+		const next = await again.send("Next"); expect(next.error).toBeUndefined(); expect(again.conversation()).toBe(first);
+		expect(again.agyHolds()).toEqual(["A", "/compact", "Next"]);
+	});
+});
+
