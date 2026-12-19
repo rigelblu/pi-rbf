@@ -507,7 +507,8 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ACP_COPY, AcpOwner } from "./lib/agy-acp-session.js";
 import { AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, entryFingerprint, fingerprint, readSavedSession, selectAcpContinuation } from "./lib/agy-recovery.js";
-const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => selectAcpContinuation(...a)?.anchor;
+/** The anchor of a branch that resumes its own conversation; any other way on fails the test. */
+const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => { const next = selectAcpContinuation(...a); if (next && next.kind !== "resume") throw new Error(`expected a resume, got ${next.kind}`); return next?.anchor; };
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE } from "./lib/agy-history.js";
 import { AGY_QUESTION_CLOSED, agyFormConfig, parseAgyQuestionForm, recordAnswers, type FormPresenter } from "./lib/agy-acp-question.js";
 import { ACP_QUESTION_ANSWERED_LINE, ACP_QUESTION_CLOSED_LINE, ACP_QUESTION_ERROR_MESSAGE, ACP_QUESTION_LINE, ACP_QUESTION_STOPPED_LINE, ACP_QUESTION_UNDELIVERED_LINE, ApprovalDialog, formatAgyAcpPermissionLine, formatAgyAcpQuestionLines, type ApprovalPresenter, type ApprovalView } from "./lib/agy-acp-approval.js";
@@ -1462,7 +1463,7 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 			edit(first, es => es.filter(e => e.customType !== AGY_ACP_COMPLETION));
 			const { next, since } = await reload(first);
 			const { message } = await run(next, "Second question");
-			expect(shown(message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
+			expect(shown(message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and carrying on from it needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
 			expect(since()).toEqual([]);
 		});
 
@@ -3833,7 +3834,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await h.close();
 		const reopened = harness("normal", { root: h.root, acp: "", wakeQuietMs: QUIET });
 		await reopened.ready;
-		expect(shown((await run(reopened, "After restart")).message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
+		expect(shown((await run(reopened, "After restart")).message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and carrying on from it needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
 		expect(prompts(reopened)).toEqual(["[wake] go"]); // the log is shared: the first turn's prompt only, nothing new
 	});
 
@@ -6174,7 +6175,7 @@ describe("pi-21.9 wake", { timeout: 40000 }, () => {
 		h.state.busy = true;
 		await h.emit("input", { text: "Taken back", source: "interactive", streamingBehavior: "steer" });
 		queue.push("Taken back");
-		await h.persist(await wake);
+		const woke = await wake; expect(woke.rawStopReason, "a wake I typed over is a point to go on from, like a turn I typed over").toBe("handed_over"); await h.persist(woke);
 		queue.length = 0;
 		await settlePause(1800);
 		h.sent.length = 0;

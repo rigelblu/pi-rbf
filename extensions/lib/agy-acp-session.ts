@@ -1,10 +1,9 @@
 // One `agy acp` child and the one ACP session it serves for one Pi conversation (ACP 1.5.3).
 // Pi owns the child: it starts it, speaks to it through AcpClient, and is the only thing that stops it.
 // Nothing here knows about Pi's session file, records or UI; rbf-agy.ts joins them.
-import { canFork } from "./agy-recovery.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { AcpClient, AcpLostError, AcpReply, AcpRpcError, type RpcId } from "./agy-acp.js";
-import { BOUNDS, type CleanupOutcome } from "./agy-native.js";
+import { BOUNDS, canFork, type CleanupOutcome } from "./agy-native.js";
 
 // Wording is the brief's copy table (12_design-experience.md). A line that is not the table's own is marked: where it comes from, or that it is not in the table.
 export const ACP_COPY = {
@@ -167,8 +166,8 @@ export class AcpConfigError extends Error {
 	constructor(readonly kind: "unsupported" | "not-confirmed") { super(kind); this.name = "AcpConfigError"; }
 }
 export class AcpStartError extends Error {
-	/** `version`: this AGY can't fork (`detail` is its version). `fork`: AGY refused the fork or its load, with its words in `detail`. `fork-point`: AGY's copy is missing or doesn't end where Pi asked. */
-	constructor(readonly kind: "startup" | "sign-in" | "version" | "fork" | "fork-point" = "startup", readonly detail = "") {
+	/** `version`: this AGY can't fork (`detail` is its version). `fork`: AGY refused the fork or its load, with its words in `detail`. `fork-point`: AGY's copy is missing or doesn't end where Pi asked. `stopped`: `signal` aborted first. */
+	constructor(readonly kind: "startup" | "sign-in" | "version" | "fork" | "fork-point" | "stopped" = "startup", readonly detail = "") {
 		super(kind === "sign-in" ? "AGY ACP requires sign-in" : "AGY ACP could not be started");
 		this.name = "AcpStartError";
 	}
@@ -364,17 +363,17 @@ export class AcpOwner {
 	setRequestHandlers(handlers: AcpOwnerRequestHandlers | undefined): void { this.requestHandlers = handlers; }
 
 	/** Starts `<executable> acp [args]` in `cwd`, then `initialize` and `session/new`. Throws AcpStartError; the child is retired first. */
-	static open(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }): Promise<AcpOwner> { return AcpOwner.start(options); }
+	static open(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number; signal?: AbortSignal }): Promise<AcpOwner> { return AcpOwner.start(options); }
 
 	/** The same, but `session/resume` of a session an earlier Pi process created. AGY resets its model and thinking level on resume; configure() sets them again. */
-	static resume(options: { executable: string; cwd: string; args: string[]; acpSessionId: string; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }): Promise<AcpOwner> { return AcpOwner.start(options, options.acpSessionId); }
+	static resume(options: { executable: string; cwd: string; args: string[]; acpSessionId: string; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number; signal?: AbortSignal }): Promise<AcpOwner> { return AcpOwner.start(options, options.acpSessionId); }
 
 	/**
 	 * The same, but a new conversation that holds `source`'s turns up to and including the one that wrote `at`.
 	 */
-	static fork(options: { executable: string; cwd: string; args: string[]; source: string; at: string; handedOver?: boolean; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }): Promise<AcpOwner> { return AcpOwner.start(options, undefined, { source: options.source, at: options.at, handedOver: options.handedOver === true }); }
+	static fork(options: { executable: string; cwd: string; args: string[]; source: string; at: string; handedOver?: boolean; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number; signal?: AbortSignal }): Promise<AcpOwner> { return AcpOwner.start(options, undefined, { source: options.source, at: options.at, handedOver: options.handedOver === true }); }
 
-	private static async start(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number }, resumeId?: string, fork?: { source: string; at: string; handedOver: boolean }): Promise<AcpOwner> {
+	private static async start(options: { executable: string; cwd: string; args: string[]; onLost?: (error: AcpLostError) => void; requests?: AcpOwnerRequestHandlers; wakeAttachMs?: number; signal?: AbortSignal }, resumeId?: string, fork?: { source: string; at: string; handedOver: boolean }): Promise<AcpOwner> {
 		let child: ChildProcessWithoutNullStreams;
 		try { child = spawn(options.executable, ["acp", ...options.args], { shell: false, detached: false, cwd: options.cwd, env: { ...process.env, PWD: options.cwd }, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams; }
 		catch { throw new AcpStartError(); }
@@ -400,29 +399,36 @@ export class AcpOwner {
 			await new AcpOwner(child, seen, options.cwd, "", [], client, () => { }).close();
 			throw new AcpStartError(kind, detail);
 		};
+		const STOPPED = Symbol("stopped"), signal = options.signal, stopped = new Promise<never>((_, reject) => {
+			const stop = () => reject(STOPPED);
+			if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
+		});
+		stopped.catch(() => { });
+		const request = (method: string, params: unknown) => Promise.race([client.request(method, params), stopped]);
 		try {
-			const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } }, clientInfo: { name: "pi-rbf-agy", version: "1" } });
+			const init = await request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } }, clientInfo: { name: "pi-rbf-agy", version: "1" } });
 			if (!isObject(init) || init.protocolVersion !== 1 || !isObject(init.agentCapabilities?.sessionCapabilities) || !isObject(init.agentCapabilities.sessionCapabilities.resume)) return await abandon();
 			const version = isObject(init.agentInfo) && typeof init.agentInfo.version === "string" ? init.agentInfo.version : undefined;
 			if (fork && !canFork(version)) return await abandon("version", version ?? "");
 			let created: unknown;
 			if (fork) {
 				try {
-					const copy = await client.request("session/fork", { sessionId: fork.source, cwd: options.cwd, mcpServers: [], _meta: { jetbrains: { air: { fork: { messageId: fork.at } } } } });
+					const copy = await request("session/fork", { sessionId: fork.source, cwd: options.cwd, mcpServers: [], _meta: { jetbrains: { air: { fork: { messageId: fork.at } } } } });
 					if (!isObject(copy) || typeof copy.sessionId !== "string" || !copy.sessionId || copy.sessionId === fork.source) return await abandon("fork-point");
 					replayed.id = copy.sessionId;
-					const loaded = await client.request("session/load", { sessionId: copy.sessionId, cwd: options.cwd, mcpServers: [] });
+					const loaded = await request("session/load", { sessionId: copy.sessionId, cwd: options.cwd, mcpServers: [] });
 					created = { ...copy, ...(isObject(loaded) ? loaded : {}), sessionId: copy.sessionId };
 				}
 				catch (error) {
 					if (error instanceof AcpStartError) throw error;
+					if (error === STOPPED) return await abandon("stopped");
 					return isAcpSignInError(error) ? await abandon("sign-in") : error instanceof AcpRpcError ? await abandon("fork", error.wireMessage ?? "") : await abandon();
 				}
 				replaying = false;
 				if (fork.handedOver ? !replayed.turn.includes(fork.at) : replayed.turn.at(-1) !== fork.at) return await abandon("fork-point");
 			}
-			else try { created = await client.request(resumeId ? "session/resume" : "session/new", resumeId ? { sessionId: resumeId, cwd: options.cwd, mcpServers: [] } : { cwd: options.cwd, mcpServers: [] }); }
-			catch (error) { return await abandon(isAcpSignInError(error) ? "sign-in" : "startup"); }
+			else try { created = await request(resumeId ? "session/resume" : "session/new", resumeId ? { sessionId: resumeId, cwd: options.cwd, mcpServers: [] } : { cwd: options.cwd, mcpServers: [] }); }
+			catch (error) { return await abandon(error === STOPPED ? "stopped" : isAcpSignInError(error) ? "sign-in" : "startup"); }
 			const config = readConfig(isObject(created) ? created.configOptions : undefined);
 			if (!isObject(created) || typeof created.sessionId !== "string" || !created.sessionId || (resumeId !== undefined && created.sessionId !== resumeId) || !config) return await abandon();
 			owner = new AcpOwner(child, seen, options.cwd, created.sessionId, config, client, options.onLost ?? (() => { }), options.requests, isObject(init.agentCapabilities.sessionCapabilities.close));
@@ -433,7 +439,7 @@ export class AcpOwner {
 		}
 		catch (error) {
 			if (error instanceof AcpStartError) throw error;
-			return await abandon();
+			return await abandon(error === STOPPED ? "stopped" : "startup");
 		}
 	}
 

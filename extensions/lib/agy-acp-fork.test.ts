@@ -3,21 +3,30 @@ import { describe, expect, it } from "vitest";
 import { AGY_ACP_COMPLETION, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_GONE, AGY_WAKE_MARKER, RecoveryError, entryFingerprint, historyFingerprint, selectAcpContinuation, type SavedSession } from "./agy-recovery.ts";
 
 const CWD = "/tmp/work";
-type Turn = { key: string; id: string | null; /** The id AGY gave the turn's late words, after Pi let it go. */ late?: string };
+type Turn = { key: string; id: string | null; /** The id AGY gave the turn's late words, after Pi let it go. */ late?: string; /** Wakes AGY ran inside this turn. */ after?: { key: string; id: string }[] };
+const idsOf = (t: Turn | undefined) => t ? [t.id, t.late, ...(t.after ?? []).map(w => w.id)].filter(Boolean) : [];
 /** AGY's side: each conversation is the turns it holds. A fork copies the turns up to and including the one with that id; an unknown id is refused, as AGY 1.6.0 does (-32602). */
 class Agy {
 	conversations = new Map<string, Turn[]>(); n = 0;
+	/** The fake keeps a wake inside the turn before it, since AGY's wakes have no start marker; whether real AGY does is unproven, so a random chat picks one. */
+	constructor(readonly wakesJoinTurn = false) {}
 	open(): string { const id = `acp-${++this.n}`; this.conversations.set(id, []); return id; }
 	fork(source: string, at: string): string {
-		const turns = this.conversations.get(source)!, i = turns.findIndex(t => t.id === at || t.late === at);
+		const turns = this.conversations.get(source)!, i = turns.findIndex(t => idsOf(t).includes(at));
 		if (i < 0) throw new Error(`fork point message "${at}" is not a message of this agent`);
-		const id = this.open(); this.conversations.set(id, turns.slice(0, i + 1).map(t => ({ ...t }))); return id;
+		const id = this.open(); this.conversations.set(id, turns.slice(0, i + 1).map(t => ({ ...t, ...(t.after ? { after: [...t.after] } : {}) }))); return id;
 	}
 	/** Ids count on from what the conversation holds, so two conversations reuse the same id for different turns, as real ones do. */
 	turn(conversation: string, key: string, silent = false, late = false): string | null {
-		const turns = this.conversations.get(conversation)!, id = silent ? null : `step-${turns.length * 2 + 1}`;
+		const turns = this.conversations.get(conversation)!, id = silent ? null : this.nextId(turns);
 		turns.push({ key, id, ...(late && id ? { late: id + "-late" } : {}) }); return id;
 	}
+	wake(conversation: string, key: string): string {
+		const turns = this.conversations.get(conversation)!, id = this.nextId(turns);
+		if (this.wakesJoinTurn) (turns.at(-1)!.after ??= []).push({ key, id }); else turns.push({ key, id });
+		return id;
+	}
+	private nextId(turns: Turn[]) { return `step-${turns.reduce((n, t) => n + 1 + (t.after?.length ?? 0), 0) * 2 + 1}`; }
 }
 /** "refused" is a refusal with a known reason: the test asked for one, AGY gave no id, or AGY's copy ended somewhere else. "broken" is the walk throwing on a chat Pi itself wrote. */
 type Why = "ok" | "refused" | `broken:${string}`;
@@ -48,8 +57,8 @@ class Chat {
 		else {
 			acp = next?.kind === "fork" ? this.agy.fork(next.source, next.at) : this.agy.open();
 			// AcpOwner.fork's replay check: the copy's last turn ends at the id, or holds it when that turn was handed over.
-			const last = this.agy.conversations.get(acp)!.at(-1);
-			if (next?.kind === "fork" && !(next.handedOver ? [last?.id, last?.late].includes(next.at) : (last?.late ?? last?.id) === next.at)) return reject();
+			const last = idsOf(this.agy.conversations.get(acp)!.at(-1));
+			if (next?.kind === "fork" && !(next.handedOver ? last.includes(next.at) : last.at(-1) === next.at)) return reject();
 			this.custom(AGY_ACP_CONVERSATION, { acpSessionId: acp, cwd: CWD, piSessionId: this.sessionId, sessionFile: this.file, ...(next?.kind === "fork" ? { forkedFrom: { acpSessionId: next.source, agyMessageId: next.at } } : {}) });
 		}
 		const version = o.old ? undefined : this.version;
@@ -68,10 +77,10 @@ class Chat {
 		let next; try { next = selectAcpContinuation(this.saved(), "", false, true); } catch { return undefined; }
 		if (next?.kind !== "resume" || !next.anchor.completion) return undefined;
 		const acp = next.anchor.acpSessionId;
-		if (gone) { this.agy.turn(acp, key); this.push({ type: "custom_message", customType: AGY_WAKE_GONE, content: "gone", display: true, details: { key } }); return "ok"; }
+		if (gone) { this.agy.wake(acp, key); this.push({ type: "custom_message", customType: AGY_WAKE_GONE, content: "gone", display: true, details: { key } }); return "ok"; }
 		const marker = this.push({ type: "custom_message", customType: AGY_WAKE_MARKER, content: "woke", display: true });
 		const wake = this.custom(AGY_ACP_WAKE, { piSessionId: this.sessionId, acpSessionId: acp, markerEntryId: marker.id, previousCompletionId: next.anchor.completion.id, prefixHash: historyFingerprint(this.branch()), startedAt: "2026-12-18T12:00:00.000Z", ...(this.version ? { agyVersion: this.version } : {}), key });
-		const id = this.agy.turn(acp, key);
+		const id = this.agy.wake(acp, key);
 		this.finish(wake, acp, id, "stop", this.version);
 		return "ok";
 	}
@@ -91,7 +100,7 @@ class Chat {
 		}
 		return out;
 	}
-	holds(): string[] { const c = this.branch().filter(e => e.customType === AGY_ACP_CONVERSATION).at(-1); const unseen = new Set(this.branch().filter(e => e.customType === AGY_WAKE_GONE).map(e => e.details.key)); return c ? this.agy.conversations.get(c.data.acpSessionId)!.map(t => t.key).filter(k => !unseen.has(k)) : []; }
+	holds(): string[] { const c = this.branch().filter(e => e.customType === AGY_ACP_CONVERSATION).at(-1); const unseen = new Set(this.branch().filter(e => e.customType === AGY_WAKE_GONE).map(e => e.details.key)); return c ? this.agy.conversations.get(c.data.acpSessionId)!.flatMap(t => [t.key, ...(t.after ?? []).map(w => w.key)]).filter(k => !unseen.has(k)) : []; }
 	answerTo(key: string): any { const i = this.all.findIndex(e => e.message?.role === "user" && e.message.content[0].text === key && this.all.some(d => d.customType === AGY_ACP_DISPATCH && d.data.userId === e.id)); const d = this.all.find(x => x.customType === AGY_ACP_DISPATCH && x.data.userId === this.all[i].id); return this.all.find(x => x.message?.role === "assistant" && this.all.find(c => c.customType === AGY_ACP_COMPLETION && c.data.dispatchId === d.id)?.data.assistantId === x.id); }
 	question(key: string): any { return this.all.find(e => e.message?.role === "user" && e.message.content[0].text === key); }
 }
@@ -102,10 +111,36 @@ function refusedFork(c: Chat) {
 	const conv = c.all.at(-1), a = c.message("assistant", "not sent", { stopReason: "error" }); c.custom(AGY_ACP_REFUSAL, { ...c.tuple(acp), conversationEntryId: conv.id, completionId: null, userId: u.id, userFingerprint: entryFingerprint(u), assistantId: a.id, assistantFingerprint: entryFingerprint(a), prefixHash: historyFingerprint(c.branch()) });
 	return next;
 }
-const start = (version: string | undefined = "1.6.0") => new Chat(new Agy(), "chat-1", "/s/chat-1.jsonl", { n: 0 }, version);
+const start = (version: string | undefined = "1.6.0", wakesJoinTurn = false) => new Chat(new Agy(wakesJoinTurn), "chat-1", "/s/chat-1.jsonl", { n: 0 }, version);
 const exact = (c: Chat) => expect(c.holds()).toEqual(c.expected());
 
 describe("pi-21.5 going back: the named cases", () => {
+	it("another model's stopped or failed answer after an AGY turn is still a mismatch: AGY would miss my question and the words I read", () => {
+		for (const [stopReason, content] of [["aborted", [{ type: "text", text: "partial" }]], ["error", []]] as const) {
+			const c = start(); c.send("A"); c.message("user", "to Claude");
+			c.push({ type: "message", message: { role: "assistant", content, api: "anthropic-messages", provider: "anthropic", model: "claude", stopReason, timestamp: c.clock.n } });
+			const u = c.message("user", "back to AGY");
+			expect(() => selectAcpContinuation(c.saved(), u.id), stopReason).toThrow(expect.objectContaining({ kind: "mismatch" }));
+		}
+	});
+	it("a fork's first message refused after its conversation record, then its \"not sent\" line picked in /tree: the next message goes on, under the fork point's settings, here and in a copy", () => {
+		const c = start(); c.send("A"); c.send("B"); c.pick(c.question("B")); refusedFork(c);
+		c.pick(c.all.filter(e => e.message?.role === "assistant").at(-1));
+		const probe = (x: Chat) => { const u = x.message("user", "probe"), next = selectAcpContinuation(x.saved(), u.id)!; x.all.pop(); x.leaf = u.parentId; return next; };
+		const k = c.copy(c.leaf, "chat-2");
+		expect(probe(c)).toMatchObject({ kind: "resume", anchor: { policyHash: null } }); expect(probe(k)).toMatchObject({ kind: "fork", anchor: { policyHash: null } });
+		expect(c.send("C")).toBe("ok"); expect(c.holds()).toEqual(["A", "C"]); expect(k.send("D")).toBe("ok"); expect(k.holds()).toEqual(["A", "D"]);
+	});
+	it("a copy that ends on a wake answer saved before this build is refused as an old chat, not as an unknown outcome", () => {
+		const c = start(""); c.send("A"); expect(c.wake("W")).toBe("ok");
+		const w = c.all.find(e => e.customType === AGY_ACP_WAKE), k = c.copy(c.all.find(e => e.parentId === w.id).id, "chat-2");
+		expect(k.send("B")).toBe("refused");
+	});
+	it("a wake AGY keeps inside the turn before: going back to that turn's answer is refused, since AGY's copy holds the wake; going back to the wake's goes on", () => {
+		const c = start("1.6.0", true); c.send("A"); expect(c.wake("W")).toBe("ok"); c.send("B");
+		c.pick(c.answerTo("A")); expect(c.send("C")).toBe("refused"); expect(c.agy.conversations.size).toBe(2);
+		const w = c.all.find(e => e.customType === AGY_ACP_WAKE && e.data.key === "W"); c.pick(c.all.find(e => e.parentId === w.id)); expect(c.send("D")).toBe("ok"); expect(c.holds()).toEqual(["A", "W", "D"]);
+	});
 	it("/rewind before C, then D: AGY holds A, B, D; the original still holds A, B, C", () => {
 		const c = start(); c.send("A"); c.send("B"); c.send("C");
 		const before = JSON.stringify(c.all); c.pick(c.question("C")); expect(c.send("D")).toBe("ok");
@@ -186,7 +221,7 @@ describe("pi-21.5 going back: any order of moves", () => {
 		const tally: Record<string, number> = {}, broken: Record<string, { n: number; first: string }> = {};
 		for (let seed = 1; seed <= RUNS; seed++) {
 			const r = rng(seed), pickOf = <T,>(xs: T[]): T => xs[Math.floor(r() * xs.length)], log: string[] = [];
-			const agy = new Agy(), clock = { n: 0 }, chats = [new Chat(agy, "chat-1", "/s/chat-1.jsonl", clock)]; let key = 0, copies = 1;
+			const agy = new Agy(r() < 0.5), clock = { n: 0 }, chats = [new Chat(agy, "chat-1", "/s/chat-1.jsonl", clock)]; let key = 0, copies = 1;
 			const steps = 6 + Math.floor(r() * 20);
 			for (let s = 0; s < steps; s++) {
 				const c = pickOf(chats), p = r(), k = `m${++key}`;

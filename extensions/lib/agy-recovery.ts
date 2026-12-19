@@ -1,7 +1,7 @@
 // Local consistency evidence for ACP turns: the saved branch read back from disk, and the chain of AGY records on it. This is not native head
 // verification or a cross-process lease: one Pi process must be the sole writer.
 import { createHash } from "node:crypto";
-import { parseVersion, versionAtLeast } from "./agy-native.js";
+import { AGY_PROVIDER, canFork } from "./agy-native.js";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync, fsyncSync, realpathSync } from "node:fs";
 
 // The record types the deleted CLI route wrote. Nothing reads or writes them any more; the names stay so a session that holds one is recognised as CLI-born and refused (ER9). `rbf-agy-conversation/v1` is AGY_PROVENANCE in rbf-agy.ts.
@@ -194,18 +194,18 @@ function walkAcpChain(saved: SavedSession, newUserId: string, refusing: boolean,
 	};
 	let answerEnd: AcpWalk["answerEnd"];
 	{
-		const named = new Set(entries.filter(e => e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_REFUSAL).map(e => e.data?.userId)), chatMessages = entries.slice(ci + 1).filter(isChatMessage);
+		const named = new Set(entries.filter(e => e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_REFUSAL).map(e => e.data?.userId)), chatMessages = entries.slice(windowStart).filter(isChatMessage);
 		for (let k = 0; k + 1 < chatMessages.length; k++) {
 			const u = chatMessages[k], a = chatMessages[k + 1];
-			if (u.message?.role === "user" && !named.has(u.id) && a.message?.role === "assistant" && (a.message.stopReason === "error" || a.message.stopReason === "aborted") && acpContent(a)) { refused.add(u.id); refused.add(a.id); }
+			if (u.message?.role === "user" && !named.has(u.id) && a.message?.role === "assistant" && a.message.provider === AGY_PROVIDER && (a.message.stopReason === "error" || a.message.stopReason === "aborted") && acpContent(a)) { refused.add(u.id); refused.add(a.id); }
 		}
 	}
 	// Close an open turn on its answer: Pi saves an answer only once its turn has ended (Pi 1.9.1 docs/message-types.md: `pending` is never persisted), even when its completion record is on another branch, out of a copy, or was never written.
 	const endByAnswer = (end: number) => {
 		const a = entries.slice(intent!.index + 1, end).filter(e => isChatMessage(e) && !refused.has(e.id))[0];
 		if (!a || a.message?.role !== "assistant" || !acpContent(a) || !Object.values(ACP_OUTCOME).includes(a.message.stopReason)) throw new RecoveryError("unknown");
-		// Throw `unknown` unless the answer carries `rawStopReason`, this file holds the turn's completion, or the dispatch has no `agyVersion` and names another file: a copy of a turn saved before this build, which says nothing either way.
-		const d = intent!.entry.data, elsewhere = d.sessionFile !== undefined && d.sessionFile !== saved.sessionFile, old = d.agyVersion === undefined;
+		// A copy of a turn an older build saved: its completion stayed in the source file, and the missing id refuses it as `old` further on.
+		const d = intent!.entry.data, file = d.sessionFile ?? ident?.sessionFile, elsewhere = file !== undefined && file !== saved.sessionFile, old = d.agyVersion === undefined;
 		if (!isString(a.message.rawStopReason) && !saved.all.some(x => x.customType === AGY_ACP_COMPLETION && x.data?.dispatchId === intent!.entry.id) && !(elsewhere && old)) throw new RecoveryError("unknown");
 		answerEnd = { intent: intent!.entry, answer: a }; anchorIndex = entries.indexOf(a); windowStart = anchorIndex + 1; completion = null; intent = undefined;
 	};
@@ -279,9 +279,7 @@ function walkAcpChain(saved: SavedSession, newUserId: string, refusing: boolean,
 	return { conversation, completion, answerEnd, c, ident, policyHash };
 }
 
-export const AGY_FORK_VERSION = "1.6.0";
 export const HANDED_OVER = "handed_over";
-export const canFork = (version: unknown) => { const v = parseVersion(version); return v !== null && versionAtLeast(v, parseVersion(AGY_FORK_VERSION)!); };
 export type AcpContinuation =
 	| { kind: "resume"; anchor: AcpAnchor }
 	| { kind: "fork"; source: string; at: string; handedOver: boolean; anchor: AcpAnchor; answerId: string | null; /** The fork point's completion, for the context count saved with it. */ counted: any }
@@ -295,20 +293,19 @@ export type AcpContinuation =
 export function selectAcpContinuation(saved: SavedSession, newUserId: string, refusing = false, wake = false): AcpContinuation | undefined {
 	const w = walkAcpChain(saved, newUserId, refusing, wake);
 	if (!w) return undefined;
-	const { conversation, completion, answerEnd, c, policyHash } = w, acp = c.acpSessionId;
-	const anchor: AcpAnchor = { conversation, completion, acpSessionId: acp, cwd: c.cwd, policyHash };
-	const mine = c.piSessionId === saved.sessionId && (w.ident ? w.ident.sessionFile === saved.sessionFile : c.sessionFile === undefined || c.sessionFile === saved.sessionFile);
+	const { conversation, completion, answerEnd, c } = w, acp = c.acpSessionId, ff = c.forkedFrom;
+	// A fork with no turn yet, its first message refused: the fork point's own answer says how its turn ended and what it counted, and its completion holds the settings hash when the refusal is off this branch.
+	const point = ff && !answerEnd && !completion ? saved.branch.slice(0, saved.branch.indexOf(conversation)).filter(e => e.message?.role === "assistant" && e.message.responseId === ff.agyMessageId).at(-1) : undefined;
+	const counted = point ? saved.all.find(e => e.customType === AGY_ACP_COMPLETION && e.data?.assistantId === point.id) ?? null : null;
+	const anchor: AcpAnchor = { conversation, completion, acpSessionId: acp, cwd: c.cwd, policyHash: w.policyHash === undefined && counted ? counted.data?.policyHash : w.policyHash };
+	const mine = c.piSessionId === saved.sessionId && (!w.ident || w.ident.sessionFile === saved.sessionFile);
 	const anchorEntry = answerEnd?.answer ?? completion ?? conversation, at = saved.all.findIndex(e => e.id === anchorEntry.id), onBranch = new Set(saved.branch.map(e => e.id));
 	const after = saved.all.slice(at + 1).filter(e => !onBranch.has(e.id));
 	const moved = after.some(e => (/^rbf-agy-acp-(dispatch|completion|wake)\//.test(e.customType ?? "") && e.data?.acpSessionId === acp) || (e.type === "custom_message" && (e.customType === AGY_WAKE_MARKER || e.customType === AGY_WAKE_GONE)));
 	if (mine && !moved && !answerEnd) return { kind: "resume", anchor };
 	const dispatchOf = (id: string) => saved.all.find(e => e.id === id);
 	if (!answerEnd && !completion) {
-		const ff = c.forkedFrom;
 		if (!(ff && isString(ff.acpSessionId) && isString(ff.agyMessageId))) return { kind: "new", anchor };
-		// Fork again: nothing of the last fork was saved but a refusal, which holds the fork point's settings hash. The fork point's own answer says how its turn ended and what it counted.
-		const before = saved.branch.slice(0, saved.branch.indexOf(conversation)), point = before.filter(e => e.message?.role === "assistant" && e.message.responseId === ff.agyMessageId).at(-1);
-		const counted = point ? saved.all.find(e => e.customType === AGY_ACP_COMPLETION && e.data?.assistantId === point.id) ?? null : null;
 		return { kind: "fork", source: ff.acpSessionId, at: ff.agyMessageId, handedOver: point?.message.rawStopReason === HANDED_OVER, anchor, answerId: null, counted };
 	}
 	const answer = answerEnd?.answer ?? dispatchOf(completion.data.assistantId), opened = answerEnd?.intent ?? dispatchOf(completion.data.dispatchId);

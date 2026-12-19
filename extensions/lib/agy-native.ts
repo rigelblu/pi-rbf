@@ -13,6 +13,8 @@ export const BOUNDS = {
 
 export const AGY_EXECUTABLE = "/Users/tomhosiawa/.local/bin/agy";
 export const MIN_PI_VERSION = "1.4.0";
+export const AGY_PROVIDER = "agy-harness";
+export const AGY_FORK_VERSION = "1.6.0";
 export interface CleanupOutcome {
 	classification: "not-started" | "clean" | "verified-interrupted" | "stop-unverified";
 	retirement: "complete" | "unknown" | "expired";
@@ -31,6 +33,8 @@ export function versionAtLeast(version: Version, floor: Version): boolean {
 	}
 	return true;
 }
+
+export const canFork = (version: unknown) => { const v = parseVersion(version); return v !== null && versionAtLeast(v, parseVersion(AGY_FORK_VERSION)!); };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Display Sanitizer
