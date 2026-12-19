@@ -28,7 +28,8 @@ module.exports = function run(cfg) {
 	};
 	const sleep = ms => new Promise(r => setTimeout(r, ms));
 	// Mode `cmd-overloaded` adds a command whose name Pi's retry check takes for "overloaded", so a refusal that names it carries a word Pi's retry check would take for a server error (the provider writes it apart so Pi starts no retry).
-	const commandsUpdate = () => modes.has("cmd-overloaded") ? { ...fixture.availableCommands, availableCommands: [...fixture.availableCommands.availableCommands, { name: "overloaded", description: "A command named like a transient server error." }] } : fixture.availableCommands;
+	// pi-21.11: mode `no-compact` lists AGY's commands without `compact`, as an AGY older than 1.5.15 would.
+	const commandsUpdate = () => modes.has("no-compact") ? { ...fixture.availableCommands, availableCommands: fixture.availableCommands.availableCommands.filter(c => c.name !== "compact") } : modes.has("cmd-overloaded") ? { ...fixture.availableCommands, availableCommands: [...fixture.availableCommands.availableCommands, { name: "overloaded", description: "A command named like a transient server error." }] } : fixture.availableCommands;
 	// An image block of a `session/prompt` is logged by what it is, never by its bytes: its type, `data` length, the sha256 of `data` (the base64 string, as Pi saved it) and the decoded width and height.
 	// A test then proves what reached AGY without a megabyte of base64 in the log.
 	const sizeOf = buf => {
