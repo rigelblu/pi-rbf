@@ -832,7 +832,7 @@ Local Pi extension that restores exact logical lines when selecting and copying 
 ## 🟠⋯ Overview
 Local Pi provider extension that lets you use Google Antigravity (AGY) as the `agy-harness` provider alongside Pi's built-in providers. It talks to AGY over ACP (`agy acp`), with one AGY child process per Pi conversation. It streams AGY's answer, shows the commands AGY runs, asks you before AGY runs one, saves what happened in the Pi session file, and picks the same AGY conversation up again after `/reload` or a restart.
 
-Pi sends AGY the text you type and the images you attach. Pi's own work (`/compact`, a `/tree` summary, an automatic retry) never goes to AGY.
+Pi sends AGY the text you type and the images you attach. Pi's own work (a `/tree` summary, an automatic retry) never goes to AGY. `/compact` is the exception: it asks AGY to compact its own context (see *`/compact` in an AGY chat*).
 
 The implementation consists of twelve files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
@@ -885,7 +885,7 @@ The implementation consists of twelve files:
   - **Alt+Up** (Pi's own key, `Alt+Q` on Windows and WSL) puts messages still waiting back in the editor, and AGY works on. A message AGY already has stays sent.
   - **A model or effort change** made while AGY works applies from the next turn.
   - Keep Pi's `steeringMode` and `followUpMode` at `one-at-a-time`, their default. With `all`, Pi joins waiting messages, AGY gets only the last one, and the chat can't be reopened.
-- **AGY's own commands:** a message that starts with an AGY command such as `/goal` is refused with nothing sent; reword it so it doesn't start with the command. Pi's own commands, `/compact` included, are handled by Pi.
+- **AGY's own commands:** a message that starts with an AGY command such as `/goal` is refused with nothing sent; reword it so it doesn't start with the command. Pi's own commands are handled by Pi, except `/compact` (see *`/compact` in an AGY chat*).
 - **Images:** attach an image as for any model (with `rbf-image-short-text` installed, pasting a screenshot shows `[Image #1]` in the editor). The images go to AGY once, in the same message as your text; a follow-up that doesn't name the `[Image #N]` chip sends no image again. On Pi 1.8.0, Pi shrinks each image to fit (at most 2000 px each way and 4.5 MiB) before it sends; an image Pi can't prepare is left out, and Pi's own note in the text says so.
   - **AGY's limits:** 20 MB per image and 30 MB of images per message, counted as AGY counts them (1 MB = 1,048,576 bytes). Over the total, Pi refuses before anything starts, with nothing sent: `AGY takes up to 30 MB of images per message, and this one has <size> MB. Your message was not sent. Send fewer or smaller images.` Over 20 MB for one image: `AGY takes images up to 20 MB, and the largest here is <size> MB. Your message was not sent. Send a smaller image, or turn on Auto-resize images in /settings.` `<size>` rounds up to one decimal. A message over both limits gets the second line. Pi saves the message before pi-rbf sees it, so a refused message stays in the chat and its images count toward the chat's 64 MB (below).
   - **If AGY refuses a message before running it,** for an image type it doesn't take, say, Pi shows `AGY refused this message: "<AGY's reason>". Your message was not sent.`, or `AGY refused this message. Your message was not sent.` when AGY gives no reason. The chat goes on in the same AGY conversation. pi-rbf has no image-type filter of its own, so a GIF goes to AGY, and AGY took the one we tried.
@@ -902,8 +902,17 @@ The implementation consists of twelve files:
 - **If Pi cannot show a wake-up** (its turn did not start in time, or the settings file changed), Pi stops AGY and says so: `AGY's work after its turn couldn't be shown in time, so Pi stopped AGY. The chat continues.`, or `AGY's work after its turn couldn't be shown. Use /new to start a new AGY conversation.` when the chat cannot go on.
 - **If Pi quits during a wake-up,** before the wake's answer is saved, the next message is refused with `Earlier AGY work has an unknown outcome. Your message was not sent. Check any changes and running commands before starting new work with /new.` Once the answer is saved, the next message carries on after it, as after a turn (see *Going back*).
 
+### 🟣⋯ `/compact` in an AGY chat
+Type `/compact` with an AGY model selected and AGY summarizes its own context. Pi's messages stay as they are, and the chat goes on in the same AGY conversation. Use it just before you switch effort or model in a long chat, so the switch doesn't re-read all of it.
+- **What you see:** a box while AGY works, then `AGY context compacted. Its new size shows after your next message.` Esc or Ctrl+C stops it. The footer reads `AGY context: unknown` until your next message.
+- **How long:** about 20 seconds at 250k tokens, about a minute near 500k.
+- **When it pays off:** in a chat past about 200k. A smaller chat shrinks little.
+- **What it costs:** more in a chat whose AGY cache has dropped. The cache held a few minutes after a reopen and was gone after 1.5 hours idle.
+- **Which copies stay uncompacted:** a copy made from before AGY's next answer (`/rewind`, `/tree`, `/fork`, or a `/clone` straight after compacting) is the uncompacted chat.
+- **Refused with nothing sent:** `/compact` with text after it, while AGY or Pi is busy, or in a chat with nothing to compact yet. Pi says why and keeps `/compact` in the editor.
+
 ### 🟣⋯ Pi's Own Work Never Goes to AGY
-- **`/compact`** and automatic compaction are cancelled while an AGY model is selected. Pi shows `Compaction cancelled`, or `Nothing to compact` when the session is small.
+- **Automatic compaction** is cancelled while an AGY model is selected, and so is `/compact` outside the terminal screen. Pi shows `Compaction cancelled`, or `Nothing to compact` when the session is small.
 - **A `/tree` summary** is supplied by the provider: `AGY branch summaries are unavailable; no native input was sent.` Moving the tree stops AGY's running work. Once AGY confirms the stop, the next message carries on from the point you moved to (see *Going back*).
 - **Pi's automatic retry** can't send a message to AGY twice. A message AGY may already have run is refused on the second call, and AGY's own error text is written so Pi's retry check does not take it for a server error.
 
