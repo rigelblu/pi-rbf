@@ -506,7 +506,8 @@ import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ACP_COPY, AcpOwner } from "./lib/agy-acp-session.js";
-import { AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, entryFingerprint, fingerprint, readSavedSession, selectAcpRecoveryAnchor } from "./lib/agy-recovery.js";
+import { AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, entryFingerprint, fingerprint, readSavedSession, selectAcpContinuation } from "./lib/agy-recovery.js";
+const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => selectAcpContinuation(...a)?.anchor;
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE } from "./lib/agy-history.js";
 import { AGY_QUESTION_CLOSED, agyFormConfig, parseAgyQuestionForm, recordAnswers, type FormPresenter } from "./lib/agy-acp-question.js";
 import { ACP_QUESTION_ANSWERED_LINE, ACP_QUESTION_CLOSED_LINE, ACP_QUESTION_ERROR_MESSAGE, ACP_QUESTION_LINE, ACP_QUESTION_STOPPED_LINE, ACP_QUESTION_UNDELIVERED_LINE, ApprovalDialog, formatAgyAcpPermissionLine, formatAgyAcpQuestionLines, type ApprovalPresenter, type ApprovalView } from "./lib/agy-acp-approval.js";
@@ -672,8 +673,8 @@ describe("pi-21.3 ACP new chat and streaming", () => {
 		expect(recordsOf(h, AGY_ACP_COMPLETION)).toEqual([]);
 		await h.persist(message);
 		const [conversation] = recordsOf(h, AGY_ACP_CONVERSATION), [dispatch] = recordsOf(h, AGY_ACP_DISPATCH), [completion] = recordsOf(h, AGY_ACP_COMPLETION);
-		expect(Object.keys(conversation.data).sort()).toEqual(["acpSessionId", "cwd", "piSessionId"]);
-		expect(conversation.data).toEqual({ acpSessionId: expect.stringMatching(/^fake-acp-/), cwd: realpathSync(h.root), piSessionId: h.ctx.sessionManager.getSessionId() });
+		expect(Object.keys(conversation.data).sort()).toEqual(["acpSessionId", "cwd", "piSessionId", "sessionFile"]);
+		expect(conversation.data).toEqual({ acpSessionId: expect.stringMatching(/^fake-acp-/), cwd: realpathSync(h.root), piSessionId: h.ctx.sessionManager.getSessionId(), sessionFile: realpathSync(join(h.root, "pi.jsonl")) });
 		expect(dispatch.data).toMatchObject({ acpSessionId: conversation.data.acpSessionId, model: "gemini-3.8-flash", effort: "high", policyHash: null, previousCompletionId: null });
 		expect(dispatch.data.userId).toBe(h.entries.find(e => e.type === "message" && e.message.role === "user").id);
 		expect(completion.data).toMatchObject({ acpSessionId: conversation.data.acpSessionId, dispatchId: dispatch.id, outcome: "stop", model: "gemini-3.8-flash", effort: "high" });
@@ -1282,7 +1283,7 @@ process.stdin.on("end", () => process.exit(0));
 		expect(recordsOf(mid, AGY_ACP_COMPLETION)).toHaveLength(1);
 		expect(recordsOf(mid, AGY_ACP_COMPLETION)[0].data.outcome).toBe("cancelled");
 		const midNextUser = mid.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "Check recovery" }], timestamp: Date.now() } });
-		expect(selectAcpRecoveryAnchor(readSavedSession(mid.ctx.sessionManager, realpathSync(mid.root)), midNextUser.id)?.completion?.id).toBe(recordsOf(mid, AGY_ACP_COMPLETION)[0].id);
+		expect(anchorOf(readSavedSession(mid.ctx.sessionManager, realpathSync(mid.root)), midNextUser.id)?.completion?.id).toBe(recordsOf(mid, AGY_ACP_COMPLETION)[0].id);
 
 		// 2. Pre-send Esc with InteractiveMode overwriting errorMessage to "Operation aborted"
 		const pre = harness("normal", { acp: "hold-set" }), preAbort = new AbortController();
@@ -1295,7 +1296,7 @@ process.stdin.on("end", () => process.exit(0));
 		await pre.persist(preMsg);
 		expect(recordsOf(pre, AGY_ACP_REFUSAL)).toHaveLength(1);
 		const preNextUser = pre.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "Check pre recovery" }], timestamp: Date.now() } });
-		expect(selectAcpRecoveryAnchor(readSavedSession(pre.ctx.sessionManager, realpathSync(pre.root)), preNextUser.id)?.conversation?.id).toBe(recordsOf(pre, AGY_ACP_CONVERSATION)[0].id);
+		expect(anchorOf(readSavedSession(pre.ctx.sessionManager, realpathSync(pre.root)), preNextUser.id)?.conversation?.id).toBe(recordsOf(pre, AGY_ACP_CONVERSATION)[0].id);
 
 		// 3. Arbitrary tampered errorMessage on an aborted message is still rejected
 		const tampered = harness("normal", { acp: "" }), tamperedAbort = new AbortController();
@@ -1454,14 +1455,14 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 	});
 
 	describe("a saved chain that does not hold", () => {
-		it("refuses a chat whose last answer lost its completion record: the earlier work has an unknown outcome", async () => {
+		it("refuses a chat whose last answer lost its completion record, with the line for an AGY that can't fork", async () => {
 			const first = harness("normal", { acp: "" });
 			await finished(first, "First question");
 			await first.close();
 			edit(first, es => es.filter(e => e.customType !== AGY_ACP_COMPLETION));
 			const { next, since } = await reload(first);
 			const { message } = await run(next, "Second question");
-			expect(shown(message)).toBe(RECOVERY_COPY.unknown);
+			expect(shown(message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
 			expect(since()).toEqual([]);
 		});
 
@@ -1555,7 +1556,7 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 			expect(callsOf(rows, "session/new")).toHaveLength(0);
 		});
 
-		it("refuses a refused pair whose refusal record was removed", async () => {
+		it("resumes past a refused pair whose refusal record was removed: no dispatch names it, so AGY never got it", async () => {
 			const first = harness("normal", { acp: "" });
 			await finished(first, "First question");
 			const refused = await run(first, "/goal x");
@@ -1563,8 +1564,8 @@ describe("pi-21.3 ACP resume", { timeout: 20000 }, () => {
 			await first.close();
 			edit(first, es => es.filter(e => e.customType !== AGY_ACP_REFUSAL));
 			const { next, since } = await reload(first);
-			expect(shown((await run(next, "After the reload")).message)).toBe(RECOVERY_COPY.mismatch);
-			expect(since()).toEqual([]);
+			expect(shown((await run(next, "After the reload")).message)).toBe("Hello from ACP.");
+			expect(since().filter(r => r.in?.method === "session/resume")).toHaveLength(1);
 		});
 
 		it("resumes the empty session of a chat whose only message was refused after session/new", async () => {
@@ -3242,6 +3243,14 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		void first;
 	});
 
+	it("a wake's answer holds the id AGY gave the wake's own words, and a stop reason", async () => {
+		const h = wakeHarness("ids");
+		await afterTurn(h, "wake");
+		const { message } = await wakeTurn(h);
+		expect(message.responseId, "step-0 is my message, step-1 the turn's answer, step-2 the wake").toBe("step-2");
+		expect(message.rawStopReason).toBe("end_turn");
+	});
+
 	it("draws the marker as the single dim line `AGY continued on its own.`, without Pi's `[rbf-agy-wake]` label, whatever the saved message holds", async () => {
 		const h = wakeHarness("");
 		await h.ready;
@@ -3814,7 +3823,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		expect((await finished(reopened, "After restart")).message.stopReason).toBe("stop");
 	});
 
-	it("reads a wake Pi did not finish saving as unknown on restart, never as continued", async () => {
+	it("refuses after a wake Pi did not finish saving on restart, never reading it as continued", async () => {
 		const h = wakeHarness("");
 		await afterTurn(h, "wake");
 		const { message } = await wakeTurn(h);
@@ -3824,7 +3833,7 @@ describe("pi-21.3 ACP wake turns", { timeout: 40000 }, () => {
 		await h.close();
 		const reopened = harness("normal", { root: h.root, acp: "", wakeQuietMs: QUIET });
 		await reopened.ready;
-		expect(shown((await run(reopened, "After restart")).message)).toBe(RECOVERY_COPY.unknown);
+		expect(shown((await run(reopened, "After restart")).message)).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.");
 		expect(prompts(reopened)).toEqual(["[wake] go"]); // the log is shared: the first turn's prompt only, nothing new
 	});
 
@@ -5067,20 +5076,20 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 			expect(row()).toContain("AGY context: unknown");
 		});
 
-		it("is unknown after /tree back to an earlier completion while a later one of the chat sits on another branch", async () => {
-			const h = harness("normal", { acp: COUNTS });
+		it("shows the count saved at an earlier completion after /tree back to it, while a later one of the chat sits on another branch", async () => {
+			const h = harness("normal", { acp: `${COUNTS},ids` });
 			await finished(h, "one");
 			await afterTurn(h, 1);
 			await finished(h, "two");
 			await afterTurn(h, 2);
 			const firstCompletion = recordsOf(h, AGY_ACP_COMPLETION)[0].id;
-			const next = await reopen(h);
+			const next = await reopen(h, { acp: `${COUNTS},ids` });
 			expect(row()).toContain(text(33000));
 			const sm = next.ctx.sessionManager, all = [...next.entries], cut = all.findIndex(e => e.id === firstCompletion);
 			sm.getBranch = () => all.slice(0, cut + 1);
 			sm.getLeafId = () => all[cut].id;
 			await next.emit("session_tree", { newLeafId: all[cut].id, oldLeafId: all.at(-1).id });
-			expect(row()).toContain("AGY context: unknown");
+			expect(row()).toContain(text(31000));
 		});
 
 		it("is unknown when AGY's settings changed since, or can't be read, and its count when the same file is unchanged", async () => {
@@ -5121,13 +5130,13 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 			await finished(h, "one");
 			const read = (of = h) => readSavedSession(of.ctx.sessionManager, realpathSync(of.root));
 			const nextMessage = (of = h) => of.append({ type: "message", message: { role: "user", content: [{ type: "text", text: "next" }], timestamp: Date.now() } });
-			const wakeWith = selectAcpRecoveryAnchor(read(), "", false, true)!;
-			const nextId = nextMessage().id, sendWith = selectAcpRecoveryAnchor(read(), nextId)!;
+			const wakeWith = anchorOf(read(), "", false, true)!;
+			const nextId = nextMessage().id, sendWith = anchorOf(read(), nextId)!;
 			expect(wakeWith.completion.data.context).toEqual({ used: 31000, size: SIZE });
 			edit(h, entries => entries.filter(e => e.type !== "message" || e.message.content?.[0]?.text !== "next").map(e => { if (e.customType === AGY_ACP_COMPLETION) delete e.data.context; return e; }));
 			const again = await reopen(h);
-			const wakeWithout = selectAcpRecoveryAnchor(read(again), "", false, true)!;
-			const againId = nextMessage(again).id, sendWithout = selectAcpRecoveryAnchor(read(again), againId)!;
+			const wakeWithout = anchorOf(read(again), "", false, true)!;
+			const againId = nextMessage(again).id, sendWithout = anchorOf(read(again), againId)!;
 			expect(wakeWithout.completion.data).not.toHaveProperty("context");
 			for (const [name, withContext, without] of [["send", sendWith, sendWithout], ["wake", wakeWith, wakeWithout]] as const) {
 				const a = structuredClone(withContext) as any, b = structuredClone(without) as any;
@@ -5166,13 +5175,13 @@ describe("pi-21.12 AGY context count", { timeout: 60000 }, () => {
 			expect(row(120, footer), "after Esc").toContain(text(32000));
 		});
 
-		it("is unknown once the chat ended in this Pi session, whatever the counts", async () => {
+		it("shows the saved count after a move in /tree stops AGY, not the live one", async () => {
 			const h = harness("normal", { acp: COUNTS });
 			await finished(h, "one");
 			await afterTurn(h, 1);
 			expect(row()).toContain(text(32000));
 			await h.emit("session_tree", { newLeafId: "elsewhere", oldLeafId: "here" });
-			expect(row()).toContain("AGY context: unknown");
+			expect(row()).toContain(text(31000));
 		});
 
 		it("shows the saved count while the chat's owner has no count yet, and unknown once a turn AGY sends no count for completes", async () => {
@@ -6012,6 +6021,7 @@ describe("pi-21.9 hand-over", { timeout: 40000 }, () => {
 		await waitWorking(h, 1);
 		await r.enter("Taken back");
 		const m1 = await r.first;
+		expect(m1.rawStopReason, "the answer says its turn was handed over, so a copy may hold AGY's later words for it").toBe("handed_over");
 		r.queue.length = 0;
 		await h.persist(m1);
 		await vi.waitFor(() => expect(subagentRows(h), "settled the moment AGY replied").toEqual(["1. File Reader (research) · Finished"]), { timeout: 5000 });

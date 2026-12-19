@@ -16,7 +16,16 @@ module.exports = function run(cfg) {
 	const send = frame => { record({ out: shrink(frame) }); write(JSON.stringify(frame) + "\n"); };
 	const result = (id, value) => send({ jsonrpc: "2.0", id, result: value });
 	const error = (id, code, message = "fake error") => send({ jsonrpc: "2.0", id, error: message === null ? { code } : { code, message } });
-	const notify = (sessionId, update) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+	// Mode `ids` is AGY 1.6.0 (probes 2026-12-18): each answer chunk carries its step's id, and steps count my messages too; `session/fork` copies a conversation up to an id, and `session/load` replays one.
+	const ids = modes.has("ids"), storeFile = cfg.log + ".conversations.json";
+	const store = () => { try { return JSON.parse(fs.readFileSync(storeFile, "utf8")); } catch { return {}; } };
+	const keep = all => fs.writeFileSync(storeFile, JSON.stringify(all));
+	const opened = (sid, steps = []) => { if (ids) { const all = store(); all[sid] ??= steps; keep(all); } };
+	const step = (sid, role, text, same = false) => { const all = store(), steps = all[sid] ??= []; const last = steps.at(-1); if (same && last?.role === role) last.text += text; else steps.push({ role, text, id: "step-" + steps.length }); keep(all); return steps.at(-1).id; };
+	const notify = (sessionId, update) => {
+		if (ids && update.sessionUpdate === "agent_message_chunk" && update.messageId === undefined) update = { ...update, messageId: step(sessionId, "agent", update.content.text, true) };
+		send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+	};
 	const sleep = ms => new Promise(r => setTimeout(r, ms));
 	// Mode `cmd-overloaded` adds a command whose name Pi's retry check takes for "overloaded", so a refusal that names it carries a word Pi's retry check would take for a server error (the provider writes it apart so Pi starts no retry).
 	const commandsUpdate = () => modes.has("cmd-overloaded") ? { ...fixture.availableCommands, availableCommands: [...fixture.availableCommands.availableCommands, { name: "overloaded", description: "A command named like a transient server error." }] } : fixture.availableCommands;
@@ -170,6 +179,7 @@ module.exports = function run(cfg) {
 		const images = (params.prompt || []).filter(b => b && b.type === "image").map(imageRow);
 		const scenario = (/^\[([\w-]+)\]/.exec(text) || [])[1];
 		const sid = params.sessionId;
+		if (ids) step(sid, "user", text);
 		if (steer && !steer.done && steer.sid === sid) return steerJoin(steer, id, text, images);
 		const turn = { id, sid, cancelled: false, settled: false, onCancel: null };
 		activePrompt = turn;
@@ -888,6 +898,7 @@ module.exports = function run(cfg) {
 					const stamp = () => record({ wakeFrameAt: Date.now() });
 					const wakeChunk = t => { notify(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } }); stamp(); };
 					const toolDone = (id, cmd, out) => { notify(sid, { sessionUpdate: "tool_call_update", toolCallId: id, name: "run_command", status: "completed", kind: "execute", title: cmd, rawInput: { CommandLine: cmd }, rawOutput: { output: out, exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: out } }] }); stamp(); };
+					if (ids) step(sid, "agent", "", false);
 					const wakeRun = { cancelled: false }; wakes.current = wakeRun;
 					(async () => {
 						// Mode `wake-hold`: AGY stays quiet until the file `wake-go` appears next to the release file, so a test hook can make Pi busy first (a slow input or compaction handler) and AGY wakes inside it.
@@ -1012,6 +1023,7 @@ module.exports = function run(cfg) {
 		switch (m.method) {
 			case "initialize": {
 				const r = JSON.parse(JSON.stringify(fixture.initialize));
+				if (ids && !modes.has("old-agy")) r.agentInfo.version = "1.6.0";
 				if (modes.has("no-resume")) delete r.agentCapabilities.sessionCapabilities.resume;
 				if (modes.has("no-close")) delete r.agentCapabilities.sessionCapabilities.close;
 				if (modes.has("old-protocol")) r.protocolVersion = 2;
@@ -1021,10 +1033,34 @@ module.exports = function run(cfg) {
 				if (modes.has("signin-fails")) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required: please sign in to Antigravity" } });
 				if (modes.has("new-fails")) return error(m.id, -32000);
 				state.sessionId = "fake-acp-" + process.pid;
+				opened(state.sessionId);
 				result(m.id, { ...fixture.sessionNew, sessionId: state.sessionId, configOptions: configOptions() });
 				usage(state.sessionId);
 				if (modes.has("replay-tools")) notify(state.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "replayed_1", name: "run_command", status: "completed", kind: "execute", title: "ls -1", rawInput: { CommandLine: "ls -1" }, rawOutput: { output: "old\n", exit_code: 0 } });
 				if (!modes.has("no-commands")) setTimeout(() => notify(state.sessionId, commandsUpdate()), 80);
+				return;
+			}
+			case "session/fork": {
+				if (!ids) return error(m.id, -32601, "Method not found");
+				if (modes.has("fork-fails")) return error(m.id, -32603, "could not copy the conversation");
+				if (modes.has("fork-hold")) await sleep(4000);
+				const all = store(), from = all[m.params.sessionId] ?? [], at = m.params._meta?.jetbrains?.air?.fork?.messageId;
+				// AGY copies the whole turn the id is in (AGY 1.6.1, probe 2026-12-18): up to my next message.
+				let cut = modes.has("fork-copies-all") || at === undefined ? from.length - 1 : from.findIndex(s => s.role === "agent" && s.id === at);
+				if (cut >= 0) while (cut + 1 < from.length && from[cut + 1].role !== "user") cut++;
+				if (cut < 0) return error(m.id, -32602, `fork point message "${at}" is not a message of this agent`);
+				const copy = "fork-" + (Object.keys(all).length + 1) + "-of-" + m.params.sessionId.slice(-12);
+				all[copy] = from.slice(0, cut + 1); keep(all);
+				return result(m.id, { ...fixture.sessionNew, sessionId: copy, configOptions: configOptions() });
+			}
+			case "session/load": {
+				const sid = state.sessionId = m.params.sessionId, steps = store()[sid] ?? [];
+				// Replay more frames than AcpOwner.start's `early` buffer keeps (64, lib/agy-acp-session.ts) before the conversation's own, with counts, settings and tool rows among them, as a long conversation does.
+				const pad = modes.has("long-replay") ? 200 : 0;
+				for (let i = 0; i < pad; i++) notify(sid, i % 4 === 0 ? { sessionUpdate: "usage_update", used: 900000 + i, size: 1048576 } : i % 4 === 1 ? { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => ({ ...o, currentValue: "replayed" })) } : i % 4 === 2 ? { sessionUpdate: "tool_call", toolCallId: "old_" + i, name: "run_command", status: "completed", kind: "execute", title: "OLD TOOL ROW" } : { sessionUpdate: "agent_message_chunk", messageId: "step-old-" + i, content: { type: "text", text: "OLD REPLAYED TEXT" } });
+				for (const s of steps) notify(sid, s.role === "user" ? { sessionUpdate: "user_message_chunk", content: { type: "text", text: s.text } } : { sessionUpdate: "agent_message_chunk", messageId: s.id, content: { type: "text", text: s.text } });
+				result(m.id, { configOptions: configOptions() });
+				if (!modes.has("no-commands")) setTimeout(() => notify(sid, commandsUpdate()), 80);
 				return;
 			}
 			case "session/resume": {

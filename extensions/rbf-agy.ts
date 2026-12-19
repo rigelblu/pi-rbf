@@ -2,6 +2,14 @@
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 // Pi 1.6.0 made ProviderModelConfig a union of chat, image and classifier models; AGY lists only chat models, the one with `reasoning`.
 type AgyModelConfig = Extract<ProviderModelConfig, { reasoning: boolean }>;
+const FORK_COPY = {
+	noPoint: "AGY can't carry on from this exact point. Your message was not sent. Go back to the message before this one, or use /new.",
+	version: (v: string) => `AGY ${v || "(unknown version)"} can't carry on from an earlier point. Your message was not sent. Update AGY to 1.6.0 or later, or use /new.`,
+	agyError: (reason: string) => `AGY couldn't carry on from this point: ${reason}. Your message was not sent. Send it again, or use /new.`,
+	endedElsewhere: "AGY couldn't carry on from this point: its copy of the chat ended somewhere else. Your message was not sent. Use /new to start a new conversation.",
+	oldAgy: (v: string) => `AGY can't carry on from this point: it ran on AGY ${v}, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.`,
+	old: "AGY can't carry on from this point: it was saved before Pi could go back in AGY chats. Your message was not sent. Use /new to start a new conversation.",
+} as const;
 export const AGY_PROVIDER = "agy-harness";
 export const AGY_API = "rbf-agy";
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -106,7 +114,7 @@ import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
-import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, isSendableContent, readSavedSession, appendEvidence, selectAcpRecoveryAnchor, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
+import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
@@ -608,7 +616,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		/** `C` on an AGY question: the message Tom sends next, held for the run's end. `completionId` is the anchor's at `C`, so a turn that wrote no completion can't release it. */
 		let acpChallenge: { text: string; owner: AcpOwner; completionId: string | null } | undefined;
 		let acpPending: { fingerprint: string; abortedFingerprint?: string; userId: string; branchFingerprint: string; dispatchId: string; tuple: Record<string, unknown>; usage: unknown; context?: AcpContextCount; epoch: number; modelId: string; outcome: "stop" | "length" | "refusal" | "cancelled"; stopped?: boolean } | undefined;
-		let acpRefusal: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string; epoch: number; sid: string; anchor: { conversationId: string; completionId: string | null }; tuple: Record<string, unknown> } | undefined;
+		let acpRefusal: { fingerprint: string; abortedFingerprint?: string; userId: string; userFingerprint: string; epoch: number; sid: string; anchor: { conversationId: string; completionId: string | null }; answerId: string | null; tuple: Record<string, unknown> } | undefined;
 		let revokeAcpPublication: ((closeStream?: boolean) => void) | undefined;
 		// Bumped by every model or thinking-level selection. A running ACP turn keeps its pair; only a send that is still checking its pair notices.
 		let acpSelectionGeneration = 0, acpCheckingBy: symbol | undefined;
@@ -695,15 +703,15 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			finally { listClose = listRender = undefined; listOpen = undefined; }
 		}
 		pi.registerCommand("agents-agy", { description: "See AGY's subagents in this chat: names, statuses and tasks", handler: async (_args, c) => openSubagents(c) });
-		/** The count saved with the completion a wake would resume from. Keep this in step with the wake path's `selectAcpRecoveryAnchor(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't resume. */
+		/** The count saved with the completion the next message would resume or fork from. Keep this in step with the wake path's `selectAcpContinuation(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't go on with. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
 			try {
 				if (selected() && !ownerGone()) {
 					hostAdmission(); checkPolicy();
-					const anchor = selectAcpRecoveryAnchor(readSavedSession(ctx!.sessionManager, realpathSync(ctx!.cwd)), "", false, true);
-					if (anchor && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
-						acpSavedCount = contextCountOf(anchor.completion?.data?.context) ?? null;
+					const next = selectAcpContinuation(readSavedSession(ctx!.sessionManager, realpathSync(ctx!.cwd)), "", false, true), anchor = next?.anchor;
+					if (next && anchor && next.kind !== "no-fork-point" && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
+						acpSavedCount = contextCountOf((next.kind === "fork" ? next.counted : anchor.completion)?.data?.context) ?? null;
 				}
 			}
 			catch { acpSavedCount = null; }
@@ -878,13 +886,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		async function startAcpOwner(a: AcpAcquire): Promise<AcpOwner> {
 			const sm = ctx!.sessionManager;
-			const anchor = selectAcpRecoveryAnchor(a.saved, a.newUserId); // RecoveryError: the copy is `.4`'s, nothing is spawned
+			const next = selectAcpContinuation(a.saved, a.newUserId), anchor = next?.anchor; // RecoveryError: the copy is `.4`'s, nothing is spawned
 			const args = acpPolicyArgs(policy);
 			if (anchor) {
 				// The settings file shaped every turn this chat has had; a different file needs a new conversation.
 				// Keep `workOutSavedCount` in step with this check.
 				if (anchor.policyHash !== undefined && anchor.policyHash !== (policy?.hash ?? null)) throw new Error(AGY_COPY.policy);
-				acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
+				if (next!.kind === "no-fork-point") throw new Error(next!.why === "silent" ? FORK_COPY.noPoint : next!.why === "agy" ? FORK_COPY.oldAgy(next!.version!) : FORK_COPY.old);
+				if (next!.kind === "resume") acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
 			else {
 				let lastAssistant = -1, earlierPiAnswer = false;
@@ -906,9 +915,12 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			// A child that dies while no turn is running is retired at once; a running turn handles its own loss.
 			const onLost = () => { if (holder.owner && holder.owner === acpOwner && !acpActive) { redrawContextRow(); void retireAcp(holder.owner, false); } };
 			let started: AcpOwner;
-			try { holder.owner = started = anchor ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs }); }
+			try { holder.owner = started = next?.kind === "fork" ? await AcpOwner.fork({ executable, cwd: a.cwd, args, source: next.source, at: next.at, handedOver: next.handedOver, onLost, wakeAttachMs: options.wakeAttachMs }) : next?.kind === "resume" ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: next.anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs }); }
 			catch (error) {
 				seal.owner = undefined;
+				if (error instanceof AcpStartError && error.kind === "version") throw new Error(FORK_COPY.version(error.detail));
+				if (error instanceof AcpStartError && error.kind === "fork-point") throw new Error(FORK_COPY.endedElsewhere);
+				if (error instanceof AcpStartError && error.kind === "fork") throw new Error(retrySafe(([detail]) => FORK_COPY.agyError(detail ? `"${detail}"` : "AGY gave no reason"), [sanitizeDisplayText(error.detail).slice(0, 200)]));
 				if (error instanceof AcpStartError) throw new Error(error.kind === "sign-in" ? ACP_COPY.signIn : anchor ? RECOVERY_COPY.unavailable : ACP_COPY.startup);
 				throw error;
 			}
@@ -953,9 +965,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			started.setTurnEndListener((stopReason, turn) => settleSubagents(stopReason === undefined ? "unreported" : stopReason === "end_turn" ? "finished" : "stopped", started, turn));
 			a.started?.(started);
 			if (!a.live()) throw new Error(AGY_COPY.ended);
-			if (!anchor) {
+			if (next?.kind !== "resume") {
 				try {
-					const entry = appendEvidence(pi, sm, a.cwd, AGY_ACP_CONVERSATION, { acpSessionId: started.acpSessionId, cwd: a.cwd, piSessionId: a.sid });
+					const entry = appendEvidence(pi, sm, a.cwd, AGY_ACP_CONVERSATION, { acpSessionId: started.acpSessionId, cwd: a.cwd, piSessionId: a.sid, sessionFile: a.saved.sessionFile, ...(next?.kind === "fork" ? { forkedFrom: { acpSessionId: next.source, agyMessageId: next.at } } : {}) });
 					acpAnchor = { conversationId: entry.id, completionId: null };
 				}
 				catch { throw new Error("AGY could not verify session provenance. Your message was not sent. Use /new."); }
@@ -1220,10 +1232,11 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try {
 				const sm = ctx!.sessionManager, user = [...branch()].reverse().find(e => e.type === "message" && e.message?.role === "user");
 				if (!user) return undefined;
-				const saved = readSavedSession(sm, realpathSync(ctx!.cwd)), anchor = selectAcpRecoveryAnchor(saved, user.id, true);
-				if (!anchor) return undefined;
+				const saved = readSavedSession(sm, realpathSync(ctx!.cwd)), next = selectAcpContinuation(saved, user.id, true), anchor = next?.anchor;
+				if (!next || !anchor) return undefined;
 				return {
 					user,
+					answerId: next.kind === "fork" || next.kind === "no-fork-point" ? next.answerId : null,
 					anchor: { conversationId: anchor.conversation.id as string, completionId: (anchor.completion?.id ?? null) as string | null },
 					// The chat's own settings hash, so a refusal for a changed file cannot make the chain read two hashes.
 					tuple: { sessionId: saved.sessionId, sessionFile: saved.sessionFile, cwd: anchor.cwd, acpSessionId: anchor.acpSessionId, policyHash: anchor.policyHash !== undefined ? anchor.policyHash : policy?.hash ?? null },
@@ -1303,7 +1316,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					if (!started) message.content = [];
 					if (!nativeAttempted && callSession === ctx?.sessionManager.getSessionId()) {
 						const basis = acpRefusalBasis();
-						if (basis) acpRefusal = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: basis.user.id, userFingerprint: entryFingerprint(basis.user), epoch: generation, sid: callSession!, anchor: basis.anchor, tuple: basis.tuple };
+						if (basis) acpRefusal = { fingerprint: fingerprint(message), abortedFingerprint: message.stopReason === "aborted" ? fingerprint({ ...message, errorMessage: undefined }) : undefined, userId: basis.user.id, userFingerprint: entryFingerprint(basis.user), epoch: generation, sid: callSession!, anchor: basis.anchor, answerId: basis.answerId, tuple: basis.tuple };
 					}
 					stream.push({ type: "error", reason: aborted ? "aborted" : "error", error: message });
 				}
@@ -1529,13 +1542,13 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				acpActive = reservation;
 				revokeAcpPublication = revokeAnswer;
 				const cwd = realpathSync(ctx!.cwd), sid = sm.getSessionId();
-				const anchor = selectAcpRecoveryAnchor(readSavedSession(sm, cwd), marker.id, false, true); // RecoveryError: the chain does not hold, so nothing is saved for this wake
+				const next = selectAcpContinuation(readSavedSession(sm, cwd), marker.id, false, true), anchor = next?.kind === "resume" ? next.anchor : undefined; // RecoveryError: the chain does not hold, so nothing is saved for this wake
 				if (!anchor || anchor.acpSessionId !== o.acpSessionId || (anchor.completion?.id ?? null) !== (acpAnchor?.completionId ?? null)) throw new Error(AGY_COPY.branch);
 				// A reason to refuse that is not about the chain (the settings file changed, the host or the model no longer fits): the chain holds, so the wake is still saved and the run ends as a stopped wake below,
 				// with AGY told to stop, instead of leaving an answer after the marker that no record covers and an owner still waking.
 				let refusal = admission;
 				try { checkPolicy(); } catch { refusal ??= ACP_COPY.wakeRefused; }
-				const wake = appendEvidence(pi, sm, cwd, AGY_ACP_WAKE, { piSessionId: sid, acpSessionId: o.acpSessionId, markerEntryId: marker.id, previousCompletionId: acpAnchor?.completionId ?? null, prefixHash: historyFingerprint(branch()), startedAt: new Date().toISOString() });
+				const wake = appendEvidence(pi, sm, cwd, AGY_ACP_WAKE, { piSessionId: sid, acpSessionId: o.acpSessionId, markerEntryId: marker.id, previousCompletionId: acpAnchor?.completionId ?? null, prefixHash: historyFingerprint(branch()), startedAt: new Date().toISOString(), ...(o.agyVersion ? { agyVersion: o.agyVersion } : {}) });
 				let expectedBranch = acpBranchFingerprint(branch());
 				requestBranch = expectedBranch;
 				nativeAttempted = true; // a wake is saved from here: a failure retires the owner, and a restart reads the wake as unknown
@@ -1602,6 +1615,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					return;
 				}
 				const outcome: "stop" | "cancelled" = result.ended === "cancelled" ? "cancelled" : "stop";
+				message.rawStopReason = result.ended === "quiet" ? "end_turn" : "cancelled";
+				if (result.messageId !== undefined) message.responseId = result.messageId;
 				acpAwaiting = true;
 				if (outcome === "stop") finish("", false, false, "stop");
 				else if (gone) finish(ACP_COPY.wakeGone, true, true);
@@ -1700,7 +1715,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						throw e;
 					}
 					const tuple = acpTuple(o, { model: acked.model, effort: acked.effort });
-					const dispatch = appendEvidence(pi, sm, cwd, AGY_ACP_DISPATCH, { ...tuple, userId: latestUser.id, userFingerprint: entryFingerprint(latestUser), prefixHash: historyFingerprint(branch()), previousCompletionId: acpAnchor?.completionId ?? null });
+					const dispatch = appendEvidence(pi, sm, cwd, AGY_ACP_DISPATCH, { ...tuple, userId: latestUser.id, userFingerprint: entryFingerprint(latestUser), prefixHash: historyFingerprint(branch()), previousCompletionId: acpAnchor?.completionId ?? null, ...(o.agyVersion ? { agyVersion: o.agyVersion } : {}) });
 					expectedBranch = acpBranchFingerprint(branch());
 					checkBranch();
 					requestBranch = expectedBranch;
@@ -1786,6 +1801,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 						: result.stopReason === "max_tokens" || result.stopReason === "max_turn_requests" ? "length"
 						: result.stopReason === "refusal" ? "refusal"
 						: "cancelled";
+					message.rawStopReason = result.released ? HANDED_OVER : result.stopReason;
+					if (result.messageId !== undefined) message.responseId = result.messageId;
 					acpAwaiting = true;
 					if (outcome === "stop" || outcome === "length") finish("", false, false, outcome);
 					else if (outcome === "refusal") finish(incomplete(refusedUpFront ?? "AGY refused this request."), true, false);
@@ -1835,7 +1852,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				const after = all.slice(i + 1).filter(e => e.type === "message");
 				if (i >= 0 && entryFingerprint(user) === proof.userFingerprint && after.length === 1 && matchesAcpMessage(after[0].message, proof.fingerprint, proof.abortedFingerprint) && matchesAcpMessage(event.message, proof.fingerprint, proof.abortedFingerprint)) {
 					try {
-						appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_REFUSAL, { ...proof.tuple, conversationEntryId: proof.anchor.conversationId, completionId: proof.anchor.completionId, userId: user.id, userFingerprint: entryFingerprint(user), assistantId: after[0].id, assistantFingerprint: entryFingerprint(after[0]), prefixHash: historyFingerprint(all) });
+						appendEvidence(pi, c.sessionManager, c.cwd, AGY_ACP_REFUSAL, { ...proof.tuple, conversationEntryId: proof.anchor.conversationId, completionId: proof.anchor.completionId, ...(proof.answerId ? { answerId: proof.answerId } : {}), userId: user.id, userFingerprint: entryFingerprint(user), assistantId: after[0].id, assistantFingerprint: entryFingerprint(after[0]), prefixHash: historyFingerprint(all) });
 					} catch { await retireAcp(); notice(RECOVERY_COPY.checkpoint); }
 				}
 			}
@@ -1896,6 +1913,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		pi.registerFlag("agy-settings", { description: "Explicit user-owned AGY session-settings JSON file", type: "string" });
 		pi.registerProvider(AGY_PROVIDER, { api: AGY_API, baseUrl: "stdio://agy", apiKey: "agy-native-cli", models: [], refreshModels, streamSimple });
+		function forgetAcp() { acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll(); }
 		pi.on("session_start", async (_event, c) => {
 			if (acpPiSession && acpPiSession !== c.sessionManager.getSessionId() && acpOwner)
 				await retireAcp();
@@ -1906,7 +1924,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			setChallengeWidget(c, undefined);
 			if (!seal.owner) {
 				attempted.clear();
-				acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll();
+				forgetAcp();
 			}
 			dropHeldInputs(); acpCalled = false; acpRunOpen = false; acpLeavingUntil = 0; acpCallSignal = undefined; acpIdleRelease = undefined;
 			acpEnter = 0; acpFollow = 0; endCountInFlight(); acpLastKey = "enter"; acpStopping = false; dropCarried(); watchHandOver(undefined);
@@ -2021,6 +2039,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			ctx = c;
 			if (event.newLeafId !== event.oldLeafId && acpOwner && acpOwner.state !== "retired")
 				await retireAcp();
+			// Forget a retired AGY once its stop is confirmed (no `seal.owner`), so the next message resumes or forks from this branch. While the stop is unconfirmed, the chat stays ended until Pi restarts, as after a lost AGY.
+			if (event.newLeafId !== event.oldLeafId && acpOwner?.state === "retired" && !seal.owner && !acpActive)
+				forgetAcp();
 			workOutSavedCount();
 		});
 		pi.on("session_before_tree", async (event) => selected() && event.preparation.userWantsSummary ? { summary: { summary: "AGY branch summaries are unavailable; no native input was sent." } } : {});
