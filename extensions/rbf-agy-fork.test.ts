@@ -139,11 +139,19 @@ describe("pi-21.5 going back, through Pi's session manager and the provider", { 
 		const k = await c.copy(); await k.ready; expect(k.footer(), "A's count: the copy forks again after A").toBe("AGY context: 31k/1.0M"); expect((await k.send("K")).error).toBeUndefined(); expect(k.agyHolds()).toEqual(["A", "K"]);
 		const back = await c.restart(); expect((await back.send("C")).error).toBeUndefined(); expect(back.agyHolds()).toEqual(["A", "C"]);
 	});
+	it("a copy whose AGY conversation never got a turn opens a new one, and says AGY can't see the earlier answers", async () => {
+		const c = start(), usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+		c.sm.appendMessage({ role: "user", content: [{ type: "text", text: "to Claude" }], timestamp: Date.now() });
+		c.sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "from Claude" }], api: "anthropic-messages", provider: "anthropic", model: "claude", usage, stopReason: "stop", timestamp: Date.now() });
+		expect((await c.send("/goal x")).stopReason).toBe("error"); expect(c.records("conversation")).toHaveLength(1);
+		const k = await c.copy(); expect((await k.send("K")).error).toBeUndefined(); expect(k.agyHolds()).toEqual(["K"]);
+		expect(k.notices).toContain("AGY starts with new context. Earlier Pi messages are not transferred.");
+	});
 	it("review #22: a replay of 200 frames shows nothing, moves no count and sets no setting", async () => {
-		const c = start("ids,counts"); for (const m of ["A", "B", "C"]) await c.send(m); await c.goTo(c.asked("C")); await c.quit();
-		const again = new PiChat(c.root, c.sm, "ids,counts,long-replay"), d = await again.send("D"); expect(d.error).toBeUndefined();
+		const c = start("ids,context-counts"); for (const m of ["A", "B", "C"]) await c.send(m); await c.goTo(c.asked("C")); await c.quit();
+		const again = new PiChat(c.root, c.sm, "ids,context-counts,long-replay"), d = await again.send("D"); expect(d.error).toBeUndefined();
 		expect(d.text).not.toMatch(/OLD/); expect(JSON.stringify(again.entries())).not.toMatch(/OLD|replayed|9000\d\d/); expect(again.agyHolds()).toEqual(["A", "B", "D"]);
-		expect(JSON.stringify(again.widgets.map(w => { try { return typeof w[1] === "function" ? "" : w[1]; } catch { return ""; } }))).not.toMatch(/900/);
+		expect(again.footer(), "the replay's counts never reach the footer").toBe("AGY context: 31k/1.0M");
 	});
 	it.each([
 		["AGY older than 1.6.0", "ids,old-agy", "AGY 1.5.3 can't carry on from an earlier point. Your message was not sent. Update AGY to 1.6.0 or later, or use /new."],
@@ -165,7 +173,7 @@ describe("pi-21.5 going back, through Pi's session manager and the provider", { 
 		for (const m of ["A", "B", "C"]) await c.send(m); await c.goTo(c.asked("C")); expect(c.footer(), "goes on after B").toBe("AGY context: 32k/1.0M"); await c.quit();
 		for (const mode of ["old-agy", "fork-fails", "fork-copies-all"]) { const bad = new PiChat(c.root, c.sm, `ids,context-counts,${mode}`); await bad.ready; expect(bad.footer(), mode).toBe("AGY context: 32k/1.0M"); expect((await bad.send("D")).error).toBeDefined(); expect(bad.footer(), `${mode}, refused`).toBe("AGY context: 32k/1.0M"); await bad.quit(); }
 		const old = start("context-counts"); await old.send("A"); await old.send("B"); await old.goTo(old.asked("B")); expect(old.footer(), "a turn AGY 1.5.3 ran").toBe(UNKNOWN);
-		expect((await old.send("C")).error).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation."); expect(old.footer()).toBe(UNKNOWN);
+		expect((await old.send("C")).error).toBe("AGY can't carry on from this point: it ran on AGY 1.5.3, and carrying on from it needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation."); expect(old.footer()).toBe(UNKNOWN);
 		const s = start("ids,context-counts"); await s.send("A"); await s.send("[hold] S", { signal: abortSoon(400) }); await s.send("B"); await s.goTo(s.asked("B")); expect(s.footer(), "after a turn with no id").toBe(UNKNOWN);
 	});
 	it("AGY compacted the chat after this point: Pi goes on from it, and the footer shows that point's count", async () => {
@@ -195,8 +203,9 @@ describe("pi-21.5 going back, through Pi's session manager and the provider", { 
 		const c = start(); for (const m of ["A", "B", "C"]) await c.send(m); await c.goTo(c.asked("C")); await c.quit();
 		const held = new PiChat(c.root, c.sm, "ids,fork-hold"), prompts = held.calls("session/prompt").length, records = held.sm.getEntries().filter((e: any) => /rbf-agy-acp-(conversation|dispatch)/.test(e.customType ?? "")).length;
 		const stopped = await held.send("D", { signal: abortSoon(500) }); expect(stopped.stopReason).not.toBe("stop");
-		expect(held.calls("session/prompt")).toHaveLength(prompts); expect(held.sm.getEntries().filter((e: any) => /rbf-agy-acp-(conversation|dispatch)/.test(e.customType ?? ""))).toHaveLength(records); await held.quit();
-		const next = new PiChat(c.root, c.sm, "ids"); await next.goTo(next.asked("D")); expect((await next.send("E")).error).toBeUndefined(); expect(next.agyHolds()).toEqual(["A", "B", "E"]);
+		expect(held.calls("session/prompt")).toHaveLength(prompts); expect(held.sm.getEntries().filter((e: any) => /rbf-agy-acp-(conversation|dispatch)/.test(e.customType ?? ""))).toHaveLength(records);
+		await new Promise(r => setTimeout(r, 500)); await held.goTo(held.asked("D")); expect((await held.send("E")).error, "the same chat, half a second on: the stopped fork holds nothing").toBeUndefined(); expect(held.agyHolds()).toEqual(["A", "B", "E"]);
+		await new Promise(r => setTimeout(r, 4500)); expect(held.calls("session/prompt"), "the stopped fork never sends D").toHaveLength(prompts + 1);
 	});
 	it("A21.5-21: an answer I typed over is a point to go on from, though AGY's copy holds its later words; and an AGY that copied past it refuses", async () => {
 		const c = start(); await c.send("A", { handedOver: true });

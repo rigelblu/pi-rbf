@@ -1,7 +1,8 @@
 // The ACP recovery chain over hand-built branches. No process starts; every record is built the way the provider writes it.
 import { describe, expect, it } from "vitest";
 import { AGY_ACP_ACTIVITY, AGY_ACP_COMPLETION, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_PERMISSION, AGY_ACP_QUESTION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, RecoveryError, entryFingerprint, historyFingerprint, selectAcpContinuation, type SavedSession } from "./agy-recovery.js";
-const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => selectAcpContinuation(...a)?.anchor;
+/** The anchor of a branch that resumes its own conversation; any other way on fails the test. */
+const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => { const next = selectAcpContinuation(...a); if (next && next.kind !== "resume") throw new Error(`expected a resume, got ${next.kind}`); return next?.anchor; };
 
 
 const SESSION = "pi-session-1", FILE = "/tmp/session.jsonl", CWD = "/tmp/work", ACP = "acp-session-1";
@@ -172,14 +173,17 @@ describe("pi-21.3 ACP recovery chain: what it refuses", () => {
 
 	it.each([
 		["compaction", { type: "compaction", summary: "s", firstKeptEntryId: "x", tokensBefore: 1 }],
-		["branch_summary", { type: "branch_summary", fromId: "x", summary: "s" }],
 		["usage", { type: "usage", kind: "cache_warm", provider: "p", model: "m", usage: {} }],
 		["context_edit", { type: "context_edit", targetId: "x", replacement: null }],
 	])("refuses a Pi %s entry after the conversation record", (name, body) => {
 		const { c, next } = afterOneTurn();
 		expect(failure(() => anchorOf(c.saved(), next.id))).toBeUndefined();
 		const fresh = afterOneTurn(); fresh.c.entries.splice(fresh.c.entries.indexOf(fresh.next), 0, { id: "ins00001", parentId: null, ...body });
-		expect(failure(() => anchorOf(fresh.c.saved(), fresh.next.id))).toBe(name === "branch_summary" ? undefined : "mismatch");
+		expect(failure(() => anchorOf(fresh.c.saved(), fresh.next.id))).toBe("mismatch");
+	});
+	it("lets a Pi branch_summary entry sit after the conversation record: it is rbf-agy's own `/tree` placeholder, never sent", () => {
+		const fresh = afterOneTurn(); fresh.c.entries.splice(fresh.c.entries.indexOf(fresh.next), 0, { id: "ins00001", parentId: null, type: "branch_summary", fromId: "x", summary: "s" });
+		expect(failure(() => anchorOf(fresh.c.saved(), fresh.next.id))).toBeUndefined();
 	});
 
 	it.each([

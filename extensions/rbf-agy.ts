@@ -7,10 +7,10 @@ const FORK_COPY = {
 	version: (v: string) => `AGY ${v || "(unknown version)"} can't carry on from an earlier point. Your message was not sent. Update AGY to 1.6.0 or later, or use /new.`,
 	agyError: (reason: string) => `AGY couldn't carry on from this point: ${reason}. Your message was not sent. Send it again, or use /new.`,
 	endedElsewhere: "AGY couldn't carry on from this point: its copy of the chat ended somewhere else. Your message was not sent. Use /new to start a new conversation.",
-	oldAgy: (v: string) => `AGY can't carry on from this point: it ran on AGY ${v}, and going back needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.`,
+	oldAgy: (v: string) => `AGY can't carry on from this point: it ran on AGY ${v}, and carrying on from it needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.`,
 	old: "AGY can't carry on from this point: it was saved before Pi could go back in AGY chats. Your message was not sent. Use /new to start a new conversation.",
 } as const;
-export const AGY_PROVIDER = "agy-harness";
+export { AGY_PROVIDER } from "./lib/agy-native.js";
 export const AGY_API = "rbf-agy";
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 // AGY 1.5.14 (Decisions 2026-11-22): Neon and Hydrogen are families that also list xhigh. A family offers only the efforts its own `agy models` rows list, so Argon, Flash and the rest keep xhigh null. AGY 1.5.16 (Decisions 2026-11-24) lists Carbon.
@@ -113,7 +113,7 @@ import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorCompo
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
-import { AGY_EXECUTABLE, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
+import { AGY_EXECUTABLE, AGY_PROVIDER, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
@@ -856,6 +856,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			cwd: string; sid: string; entries: readonly any[]; saved: SavedSession; newUserId: string; wanted: AcpSelection;
 			/** False once the caller's request is over: scope, selection, policy or abort moved. */
 			live: () => boolean;
+			/** The turn's Esc: stops a start still waiting on AGY, so the next message isn't held behind it. */
+			signal?: AbortSignal;
 			/** Throws the branch copy when the branch moved since the caller last took its fingerprint. */
 			verify: () => void;
 			/** Called as soon as a child exists, before anything else can fail, so the caller can retire it. */
@@ -866,10 +868,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			beforePair?: (o: AcpOwner) => Promise<void>;
 		}
 		/**
-		 * One way to get an ACP owner that is ready to be prompted: the one in memory, a resumed one (the saved chain says this chat has an ACP conversation), or a new one.
+		 * One way to get an ACP owner that is ready to be prompted: the one in memory, or one the saved chain says to start (resumed, forked, or new).
 		 * Pi's pair is then set and confirmed, unless AGY works on, when the message goes to the pair AGY holds. Throws the copy to show; nothing has been sent. The caller holds `acpActive` and has checked the host,
 		 * the policy and that no turn is running.
-		 * An owner that was lost earlier in this Pi session stays retired: only a reload, a restart or `/resume` starts a new Pi session, and so starts a resume.
+		 * A retired owner stays retired until Pi starts a new session (a reload, a restart or `/resume`), or a `/tree` move forgets it once its stop is confirmed (`session_tree`).
 		 */
 		async function acquireAcpOwner(a: AcpAcquire): Promise<{ owner: AcpOwner; acked: { model: string; effort: string | null }; created: boolean }> {
 			const created = !acpOwner;
@@ -895,7 +897,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (next!.kind === "no-fork-point") throw new Error(next!.why === "silent" ? FORK_COPY.noPoint : next!.why === "agy" ? FORK_COPY.oldAgy(next!.version!) : FORK_COPY.old);
 				if (next!.kind === "resume") acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
-			else {
+			if (!anchor || next!.kind === "new") {
 				let lastAssistant = -1, earlierPiAnswer = false;
 				a.entries.forEach((e, i) => {
 					if (e.type !== "message" || e.message?.role !== "assistant") return;
@@ -915,9 +917,10 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			// A child that dies while no turn is running is retired at once; a running turn handles its own loss.
 			const onLost = () => { if (holder.owner && holder.owner === acpOwner && !acpActive) { redrawContextRow(); void retireAcp(holder.owner, false); } };
 			let started: AcpOwner;
-			try { holder.owner = started = next?.kind === "fork" ? await AcpOwner.fork({ executable, cwd: a.cwd, args, source: next.source, at: next.at, handedOver: next.handedOver, onLost, wakeAttachMs: options.wakeAttachMs }) : next?.kind === "resume" ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: next.anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs }); }
+			try { holder.owner = started = next?.kind === "fork" ? await AcpOwner.fork({ executable, cwd: a.cwd, args, source: next.source, at: next.at, handedOver: next.handedOver, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }) : next?.kind === "resume" ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: next.anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }); }
 			catch (error) {
 				seal.owner = undefined;
+				if (error instanceof AcpStartError && error.kind === "stopped") throw new Error(AGY_COPY.ended);
 				if (error instanceof AcpStartError && error.kind === "version") throw new Error(FORK_COPY.version(error.detail));
 				if (error instanceof AcpStartError && error.kind === "fork-point") throw new Error(FORK_COPY.endedElsewhere);
 				if (error instanceof AcpStartError && error.kind === "fork") throw new Error(retrySafe(([detail]) => FORK_COPY.agyError(detail ? `"${detail}"` : "AGY gave no reason"), [sanitizeDisplayText(error.detail).slice(0, 200)]));
@@ -1615,7 +1618,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					return;
 				}
 				const outcome: "stop" | "cancelled" = result.ended === "cancelled" ? "cancelled" : "stop";
-				message.rawStopReason = result.ended === "quiet" ? "end_turn" : "cancelled";
+				message.rawStopReason = result.ended === "quiet" ? "end_turn" : result.ended === "released" ? HANDED_OVER : "cancelled";
 				if (result.messageId !== undefined) message.responseId = result.messageId;
 				acpAwaiting = true;
 				if (outcome === "stop") finish("", false, false, "stop");
@@ -1686,7 +1689,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 					setChecking(true);
 					const first = /^\/(\S+)/.exec(prompt.text)?.[1];
 					const { owner: o, acked } = await acquireAcpOwner({
-						cwd, sid, entries, saved, newUserId: latestUser.id, wanted, live, verify: checkBranch,
+						cwd, sid, entries, saved, newUserId: latestUser.id, wanted, live, signal: streamOptions?.signal, verify: checkBranch,
 						started: child => { used = child; createdOwner = true; },
 						recorded: () => { expectedBranch = acpBranchFingerprint(branch()); },
 						beforePair: first === undefined ? undefined : async o => {

@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { readSavedSession, selectAcpContinuation } from "./lib/agy-recovery.js";
-const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => selectAcpContinuation(...a)?.anchor;
+/** The anchor of a branch that resumes its own conversation; any other way on fails the test. */
+const anchorOf = (...a: Parameters<typeof selectAcpContinuation>) => { const next = selectAcpContinuation(...a); if (next && next.kind !== "resume") throw new Error(`expected a resume, got ${next.kind}`); return next?.anchor; };
 import { replayScreen } from "./test-support/rbf-pty-screen.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
 import { pngBytes } from "./test-support/agy-test-images.js";
