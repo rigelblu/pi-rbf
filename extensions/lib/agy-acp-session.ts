@@ -294,6 +294,8 @@ export class AcpOwner {
 	private lastTurnUsage: AcpUsage | undefined;
 	private latestCount: AcpContextCount | undefined;
 	private untakenCount: AcpContextCount | undefined;
+	/** Set by `forgetCounts` and cleared when a later turn starts, a prompt's or AGY's own: a count AGY sends before that is the summarizing call's size, not the chat's, and is dropped. */
+	private dropCounts = false;
 	private contextListener: (() => void) | undefined;
 
 	private constructor(readonly child: ChildProcessWithoutNullStreams, private readonly seen: ChildWatch, readonly cwd: string, readonly acpSessionId: string, snapshot: AcpConfigOption[], private readonly client: AcpClient, readonly onLost: (error: AcpLostError) => void, requests?: AcpOwnerRequestHandlers, private readonly offersClose = false) {
@@ -316,6 +318,8 @@ export class AcpOwner {
 	get contextCount(): AcpContextCount | undefined { return this.latestCount; }
 	get turnCount(): AcpContextCount | undefined { return this.untakenCount; }
 	takeTurnCount(): AcpContextCount | undefined { const c = this.untakenCount; this.untakenCount = undefined; return c; }
+	/** After a compaction is sent: forgets the running count and the one a turn would save, and drops every count until a later turn starts (`prompt()` without `compaction`, or a wake). Step detection still reads every frame. */
+	forgetCounts(): void { this.latestCount = this.untakenCount = undefined; this.dropCounts = true; try { this.contextListener?.(); } catch { } }
 	setContextListener(listener: (() => void) | undefined): void { this.contextListener = listener; }
 	/**
 	 * True between two of AGY's steps, when a running prompt or wake can be let go: a step ended this turn with no text or thought since (or 2 s of silence after text), 250 ms passed since it and since the last
@@ -340,7 +344,7 @@ export class AcpOwner {
 				const turn = usageOf(u._meta?.antigravity?.turnUsage);
 				if (turn) this.lastTurnUsage = turn;
 				const count = contextCountOf(u);
-				if (count) {
+				if (count && !this.dropCounts) {
 					this.latestCount = this.untakenCount = count;
 					try { this.contextListener?.(); } catch { }
 				}
@@ -617,6 +621,7 @@ export class AcpOwner {
 		wake.timer.unref?.();
 		this.wake = wake;
 		this._state = "waking";
+		this.dropCounts = false;
 		this.turnOpen = true; // a stop in the middle of a wake cannot be verified either
 		queueMicrotask(() => { try { this.wakeListener?.(); } catch { /* the provider abandons the wake itself when it cannot start the turn */ } });
 		return wake;
@@ -964,7 +969,7 @@ export class AcpOwner {
 	 * message before the prompt goes out, because AGY refuses a prompt while one is open (`-32603`); one that slips in just after it is answered the same way, and the prompt is sent again once. A second `-32603`
 	 * also leaves the turn released, with what was played already shown.
 	 */
-	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number }): Promise<AcpPromptResult> {
+	async prompt(input: string | readonly AcpPromptBlock[], handlers: AcpPromptHandlers, options?: { signal?: AbortSignal; cancelGraceMs?: number; maxOutboundBytes?: number; /** The prompt is a `/compact`: it doesn't end the count drop `forgetCounts` began. */ compaction?: boolean }): Promise<AcpPromptResult> {
 		if (this._state === "released" && this.rel?.ended && !this.rel.prompt && !AcpOwner.shows(this.rel.buffer)) { this.dropReleased(); this._state = "idle"; this.turnEnd(undefined, undefined); }
 		if (this._state === "waking" && this.wake && !this.wake.attached) {
 			const wake = this.wake;
@@ -974,6 +979,7 @@ export class AcpOwner {
 		}
 		const rel = this._state === "released" ? this.rel : undefined;
 		if (this._state !== "idle" && !rel) throw new AcpLostError("not idle");
+		if (!options?.compaction) this.dropCounts = false;
 		const blocks = promptBlocks(input), images = blocks.some(b => b.type === "image");
 		const signal = options?.signal, cancelGraceMs = options?.cancelGraceMs ?? 3000;
 		this.turnOpen = true;

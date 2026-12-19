@@ -174,10 +174,11 @@ module.exports = function run(cfg) {
 	const flushEchoes = () => { while (heldEchoes.length) heldEchoes.shift()(); };
 	const configOptions = () => m114 ? fixture.sessionNew.configOptions.flatMap(o => o.id === "model" ? [{ ...o, currentValue: state.model, options: Object.keys(LEVELS114).map(value => ({ value, name: value })) }] : o.id === "thought_level" ? (LEVELS114[state.model].length ? [{ ...o, currentValue: state.thought_level, options: LEVELS114[state.model].map(value => ({ value, name: value })) }] : []) : [o]) : fixture.sessionNew.configOptions.map(o => o.id === "model" ? { ...o, currentValue: state.model, options: modes.has("lacks-flash") ? o.options.filter(x => x.value !== "gemini-3.8-flash") : [...o.options, ...EXTRA_GEMINI.filter(x => !o.options.some(y => y.value === x.value))] } : o.id === "thought_level" ? { ...o, currentValue: state.thought_level } : o);
 
+	const compactEnding = ([...modes].find(x => x.startsWith("compact:")) || "compact:ok").slice(8);
 	async function prompt(id, params) {
 		const text = (params.prompt || []).filter(b => typeof b.text === "string").map(b => b.text).join("\n");
 		const images = (params.prompt || []).filter(b => b && b.type === "image").map(imageRow);
-		const scenario = (/^\[([\w-]+)\]/.exec(text) || [])[1];
+		const scenario = text === "/compact" ? "compact" : (/^\[([\w-]+)\]/.exec(text) || [])[1];
 		const sid = params.sessionId;
 		if (ids) step(sid, "user", text);
 		if (steer && !steer.done && steer.sid === sid) return steerJoin(steer, id, text, images);
@@ -225,6 +226,23 @@ module.exports = function run(cfg) {
 			if (text.length > 300) record({ promptEdges: { length: text.length, head: text.slice(0, 60), tail: text.slice(-40), skillCommand: text.includes("/skill:") } });
 			notify(sid, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 			switch (scenario) {
+				// pi-21.11: `/compact` as AGY 1.6.1 answers it (probes 2026-12-18 and 2026-12-19): `end_turn` with no text and no message id, after one `usage_update` that is the summarizing call's size (66,196), not the chat's; the same count again while idle just after.
+				// `compact:<ending>` picks the ending, `ok` by default.
+				case "compact": {
+					turn.noCount = true;
+					const sized = () => notify(sid, { sessionUpdate: "usage_update", used: 66196, size: 1048576 });
+					const done = () => { end(); setTimeout(sized, 5); };
+					sized();
+					switch (compactEnding) {
+						case "hold": // stays open until the release file appears or Esc cancels it
+							while (!turn.settled && !fs.existsSync(cfg.release)) await sleep(10);
+							if (turn.settled) return;
+							return done();
+						// AGY carries on by itself right after the compaction: a chunk, then a count of its own.
+						case "wake": { done(); await sleep(60); notify(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "On my own." } }); await sleep(20); notify(sid, { sessionUpdate: "usage_update", used: 40000, size: 1048576 }); return; }
+						default: return done();
+					}
+				}
 				case "empty": return end();
 				case "thought": notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking it over." } }); chunk("Done."); return end();
 				case "hold":

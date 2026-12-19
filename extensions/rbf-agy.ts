@@ -109,12 +109,12 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { VERSION, getAgentDir, parseArgs, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { VERSION, getAgentDir, parseArgs, BorderedLoader, FooterComponent, ThinkingSelectorComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Editor, Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { AGY_EXECUTABLE, AGY_PROVIDER, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
-import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
+import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_COMPACTION, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
 import { AGY_ACP_ACTIVITY, AGY_HISTORY_FAILURE, newAgyActivityBudget, recordAgyAcpActivity, renderAgyAcpActivity } from "./lib/agy-history.js";
@@ -482,6 +482,32 @@ export function installAgyUi(selected: () => boolean, contextText: () => string 
 		}
 	};
 }
+/** What `/compact` shows in an AGY chat (12_design-experience.md, the copy table). Pi's reasons for refusing a message are reused with `Nothing was compacted.` in place of `Your message was not sent.` */
+export const COMPACT_COPY = {
+	progress: "Compacting AGY context…",
+	compacted: "AGY context compacted. Its new size shows after your next message.",
+	noContext: "No AGY context to compact yet. Send a message first.",
+} as const;
+const COMPACT_SUBMIT_INTERCEPTED_KEY = Symbol.for("rbf.agy.compactSubmitIntercepted");
+export const AGY_COMPACT_DISPATCHER_KEY = Symbol.for("rbf.agy.compactDispatcher");
+/** `/compact`, alone or with text after it. */
+const isCompactCommand = (text: unknown): boolean => typeof text === "string" && /^\/compact(?:\s|$)/.test(text.trim());
+/**
+ * Wraps `Editor.prototype.submitValue` once per process, as `installCompactSubmitInterceptor` does in rbf-codex.ts (a copy, not an import: one provider's file shouldn't need another's; the wrapper rbf-rewind.ts installs is a third).
+ * The wrapper looks the dispatcher up on the class at each Enter, so a `/reload` swaps the handler and never wraps twice, and it passes on everything the dispatcher doesn't take. Keep this in step with the Codex one if Pi renames `submitValue`.
+ */
+export function installAgyCompactSubmitInterceptor(EditorClass: typeof Editor = Editor): void {
+	const proto = EditorClass?.prototype as any;
+	if (!proto || proto[COMPACT_SUBMIT_INTERCEPTED_KEY] || typeof proto.submitValue !== "function") return;
+	const original = proto.submitValue;
+	proto.submitValue = function (this: any, ...args: any[]) {
+		const dispatcher = (EditorClass as any)[AGY_COMPACT_DISPATCHER_KEY];
+		const text = typeof this.expandPasteMarkers === "function" ? this.expandPasteMarkers(this.state.lines.join("\n")).trim() : (this.getText?.() ?? "").trim();
+		if (dispatcher && isCompactCommand(text) && dispatcher.shouldIntercept()) return dispatcher.dispatch(this, text);
+		return original.apply(this, args);
+	};
+	proto[COMPACT_SUBMIT_INTERCEPTED_KEY] = true;
+}
 export interface AgyProviderOptions {
 	/** Test-factory dependencies only; no runtime executable override or native bypass flag. */
 	executable?: string;
@@ -703,14 +729,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			finally { listClose = listRender = undefined; listOpen = undefined; }
 		}
 		pi.registerCommand("agents-agy", { description: "See AGY's subagents in this chat: names, statuses and tasks", handler: async (_args, c) => openSubagents(c) });
-		/** The count saved with the completion the next message would resume or fork from. Keep this in step with the wake path's `selectAcpContinuation(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't go on with. */
+		/** The count saved with the completion the next message would resume or fork from. Keep this in step with the wake path's `selectAcpContinuation(…, true)` call and `startAcpOwner`'s `policyHash` check, or the footer shows a count for a chat Pi won't go on with. A `resume` with a compaction after its turn (`compacted`) has none: AGY reports the new size on the next turn. */
 		function workOutSavedCount() {
 			acpSavedCount = null;
 			try {
 				if (selected() && !ownerGone()) {
 					hostAdmission(); checkPolicy();
 					const next = selectAcpContinuation(readSavedSession(ctx!.sessionManager, realpathSync(ctx!.cwd)), "", false, true), anchor = next?.anchor;
-					if (next && anchor && next.kind !== "no-fork-point" && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
+					if (next && anchor && next.kind !== "no-fork-point" && !(next.kind === "resume" && next.compacted) && (anchor.policyHash === undefined || anchor.policyHash === (policy?.hash ?? null)))
 						acpSavedCount = contextCountOf((next.kind === "fork" ? next.counted : anchor.completion)?.data?.context) ?? null;
 				}
 			}
@@ -866,6 +892,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			recorded?: () => void;
 			/** Runs on the live owner before Pi's pair is set. */
 			beforePair?: (o: AcpOwner) => Promise<void>;
+			/** A `/compact`, which has no new message: the chat is chosen as for a turn of AGY's own, and none is ever opened. */
+			compaction?: boolean;
 		}
 		/**
 		 * One way to get an ACP owner that is ready to be prompted: the one in memory, or one the saved chain says to start (resumed, forked, or new).
@@ -888,7 +916,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		}
 		async function startAcpOwner(a: AcpAcquire): Promise<AcpOwner> {
 			const sm = ctx!.sessionManager;
-			const next = selectAcpContinuation(a.saved, a.newUserId), anchor = next?.anchor; // RecoveryError: the copy is `.4`'s, nothing is spawned
+			const next = selectAcpContinuation(a.saved, a.newUserId, false, a.compaction), anchor = next?.anchor; // RecoveryError: the copy is `.4`'s, nothing is spawned
 			const args = acpPolicyArgs(policy);
 			if (anchor) {
 				// The settings file shaped every turn this chat has had; a different file needs a new conversation.
@@ -897,7 +925,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (next!.kind === "no-fork-point") throw new Error(next!.why === "silent" ? FORK_COPY.noPoint : next!.why === "agy" ? FORK_COPY.oldAgy(next!.version!) : FORK_COPY.old);
 				if (next!.kind === "resume") acpAnchor = { conversationId: anchor.conversation.id, completionId: anchor.completion?.id ?? null };
 			}
-			if (!anchor || next!.kind === "new") {
+			if (a.compaction) { if (!anchor || next!.kind === "new") throw new Error(COMPACT_COPY.noContext); }
+			else if (!anchor || next!.kind === "new") {
 				let lastAssistant = -1, earlierPiAnswer = false;
 				a.entries.forEach((e, i) => {
 					if (e.type !== "message" || e.message?.role !== "assistant") return;
@@ -1914,8 +1943,59 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			if (!readable) return refusalStream(model, AGY_COPY.branch);
 			return cliBorn ? refusalStream(model, CLI_BORN_COPY) : acpStreamSimple(model, context, streamOptions);
 		}
+		/** The model and effort of the branch's last AGY turn: the pair a compaction runs on, whatever Pi has selected since. `undefined` when AGY has had no turn on this branch. */
+		function lastPair(): AcpSelection | undefined {
+			const record = [...branch()].reverse().find(e => e.type === "custom" && (e.customType === AGY_ACP_DISPATCH || e.customType === AGY_ACP_COMPLETION) && typeof e.data?.model === "string");
+			return record ? { model: record.data.model, ...(typeof record.data.effort === "string" ? { thought: record.data.effort } : {}) } : undefined;
+		}
+		/**
+		 * `/compact` in an AGY chat: sends AGY its own `/compact` as a turn Pi never shows (14_design-technical-system.md, "Flow through the system"). Never rejects: every ending is a line.
+		 * The box holds the editor, so no message, `/tree` or `/new` lands mid-compaction; `acpActive` holds the same reservation a message holds.
+		 */
+		async function runCompact(editor: any, rawText: string): Promise<void> {
+			const c = ctx;
+			if (!c || c.mode !== "tui") return;
+			const reservation = Symbol("agy-compaction"), esc = new AbortController();
+			let closeBox: (() => void) | undefined, line: { text: string; kind: "info" | "warning" } | undefined;
+			try {
+				const sm = c.sessionManager, cwd = realpathSync(c.cwd), sid = sm.getSessionId(), file = sm.getSessionFile(), epoch = generation, selectionAtStart = acpSelectionGeneration;
+				const pair = lastPair();
+				if (!pair || !file) return;
+				const saved = readSavedSession(sm, cwd);
+				let expectedBranch = acpBranchFingerprint(branch());
+				const live = () => !esc.signal.aborted && epoch === generation && ctx?.sessionManager.getSessionId() === sid && ctx.sessionManager.getSessionFile() === file && ctx.cwd === c.cwd && selected() && sameAgyPolicy(policy, policyFile) && acpSelectionGeneration === selectionAtStart;
+				const checkBranch = () => { if (!live() || realpathSync(ctx!.cwd) !== cwd || acpBranchFingerprint(branch()) !== expectedBranch) throw new Error(AGY_COPY.branch); };
+				editor.setText?.("");
+				acpActive = reservation;
+				void c.ui.custom<void>((tui, theme, _keys, done) => {
+					const loader = new BorderedLoader(tui, theme, COMPACT_COPY.progress);
+					loader.onAbort = () => esc.abort();
+					closeBox = () => done();
+					return loader;
+				}).catch(() => { });
+				const { owner: o } = await acquireAcpOwner({
+					cwd, sid, entries: branch(), saved, newUserId: "", wanted: pair, live, signal: esc.signal, verify: checkBranch, compaction: true,
+					recorded: () => { expectedBranch = acpBranchFingerprint(branch()); },
+					beforePair: async o => { if (!(await o.commandList(2000))?.has("compact")) throw new Error("no /compact"); },
+				});
+				checkBranch();
+				appendEvidence(pi, sm, cwd, AGY_COMPACTION, { acpSessionId: o.acpSessionId });
+				o.forgetCounts(); workOutSavedCount();
+				const result = await o.prompt([{ type: "text", text: "/compact" }], { text: () => { }, thought: () => { } }, { signal: esc.signal, cancelGraceMs: options.cancelGraceMs ?? 3000, compaction: true });
+				if (result.stopReason === "end_turn") line = { text: COMPACT_COPY.compacted, kind: "info" };
+			}
+			finally {
+				closeBox?.();
+				if (acpActive === reservation) acpActive = undefined;
+				if (line) notice(line.text, line.kind);
+			}
+		}
 		pi.registerFlag("agy-settings", { description: "Explicit user-owned AGY session-settings JSON file", type: "string" });
 		pi.registerProvider(AGY_PROVIDER, { api: AGY_API, baseUrl: "stdio://agy", apiKey: "agy-native-cli", models: [], refreshModels, streamSimple });
+		// The editor's `/compact` handler: this load's, looked up by the wrapper at each Enter (a `/reload` replaces it, and shutdown takes it away if it is still this one's).
+		const compactDispatcher = { owner: pi, shouldIntercept: () => ctx?.mode === "tui" && selected(), dispatch: (editor: any, text: string) => runCompact(editor, text) };
+		installAgyCompactSubmitInterceptor();
+		(Editor as any)[AGY_COMPACT_DISPATCHER_KEY] = compactDispatcher;
 		function forgetAcp() { acpOwner = undefined; acpQueue = undefined; acpTurn = undefined; acpAnchor = undefined; acpPending = undefined; acpRefusal = undefined; acpAwaiting = false; acpPiSession = ""; acpWakeRun = false; acpWakeDeferred = undefined; acpWakeMarkerOwner = undefined; releaseInputHold(); stopWakePoll(); }
 		pi.on("session_start", async (_event, c) => {
 			if (acpPiSession && acpPiSession !== c.sessionManager.getSessionId() && acpOwner)
@@ -2058,6 +2138,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			return { cancel: true };
 		});
 		pi.on("session_shutdown", async (event, c) => {
+			if ((Editor as any)[AGY_COMPACT_DISPATCHER_KEY] === compactDispatcher) delete (Editor as any)[AGY_COMPACT_DISPATCHER_KEY];
 			listClose?.();
 			if (event.reason !== "quit") handBackHeldInputs(c, true);
 			dropHeldInputs();
