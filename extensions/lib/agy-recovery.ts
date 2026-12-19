@@ -19,6 +19,8 @@ export const AGY_ACP_WAKE = "rbf-agy-acp-wake/v1";
 export const AGY_ACP_ACTIVITY = "rbf-agy-acp-activity/v1";
 export const AGY_ACP_PERMISSION = "rbf-agy-acp-permission/v1";
 export const AGY_ACP_QUESTION = "rbf-agy-acp-question/v1";
+/** Saved just before `/compact` is sent to AGY (#pi-21.11): from here on, the count saved before it no longer holds. Named outside `rbf-agy-` on purpose, so `isForeignEntry` skips it here and in every earlier release; a record under the family's name would make an older release refuse the chat. */
+export const AGY_COMPACTION = "pi-rbf-agy-compaction/v1";
 export const RECOVERY_COPY = {
 	missing: "This AGY conversation has no verified recovery checkpoint. Your message was not sent. Use /new to start a new conversation.",
 	mismatch: "AGY history no longer matches this Pi branch. Your message was not sent. Use /new to start a new conversation.",
@@ -281,7 +283,7 @@ function walkAcpChain(saved: SavedSession, newUserId: string, refusing: boolean,
 
 export const HANDED_OVER = "handed_over";
 export type AcpContinuation =
-	| { kind: "resume"; anchor: AcpAnchor }
+	| { kind: "resume"; anchor: AcpAnchor; /** A compaction record sits after the anchor on this branch: the count saved with the anchor is no longer AGY's. */ compacted: boolean }
 	| { kind: "fork"; source: string; at: string; handedOver: boolean; anchor: AcpAnchor; answerId: string | null; /** The fork point's completion, for the context count saved with it. */ counted: any }
 	| { kind: "new"; anchor: AcpAnchor }
 	| { kind: "no-fork-point"; /** `silent`: the answer has no id: AGY wrote nothing in that turn, or the message took over a running turn. `agy`: the AGY that ran it can't fork (`version`). `old`: saved before this build. */ why: "silent" | "agy" | "old"; version?: string; anchor: AcpAnchor; answerId: string | null };
@@ -301,8 +303,9 @@ export function selectAcpContinuation(saved: SavedSession, newUserId: string, re
 	const mine = c.piSessionId === saved.sessionId && (!w.ident || w.ident.sessionFile === saved.sessionFile);
 	const anchorEntry = answerEnd?.answer ?? completion ?? conversation, at = saved.all.findIndex(e => e.id === anchorEntry.id), onBranch = new Set(saved.branch.map(e => e.id));
 	const after = saved.all.slice(at + 1).filter(e => !onBranch.has(e.id));
-	const moved = after.some(e => (/^rbf-agy-acp-(dispatch|completion|wake)\//.test(e.customType ?? "") && e.data?.acpSessionId === acp) || (e.type === "custom_message" && (e.customType === AGY_WAKE_MARKER || e.customType === AGY_WAKE_GONE)));
-	if (mine && !moved && !answerEnd) return { kind: "resume", anchor };
+	// A compaction on another branch has moved the chat on, as a later turn there would: the next message goes to a copy, cut where this branch stands.
+	const moved = after.some(e => (/^rbf-agy-acp-(dispatch|completion|wake)\//.test(e.customType ?? "") && e.data?.acpSessionId === acp) || (e.customType === AGY_COMPACTION && e.data?.acpSessionId === acp) || (e.type === "custom_message" && (e.customType === AGY_WAKE_MARKER || e.customType === AGY_WAKE_GONE)));
+	if (mine && !moved && !answerEnd) return { kind: "resume", anchor, compacted: saved.branch.slice(saved.branch.findIndex(e => e.id === anchorEntry.id) + 1).some(e => e.customType === AGY_COMPACTION && e.data?.acpSessionId === acp) };
 	const dispatchOf = (id: string) => saved.all.find(e => e.id === id);
 	if (!answerEnd && !completion) {
 		if (!(ff && isString(ff.acpSessionId) && isString(ff.agyMessageId))) return { kind: "new", anchor };
