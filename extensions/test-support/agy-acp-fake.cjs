@@ -241,6 +241,18 @@ module.exports = function run(cfg) {
 							return done();
 						// AGY carries on by itself right after the compaction: a chunk, then a count of its own.
 						case "wake": { done(); await sleep(60); notify(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "On my own." } }); await sleep(20); notify(sid, { sessionUpdate: "usage_update", used: 40000, size: 1048576 }); return; }
+						// The endings AGY's /compact has not been seen to give, one for each line of the copy table.
+						case "thought": notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Summarizing." } }); return done();
+						case "newline": chunk("\n\n"); return done();
+						case "words": chunk("\nI can't compact this right now."); return done();
+						case "words-ansi": chunk("\n\u001b[31mNo\u001b[0m.\n"); return done();
+						case "tool": notify(sid, { sessionUpdate: "tool_call", toolCallId: "call_compact", name: "run_command", status: "in_progress", kind: "execute", title: "ls", rawInput: { CommandLine: "ls" } }); return done();
+						case "refuse": turn.settled = true; return error(id, -32602, "Invalid prompt: compaction is not available now.");
+						case "refuse-none": turn.settled = true; return error(id, -32602, null);
+						case "error": turn.settled = true; return error(id, -32603, "Internal error");
+						case "max-tokens": return end("max_tokens");
+						case "diverge": notify(sid, { sessionUpdate: "config_option_update", configOptions: configOptions().map(o => o.id === "model" ? { ...o, currentValue: "claude-opus-5-5" } : o) }); return done();
+						case "die": process.exit(2); return;
 						default: return done();
 					}
 				}
@@ -1087,6 +1099,9 @@ module.exports = function run(cfg) {
 				if (modes.has("resume-fails")) return error(m.id, -32000);
 				state.sessionId = modes.has("resume-wrong-id") ? "some-other-session" : m.params.sessionId;
 				// A fresh process holds the defaults again, whatever the earlier process had set.
+				// pi-21.11: `slow-resume:<ms>` answers the resume late, so a test can press Esc during the start.
+				const slowResume = Number(([...modes].find(x => x.startsWith("slow-resume:")) || "slow-resume:0").slice(12));
+				if (slowResume > 0) await sleep(slowResume);
 				result(m.id, { ...fixture.sessionNew, sessionId: state.sessionId, configOptions: configOptions() });
 				usage(state.sessionId);
 				if (modes.has("replay-tools")) notify(state.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "replayed_1", name: "run_command", status: "completed", kind: "execute", title: "ls -1", rawInput: { CommandLine: "ls -1" }, rawOutput: { output: "old\n", exit_code: 0 } });
@@ -1131,7 +1146,7 @@ module.exports = function run(cfg) {
 						default: return recorded();
 					}
 				};
-				if (modes.has("hold-set")) { (async () => { while (!fs.existsSync(cfg.release)) await sleep(5); if (modes.has("die-on-release")) process.exit(2); go(); })(); return; } // replies wait for the release file; die-on-release: AGY dies instead of answering
+				if (modes.has("hold-set")) { (async () => { while (!fs.existsSync(cfg.release)) await sleep(5); if (modes.has("die-on-release")) process.exit(2); if (modes.has("die-once") && !fs.existsSync(cfg.release + ".died")) { fs.writeFileSync(cfg.release + ".died", ""); process.exit(2); } go(); })(); return; } // replies wait for the release file; die-on-release: AGY dies instead of answering
 				if (slowSet > 0) setTimeout(go, slowSet); else go();
 				return;
 			}

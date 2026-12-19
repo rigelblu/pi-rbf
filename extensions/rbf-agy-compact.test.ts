@@ -1,7 +1,7 @@
 // pi-21.11: /compact in an AGY chat, through the whole provider: the editor's dispatcher, Pi's own session manager and the fake `agy acp` (modes `ids`, `context-counts`, and `compact:<ending>` for what the fake answers `/compact` with).
 // Runs against the installed Pi (the `pi` on PATH, or PI215_CODING_AGENT), as rbf-agy-fork.test.ts does: Pi 1.4 and later save a chat from its first message, and the package here does not.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Editor } from "@earendil-works/pi-tui";
@@ -47,6 +47,8 @@ class PiChat {
 	readonly handlers = new Map<string, Function[]>(); readonly notices: { text: string; kind: string }[] = []; registration: any; ready: Promise<void>; done = false;
 	/** Pi's state as `ctx` reports it. */
 	idle = true; pending = false;
+	/** A record type whose write fails. */
+	failWrite?: (type: string) => boolean;
 	/** The box `ctx.ui.custom` is showing, and how many opened. */
 	box: any; boxes = 0;
 	/** The editor Enter was pressed in: what Pi would hold after submitting. */
@@ -66,7 +68,7 @@ class PiChat {
 			this.box = component; this.boxes++;
 		});
 		this.ctx = { mode: "tui", hasUI: true, isIdle: () => this.idle, hasPendingMessages: () => this.pending, cwd: root, sessionManager: sm, model: MODEL, ui: { notify: (text: string, kind = "info") => this.notices.push({ text, kind }), setStatus: vi.fn(), setWidget: vi.fn(), getEditorText: () => this.editor.text, setEditorText: (t: string) => { this.editor.text = t; }, custom } };
-		const pi: any = { on: (n: string, fn: Function) => this.handlers.set(n, [...(this.handlers.get(n) ?? []), fn]), registerCommand: vi.fn(), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: (n: string) => this.flags[n], appendEntry: (type: string, data: any) => sm.appendCustomEntry(type, data), registerProvider: (_id: string, v: any) => { this.registration = v; }, sendMessage: vi.fn(), sendUserMessage: this.sent };
+		const pi: any = { on: (n: string, fn: Function) => this.handlers.set(n, [...(this.handlers.get(n) ?? []), fn]), registerCommand: vi.fn(), registerFlag: vi.fn(), registerEntryRenderer: vi.fn(), registerMessageRenderer: vi.fn(), getFlag: (n: string) => this.flags[n], appendEntry: (type: string, data: any) => { if (this.failWrite?.(type)) throw new Error("ENOSPC: no space left on device"); return sm.appendCustomEntry(type, data); }, registerProvider: (_id: string, v: any) => { this.registration = v; }, sendMessage: vi.fn(), sendUserMessage: this.sent };
 		createRbfAgy({ executable: exe, agentDir: join(root, "agent-dir"), piVersion: "1.9.1", argv, seal: this.seal, cancelGraceMs: 1500, subagents: this.subagents })(pi);
 		this.dispatcher = (Editor as any)[AGY_COMPACT_DISPATCHER_KEY];
 		this.ready = this.emit("session_start", { reason: "resume" }); open.push(this);
@@ -113,6 +115,11 @@ class PiChat {
 	/** What the box shows, as text. */
 	boxText(): string { return this.box ? plain(this.box.render(80).join("\n")) : ""; }
 	last() { return this.notices.at(-1); }
+	/** Esc, or Ctrl+C, in the box. */
+	press(key = "\x1b") { this.box.handleInput(key); }
+	/** AGY children started, and those whose input Pi has closed. */
+	children(): { started: number; closed: number } { const rows = existsSync(join(this.root, "native.jsonl")) ? readFileSync(join(this.root, "native.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l)) : []; return { started: rows.filter(r => r.in?.method === "initialize").length, closed: rows.filter(r => r.eof).length }; }
+	stopNotice() { return this.ctx.ui.setWidget.mock.calls.filter((x: any[]) => x[0] === "rbf-agy-stop").at(-1)?.[1]; }
 	entries(): any[] { return this.sm.getEntries(); }
 	messages(): string { return JSON.stringify(this.entries().filter(e => e.type === "message")); }
 	compactions(): any[] { return this.sm.getBranch().filter((e: any) => e.customType === "pi-rbf-agy-compaction/v1"); }
@@ -404,5 +411,121 @@ describe("pi-21.11 /compact in an AGY chat: the refusal line is built from the r
 		const withoutPhrase = [...Object.values(AGY_COPY), ...Object.values(ACP_COPY).map(v => typeof v === "function" ? (v as (x: any) => string)(["x"]) : v), ...Object.values(RECOVERY_COPY)].filter(t => !t.includes("Your message was not sent"));
 		const answersAndNotices = [AGY_COPY.cold, ACP_COPY.cancelTimeout, ACP_COPY.diverged, ACP_COPY.lost, ACP_COPY.question, ACP_COPY.stopped, ACP_COPY.unsupportedStop("x"), ACP_COPY.wakeGone, ACP_COPY.wakeRefused, ACP_COPY.woke, RECOVERY_COPY.checkpoint];
 		expect([...withoutPhrase].sort(), "AGY_COPY.stopUnknown is the one refusal without the phrase; the rest are notices and answers, never thrown before a send").toEqual([AGY_COPY.stopUnknown, ...answersAndNotices].sort());
+	});
+});
+
+const UNVERIFIED = ["Earlier AGY work", AGY_COPY.stopUnknown];
+const IT_SAID = (w: string) => `AGY didn't confirm the compaction. It said: "${w}".`;
+const OTHER = "AGY didn't confirm the compaction. Your next message goes on in the same chat.";
+const OTHER_RESTART = "AGY didn't confirm the compaction, or that AGY stopped. Restart Pi to go on in this chat.";
+const afterEachRestore: (() => void)[] = [];
+afterEach(() => { for (const f of afterEachRestore.splice(0)) f(); });
+const command_rm = (f: string) => { try { unlinkSync(f); } catch { } };
+/** The next message goes on in the same chat, with `started` AGY children in all, every one but the last closed (`closed` says how many closed their input: a fake that died never does). */
+async function goesOn(c: PiChat, first: string, started: number, closed = started - 1) {
+	const next = await c.send("Next"); expect(next.error).toBeUndefined();
+	expect(c.conversation(), "the same AGY chat").toBe(first); expect(c.calls("session/new")).toHaveLength(1);
+	expect(c.children()).toEqual({ started, closed });
+	expect(c.prompts().filter(p => p === "/compact"), "no second /compact").toHaveLength(1);
+}
+describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
+	for (const [name, mode] of [["thoughts only", "thought"], ["only a newline", "newline"]] as const)
+		it(`ending: ${name} counts as compacted`, async () => {
+			const c = start(`ids,context-counts,compact:${mode}`); await c.send("A"); const first = c.conversation();
+			await c.compact(); expect(c.last()).toEqual({ text: COMPACTED, kind: "info" }); expect(c.stopNotice()).toBeUndefined();
+			await goesOn(c, first, 1);
+		});
+	it("ending: words are not a confirmation, and show cleaned, on one line, without their last period", async () => {
+		const c = start("ids,context-counts,compact:words"); await c.send("A"); const first = c.conversation();
+		await c.compact(); expect(c.last()).toEqual({ text: IT_SAID("I can't compact this right now"), kind: "warning" });
+		await goesOn(c, first, 1);
+		const d = start("ids,context-counts,compact:words-ansi"); await d.send("A");
+		await d.compact(); expect(d.last()).toEqual({ text: IT_SAID("No"), kind: "warning" });
+		expect(d.compactions(), "the record was written before the send, so the count is unknown").toHaveLength(1); expect(d.footer()).toBe("AGY context: unknown");
+	});
+	it("ending: AGY refuses it up front, with its reason or without one, and the chat goes on in the same AGY", async () => {
+		const c = start("ids,context-counts,compact:refuse"); await c.send("A"); const first = c.conversation();
+		await c.compact(); expect(c.last()).toEqual({ text: 'AGY refused the compaction: "Invalid prompt: compaction is not available now". Nothing was compacted.', kind: "warning" });
+		expect(c.stopNotice()).toBeUndefined(); await goesOn(c, first, 1);
+		const d = start("ids,context-counts,compact:refuse-none"); await d.send("A"); const dFirst = d.conversation();
+		await d.compact(); expect(d.last()).toEqual({ text: "AGY refused the compaction. Nothing was compacted.", kind: "warning" }); await goesOn(d, dFirst, 1);
+	});
+	for (const [name, mode, notice] of [["a tool call", "tool", [ACP_COPY.stopped]], ["max_tokens", "max-tokens", [ACP_COPY.stopped]], ["an error", "error", UNVERIFIED], ["a diverged turn", "diverge", [ACP_COPY.stopped]]] as const)
+		it(`ending: ${name} is not confirmed, Pi stops AGY, and the next message reopens the chat`, async () => {
+			const c = start(`ids,context-counts,compact:${mode}`); await c.send("A"); const first = c.conversation();
+			await c.compact(); expect(c.last(), JSON.stringify(c.stopNotice())).toEqual({ text: OTHER, kind: "warning" });
+			expect(c.stopNotice()).toEqual(notice); expect(c.compactions()).toHaveLength(1);
+			await goesOn(c, first, 2);
+		});
+	it("ending: the fake dying is not confirmed either, and the stop is the unverified one", async () => {
+		const c = start("ids,context-counts,compact:die"); await c.send("A"); const first = c.conversation();
+		await c.compact(); expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED);
+		await goesOn(c, first, 2, 0);
+	});
+	it("ending: Esc after the send stops AGY, and so does Ctrl+C; the chat goes on in the same AGY", async () => {
+		for (const key of ["\x1b", "\x03"]) {
+			const c = start("ids,context-counts,compact:hold"); await c.send("A"); const first = c.conversation();
+			const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact")); c.press(key); await done;
+			expect(c.last()).toEqual({ text: "AGY stopped the compaction.", kind: "info" }); expect(c.stopNotice()).toBeUndefined();
+			await goesOn(c, first, 1);
+		}
+	});
+	it("ending: no answer to Esc in 3 s is not confirmed, and Pi stops AGY", async () => {
+		const c = start("ids,context-counts,compact:hold,cancel-timeout"); await c.send("A"); const first = c.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact")); c.press(); await done;
+		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED);
+		await goesOn(c, first, 2);
+	});
+	it("ending: the fake dying when told to stop is not confirmed", async () => {
+		const c = start("ids,context-counts,compact:hold,die-on-cancel"); await c.send("A"); const first = c.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact")); c.press(); await done;
+		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); await goesOn(c, first, 2, 0);
+	});
+	it("ending: when the stop can't be confirmed, the restart line shows, and the next message gets the ended refusal with nothing sent", async () => {
+		// A child no signal ends can't be made with a real process (SIGKILL always lands), so the close runs for real and then reports what Pi would see: exited? unknown.
+		const real = AcpOwner.prototype.close, spy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) { await real.call(this); return { classification: "stop-unverified", retirement: "unknown" } as any; });
+		afterEachRestore.push(() => spy.mockRestore());
+		const c = start("ids,context-counts,compact:error"); await c.send("A");
+		await c.compact(); expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED);
+		const prompts = c.prompts().length, next = await c.send("Next");
+		expect(next.error, "today's ended refusal").toBe(AGY_COPY.ended); expect(c.prompts()).toHaveLength(prompts);
+		await c.compact(); expect(c.last()?.text, "and /compact, the ended line").toBe(LINES.ended);
+	});
+	it("ending: Esc during the start sends nothing and the next message goes on", async () => {
+		const first0 = start("ids,context-counts"); await first0.send("A");
+		const c = await first0.restart("ids,context-counts,slow-resume:600"); const first = first0.conversation();
+		const done = c.compact(); await vi.waitFor(() => expect(c.box).toBeDefined()); await sleep(100); c.press(); await done;
+		expect(c.last()).toEqual({ text: "Compaction cancelled. Nothing was sent.", kind: "info" });
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation()).toBe(first);
+	});
+	it("ending: Esc during the command-list wait sends nothing, and keeps the AGY for the next message", async () => {
+		const c = start("ids,context-counts,no-commands"); await c.send("A"); const again = await c.restart();
+		const done = again.compact(); await vi.waitFor(() => expect(again.box).toBeDefined()); await sleep(300); again.press(); await done;
+		expect(again.last()).toEqual({ text: "Compaction cancelled. Nothing was sent.", kind: "info" });
+		expect(again.prompts().filter(p => p === "/compact")).toEqual([]); expect(again.compactions()).toEqual([]);
+		const next = await again.send("Next"); expect(next.error).toBeUndefined(); expect(again.calls("session/resume"), "the one AGY, kept").toHaveLength(1);
+	});
+	it("ending: the fake dying during the settings step sends nothing, and the next message goes on", async () => {
+		const c = start("ids,context-counts"); await c.send("A", { reasoning: "low" });
+		const again = await c.restart("ids,context-counts,hold-set,die-once");
+		const done = again.compact(); await vi.waitFor(() => expect(again.calls("session/set_config_option").length).toBeGreaterThan(0)); writeFileSync(join(c.root, "release"), ""); await done;
+		expect(again.last()?.text).toMatch(/ Nothing was compacted\.$/); expect(again.prompts().filter(p => p === "/compact")).toEqual([]); expect(again.compactions()).toEqual([]);
+		const next = await again.send("Next", { reasoning: "low" }); expect(next.error).toBeUndefined();
+	});
+	it("ending: a conversation record that can't be saved sends nothing and stops the AGY this compaction started", async () => {
+		const c = start(); await c.send("A"); await c.send("B"); await c.goTo(c.asked("B")); const first = c.conversation();
+		c.failWrite = t => t === "rbf-agy-acp-conversation/v1";
+		await c.compact(); expect(c.last()?.kind).toBe("warning"); expect(c.last()?.text).toMatch(/ Nothing was compacted\.$/); expect(c.last()?.text).not.toContain("Your message was not sent");
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]);
+		c.failWrite = undefined; const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation(), "a copy, since the chat moved").not.toBe(first);
+		expect(c.children().closed, "every AGY but the running one is closed").toBe(c.children().started - 1);
+	});
+	it("ending: a compaction record that can't be saved sends nothing and keeps the count and the AGY", async () => {
+		const c = start(); await c.send("A"); const first = c.conversation(), footer = c.footer();
+		c.failWrite = t => t === "pi-rbf-agy-compaction/v1";
+		await c.compact(); expect(c.last()?.kind).toBe("warning"); expect(c.last()?.text).toMatch(/ Nothing was compacted\.$/); expect(c.last()?.text).not.toContain("Your message was not sent");
+		expect(c.prompts().filter(p => p === "/compact")).toEqual([]); expect(c.compactions()).toEqual([]); expect(c.footer(), "the count stays").toBe(footer);
+		c.failWrite = undefined; const next = await c.send("Next"); expect(next.error).toBeUndefined(); expect(c.conversation()).toBe(first); expect(c.children()).toEqual({ started: 1, closed: 0 });
 	});
 });
