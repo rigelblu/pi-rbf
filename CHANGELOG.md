@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.16 (2026-12-19)
+## 🟠⋯ Fixed for End Users
+- 2026-12-19 - fix | get out of an AGY chat that has ended after an unconfirmed stop without restarting Pi: `/new`, `/clear`, `/resume`, `/fork`, and `/clone` now leave the chat cleanly so you can switch to another model right away, where v0.33.15 silently blocked leaving. AGY stays locked for the rest of the Pi process until you restart Pi, and both the ended chat and any new chat now say `AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.` instead of promising `/new` gives you AGY. The `Earlier AGY work` widget adds `Restart Pi to use AGY again.` while AGY is sealed, and `/compact` in the dead chat shows its restart notice (#pi-79)
+
+## 🟠⋯ Added for Builders
+- 2026-12-19 - feat (technical) | `agy-acp-fake.cjs` gains a `hold-pipe` mode that deterministically leaves stdout/stderr open past `PIPE_DRAIN_MS`, with 5 new unit tests in `rbf-agy.test.ts` (including startup and closing windows) and a real Pi 1.9.1 RPC scenario in `rbf-agy-steer-rpc.test.ts` (#pi-79)
+
+---
+
 # 🔵⋯ v0.33.15 (2026-12-19)
 ## 🟠⋯ Changed for End Users
 - 2026-12-19 - feat | switch effort or model in a long AGY chat without paying to re-read all of it: type `/compact` first, and AGY summarizes its own context and goes on in the same chat. Pi's messages stay as they are. Esc or Ctrl+C stops it. The footer reads `AGY context: unknown` until your next message. It pays off past about 200k; a smaller chat shrinks little. Going back to an answer from before the compaction gives the whole chat back. `/compact` with text after it, or while AGY is busy, is refused with nothing sent. Before, Pi cancelled `/compact` in an AGY chat. Other models keep their own `/compact` (#pi-21.11)
