@@ -6742,3 +6742,154 @@ describe("pi-21.9 row", { timeout: 40000 }, () => {
 		await turn;
 	});
 });
+
+describe("pi-79 leaving an AGY chat after an unconfirmed stop", { timeout: 40000 }, () => {
+	const SEALED_REFUSAL = "AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.";
+	const SEALED_WIDGET = ["Earlier AGY work", AGY_COPY.stopUnknown, "Restart Pi to use AGY again."];
+
+	it("A79-1: unconfirmed stop keeps seal.owner, shows 3-line widget, refuses S3/S4 with stopUnknownRefusal, and lets leaveChat return {}", async () => {
+		const seal: AgyRetirementSeal = {};
+		const h = harness("normal", { seal, acp: "hold-pipe" });
+		const first = await run(h, "[oversize] go");
+		expect(first.message.stopReason).toBe("error");
+		await h.persist(first.message);
+		expect(seal.owner).toBeDefined();
+		expect(stopWidget(h)).toEqual(SEALED_WIDGET);
+
+		const promptsBefore = received(h, "session/prompt").length;
+		const deadSend = await run(h, "Try again in dead chat");
+		expect(deadSend.message.stopReason).toBe("error");
+		expect(shown(deadSend.message)).toBe(SEALED_REFUSAL);
+		expect(received(h, "session/prompt")).toHaveLength(promptsBefore);
+
+		expect(await h.emit("session_before_switch", { reason: "new" })).toEqual({});
+		expect(await h.emit("session_before_fork")).toEqual({});
+
+		h.entries.splice(0);
+		h.ctx.sessionManager.getSessionId = () => h.root + "-reused-new";
+		await h.emit("session_start");
+		expect(seal.owner).toBeDefined();
+		expect(stopWidget(h)).toEqual(SEALED_WIDGET);
+		const reusedSend = await run(h, "Try in same-factory new session");
+		expect(shown(reusedSend.message)).toBe(SEALED_REFUSAL);
+
+		const next = harness("normal", { seal, acp: "" });
+		await next.ready;
+		expect(stopWidget(next)).toEqual(SEALED_WIDGET);
+		const freshSend = await run(next, "Try in fresh session");
+		expect(freshSend.message.stopReason).toBe("error");
+		expect(shown(freshSend.message)).toBe(SEALED_REFUSAL);
+		expect(next.logs()).toEqual([]);
+	});
+
+	it("A79-1: startup abort (!a.live()) with incomplete retirement sets 3-line widget and throws stopUnknownRefusal", async () => {
+		const seal: AgyRetirementSeal = {};
+		const h = harness("normal", { seal, acp: "hold-pipe" });
+		const realOpen = AcpOwner.open;
+		const openSpy = vi.spyOn(AcpOwner, "open").mockImplementation(async (opts: any) => {
+			const opened = await realOpen.call(AcpOwner, opts);
+			h.ctx.sessionManager.getSessionId = () => h.root + "-moved-mid-start";
+			return opened;
+		});
+		try {
+			const res = await run(h, "Start then move");
+			expect(res.message.stopReason).toBe("error");
+			expect(shown(res.message)).toBe(SEALED_REFUSAL);
+			expect(seal.owner).toBeDefined();
+			expect(stopWidget(h)).toEqual(SEALED_WIDGET);
+		}
+		finally { openSpy.mockRestore(); }
+	});
+
+	it("A79-2: live prompting AGY keeps AGY_COPY.busy, clean retirement keeps AGY_COPY.ended, and close() rejection never throws from leaveChat", async () => {
+		const h = harness("normal", { acp: "" });
+		const live = run(h, "[hold] go");
+		await vi.waitFor(() => expect(h.logs().some(x => x.out?.params?.update?.sessionUpdate === "user_message_chunk")).toBe(true));
+		const concurrent = await run(h, "Concurrent while prompting");
+		expect(shown(concurrent.message)).toBe(AGY_COPY.busy);
+		releaseTurn(h);
+		const finished = await live;
+		await h.persist(finished.message);
+
+		const h2 = harness("normal", { acp: "" });
+		const oversize = await run(h2, "[oversize] go");
+		await h2.persist(oversize.message);
+		const afterClean = await run(h2, "After clean retire");
+		expect(shown(afterClean.message)).toBe(AGY_COPY.ended);
+
+		const h3 = harness("normal", { acp: "" });
+		await finishedTurn(h3, "Live before reject");
+		const closeSpy = vi.spyOn(AcpOwner.prototype, "close").mockRejectedValueOnce(new Error("boom"));
+		try {
+			expect(await h3.emit("session_before_switch", { reason: "new" })).toEqual({});
+		}
+		finally {
+			closeSpy.mockRestore();
+			await h3.close();
+		}
+	});
+
+	it("A79-2: pending AcpOwner.open() neither flashes the sealed widget on model_select nor reports stopUnknownRefusal on a concurrent call", async () => {
+		const h = harness("normal", { acp: "" });
+		let releaseOpen!: () => void;
+		const openPaused = new Promise<void>(r => { releaseOpen = r; });
+		let enteredOpen!: () => void;
+		const openEntered = new Promise<void>(r => { enteredOpen = r; });
+		const realOpen = AcpOwner.open;
+		const openSpy = vi.spyOn(AcpOwner, "open").mockImplementation(async (opts: any) => {
+			enteredOpen();
+			await openPaused;
+			return realOpen.call(AcpOwner, opts);
+		});
+		try {
+			const starting = run(h, "First while starting");
+			await openEntered;
+			await h.emit("model_select", { model: h.ctx.model });
+			expect(stopWidget(h)).toBeUndefined();
+			const concurrentStarting = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [{ role: "user", content: [{ type: "text", text: "Concurrent while starting" }], timestamp: Date.now() }] }, { reasoning: "high" }).result();
+			expect(shown(concurrentStarting)).toBe(AGY_COPY.busy);
+			releaseOpen();
+			const done = await starting;
+			expect(done.message.stopReason).toBe("stop");
+		}
+		finally {
+			releaseOpen();
+			openSpy.mockRestore();
+			await h.close();
+		}
+	});
+
+	it("A79-2: pending clean AcpOwner.close() neither flashes the sealed widget on model_select nor reports stopUnknownRefusal on a concurrent call", async () => {
+		const seal: AgyRetirementSeal = {};
+		const h = harness("normal", { seal, acp: "" });
+		let releaseClose!: () => void;
+		const closePaused = new Promise<void>(r => { releaseClose = r; });
+		let enteredClose!: () => void;
+		const closeEntered = new Promise<void>(r => { enteredClose = r; });
+		const realClose = AcpOwner.prototype.close;
+		const closeSpy = vi.spyOn(AcpOwner.prototype, "close").mockImplementation(async function (this: AcpOwner) {
+			const closing = realClose.call(this);
+			enteredClose();
+			await closePaused;
+			return closing;
+		});
+		try {
+			const retiring = run(h, "[oversize] go");
+			await closeEntered;
+			await h.emit("model_select", { model: h.ctx.model });
+			expect(stopWidget(h)).not.toEqual(SEALED_WIDGET);
+			const concurrentClosing = await h.registration.streamSimple(h.ctx.model, { systemPrompt: "", messages: [{ role: "user", content: [{ type: "text", text: "Concurrent while closing" }], timestamp: Date.now() }] }, { reasoning: "high" }).result();
+			expect(shown(concurrentClosing)).toBe(AGY_COPY.busy);
+			releaseClose();
+			const done = await retiring;
+			expect(done.message.stopReason).toBe("error");
+			expect(seal.owner).toBeUndefined();
+			expect(stopWidget(h)).not.toEqual(SEALED_WIDGET);
+		}
+		finally {
+			releaseClose();
+			closeSpy.mockRestore();
+			await h.close();
+		}
+	});
+});

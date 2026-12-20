@@ -409,18 +409,21 @@ describe("pi-21.11 /compact in an AGY chat: the refusal line is built from the r
 		expect(texts.length, "the scan found the copies").toBeGreaterThan(30);
 		for (const text of texts) {
 			const line = compactRefusalLine(text);
-			expect(line, text).not.toContain("Your message was not sent"); expect(line, text).toMatch(/ Nothing was compacted\.$/);
+			expect(line, text).not.toContain("Your message was not sent");
+			if (text === AGY_COPY.stopUnknownRefusal) expect(line, text).toBe("AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.");
+			else expect(line, text).toMatch(/ Nothing was compacted\.$/);
 		}
 		expect(compactRefusalLine(AGY_COPY.stopUnknown)).toBe("AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.");
+		expect(compactRefusalLine(AGY_COPY.stopUnknownRefusal)).toBe("AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.");
 		expect(compactRefusalLine("ENOSPC: no space left on device\n\u001b[31mred"), "an error that is none of Pi-rbf's copies shows as it is, cleaned").toBe("ENOSPC: no space left on device red Nothing was compacted.");
-		// A copy that lacks the phrase and is thrown before a send would show with `Nothing was compacted.` tacked on; none but the stop does, and this list is where a new one must be placed.
 		const withoutPhrase = [...Object.values(AGY_COPY), ...Object.values(ACP_COPY).map(v => typeof v === "function" ? (v as (x: any) => string)(["x"]) : v), ...Object.values(RECOVERY_COPY)].filter(t => !t.includes("Your message was not sent"));
-		const answersAndNotices = [AGY_COPY.cold, ACP_COPY.cancelTimeout, ACP_COPY.diverged, ACP_COPY.lost, ACP_COPY.question, ACP_COPY.stopped, ACP_COPY.unsupportedStop("x"), ACP_COPY.wakeGone, ACP_COPY.wakeRefused, ACP_COPY.woke, RECOVERY_COPY.checkpoint];
-		expect([...withoutPhrase].sort(), "AGY_COPY.stopUnknown is the one refusal without the phrase; the rest are notices and answers, never thrown before a send").toEqual([AGY_COPY.stopUnknown, ...answersAndNotices].sort());
+		const answersAndNotices = [AGY_COPY.cold, AGY_COPY.stopUnknown, AGY_COPY.stopUnknownRestart, ACP_COPY.cancelTimeout, ACP_COPY.diverged, ACP_COPY.lost, ACP_COPY.question, ACP_COPY.stopped, ACP_COPY.unsupportedStop("x"), ACP_COPY.wakeGone, ACP_COPY.wakeRefused, ACP_COPY.woke, RECOVERY_COPY.checkpoint];
+		expect([...withoutPhrase].sort(), "every copy without the phrase is a notice, widget line, or answer, never thrown before a send").toEqual([...answersAndNotices].sort());
 	});
 });
 
 const UNVERIFIED = ["Earlier AGY work", AGY_COPY.stopUnknown];
+const UNVERIFIED_SEALED = ["Earlier AGY work", AGY_COPY.stopUnknown, AGY_COPY.stopUnknownRestart];
 const IT_SAID = (w: string) => `AGY didn't confirm the compaction. It said: "${w}".`;
 const OTHER = "AGY didn't confirm the compaction. Your next message goes on in the same chat.";
 const OTHER_RESTART = "AGY didn't confirm the compaction, or that AGY stopped. Restart Pi to go on in this chat.";
@@ -486,13 +489,13 @@ describe("pi-21.11 /compact in an AGY chat: ending", { timeout: 40000 }, () => {
 		const done = c.compact(); await vi.waitFor(() => expect(c.prompts()).toContain("/compact")); c.press(); await done;
 		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); await goesOn(c, first, 2, 0);
 	});
-	it("ending: when the stop can't be confirmed, the restart line shows, and the next message gets the ended refusal with nothing sent", async () => {
+	it("ending: when the stop can't be confirmed, the restart line shows, and the next message and /compact get the sealed refusal with nothing sent", async () => {
 		unverifiedStops();
 		const c = start("ids,context-counts,compact:error"); await c.send("A");
-		await c.compact(); expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED);
+		await c.compact(); expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(c.stopNotice()).toEqual(UNVERIFIED_SEALED);
 		const prompts = c.prompts().length, next = await c.send("Next");
-		expect(next.error, "today's ended refusal").toBe(AGY_COPY.ended); expect(c.prompts()).toHaveLength(prompts);
-		await c.compact(); expect(c.last()?.text, "and /compact, the ended line").toBe(LINES.ended);
+		expect(next.error, "sealed stop refusal").toBe(AGY_COPY.stopUnknownRefusal); expect(c.prompts()).toHaveLength(prompts);
+		await c.compact(); expect(c.last()?.text, "and /compact, the stop-unknown restart line").toBe(LINES.stopUnknown);
 	});
 	it("ending: Esc during the start sends nothing and the next message goes on", async () => {
 		const first0 = start("ids,context-counts"); await first0.send("A");
@@ -627,11 +630,11 @@ describe("pi-21.11 /compact in an AGY chat: waits and closing", { timeout: 40000
 		expect(c.last()).toEqual({ text: OTHER, kind: "warning" }); expect(answer.error).toBeUndefined();
 		expect(c.prompts().filter(p => p === "Turn")).toHaveLength(1); expect(c.conversation()).toBe(first); expect(c.children().started).toBe(2);
 	});
-	it("waits: after a stop Pi couldn't confirm, the turn gets today's ended refusal and nothing reaches AGY", async () => {
+	it("waits: after a stop Pi couldn't confirm, the turn gets the sealed refusal and nothing reaches AGY", async () => {
 		unverifiedStops();
 		const { c, done, turn } = await holdAndStart("ids,context-counts,compact:hold-die");
 		release(c); await done; const answer = await turn;
-		expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(answer.error).toBe(AGY_COPY.ended);
+		expect(c.last()).toEqual({ text: OTHER_RESTART, kind: "warning" }); expect(answer.error).toBe(AGY_COPY.stopUnknownRefusal);
 		expect(c.prompts().filter(p => p === "Turn")).toEqual([]);
 	});
 	it("waits: Esc on the waiting turn ends it at once, with nothing sent, and the compaction goes on", async () => {

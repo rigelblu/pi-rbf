@@ -34,6 +34,8 @@ export const AGY_COPY = {
 	textAndImagesOnly: "AGY takes text and images only. Your message was not sent.",
 	cold: "AGY starts with new context. Earlier Pi messages are not transferred.",
 	stopUnknown: "AGY stop could not be verified. Commands it started may still be running.",
+	stopUnknownRefusal: "AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.",
+	stopUnknownRestart: "Restart Pi to use AGY again.",
 } as const;
 export interface AgyCatalogueModel {
 	id: string;
@@ -490,7 +492,6 @@ export const COMPACT_COPY = {
 	instructions: "AGY compaction can't take instructions. Run /compact without text.",
 	busy: "AGY is busy. Try /compact after AGY finishes.",
 	noCompact: "This AGY version has no /compact. Nothing was compacted. Update AGY, then try again.",
-	/** `AGY_COPY.stopUnknown` is the one copy on the path with no ` Your message was not sent.` to cut at, so it has its own line. */
 	stopUnknown: "AGY stop could not be verified. Nothing was compacted. Restart Pi to go on in this chat.",
 	cancelled: "Compaction cancelled. Nothing was sent.",
 	stopped: "AGY stopped the compaction.",
@@ -501,9 +502,9 @@ export const COMPACT_COPY = {
 	otherEndingRestart: "AGY didn't confirm the compaction, or that AGY stopped. Restart Pi to go on in this chat.",
 } as const;
 const NOT_SENT = " Your message was not sent.";
-/** The line for a reason Pi would refuse a message with: its text before ` Your message was not sent.`, then ` Nothing was compacted.` An error that is none of Pi-rbf's copies (a failed write, say) shows as it is, cleaned, then the same words. */
+/** The line for a reason Pi would refuse a message with: its text before ` Your message was not sent.`, then ` Nothing was compacted.`, except an unconfirmed-stop refusal, which maps to `COMPACT_COPY.stopUnknown`. An error that is none of Pi-rbf's copies (a failed write, say) shows as it is, cleaned, then the same words. */
 export function compactRefusalLine(message: string): string {
-	if (message === AGY_COPY.stopUnknown) return COMPACT_COPY.stopUnknown;
+	if (message === AGY_COPY.stopUnknown || message === AGY_COPY.stopUnknownRefusal) return COMPACT_COPY.stopUnknown;
 	const at = message.indexOf(NOT_SENT);
 	return (at < 0 ? sanitizeDisplayText(message).replace(/[\t\r\n]+/g, " ").trim() : message.slice(0, at)) + " Nothing was compacted.";
 }
@@ -617,7 +618,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			addQuestionPart(part: string): boolean;
 		}
 		let acpOwner: AcpOwner | undefined, acpQueue: AcpApprovalQueue | undefined, acpTurn: AcpTurnContext | undefined;
-		let acpActive: symbol | undefined, acpPiSession = "", acpAwaiting = false;
+		let acpActive: symbol | undefined, acpStarting: symbol | undefined, acpPiSession = "", acpAwaiting = false;
 		/** Settles when the running `/compact` has released `acpActive`. A turn another extension starts meanwhile waits on it (E21). */
 		let compacting: Promise<void> | undefined;
 		/** Set when the session is closing, until the next one starts: a compaction in flight says nothing then. */
@@ -673,7 +674,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		let revokeAcpPublication: ((closeStream?: boolean) => void) | undefined;
 		// Bumped by every model or thinking-level selection. A running ACP turn keeps its pair; only a send that is still checking its pair notices.
 		let acpSelectionGeneration = 0, acpCheckingBy: symbol | undefined;
-		const acpLeases = new WeakMap<AcpOwner, symbol>(), acpDisclosed = new WeakSet<AcpOwner>(), acpRetiring = new WeakSet<AcpOwner>();
+		const acpLeases = new WeakMap<AcpOwner, symbol>(), acpDisclosed = new WeakSet<AcpOwner>(), acpRetiring = new WeakSet<AcpOwner>(), acpRetireSettled = new WeakSet<AcpOwner>();
 		let lastMessageTimestamp = 0;
 		let ui: ReturnType<typeof installAgyUi> | undefined;
 		/** The terminal's mouse reports, read to clear the `agents` label's hover once the pointer leaves it. */
@@ -770,6 +771,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			catch { acpSavedCount = null; }
 			redrawContextRow();
 		}
+		const isSealed = () => Boolean(seal.owner && seal.owner !== acpStarting && (!acpOwner || seal.owner !== acpLeases.get(acpOwner) || acpRetireSettled.has(acpOwner)));
 		function hostAdmission() {
 			if (!hostOk)
 				throw new Error(sandbox ? "AGY is unavailable in a sandboxed Pi session. Your message was not sent. Restart Pi without --sandbox to use AGY." : "Pi 1.4.0 or newer is required for AGY. Your message was not sent.");
@@ -777,8 +779,8 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				throw new Error("AGY is available only in the Pi TUI. Your message was not sent.");
 			if (policyError)
 				throw new Error(policyError);
-			if (seal.owner && seal.owner !== (acpOwner ? acpLeases.get(acpOwner) : undefined))
-				throw new Error(AGY_COPY.stopUnknown);
+			if (isSealed())
+				throw new Error(AGY_COPY.stopUnknownRefusal);
 		}
 		function checkPolicy() {
 			if (!sameAgyPolicy(policy, policyFile))
@@ -790,7 +792,14 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			try {
 				// Clear accounting notices left by an earlier loaded version.
 				ctx.ui.setWidget("rbf-agy-accounting", undefined);
-				ctx.ui.setWidget("rbf-agy-stop", seal.stopNotice === "unverified" ? ["Earlier AGY work", AGY_COPY.stopUnknown] : seal.stopNotice === "stopped" ? [ACP_COPY.stopped] : undefined);
+				const lines = isSealed()
+					? ["Earlier AGY work", AGY_COPY.stopUnknown, AGY_COPY.stopUnknownRestart]
+					: seal.stopNotice === "unverified"
+						? ["Earlier AGY work", AGY_COPY.stopUnknown]
+						: seal.stopNotice === "stopped"
+							? [ACP_COPY.stopped]
+							: undefined;
+				ctx.ui.setWidget("rbf-agy-stop", lines);
 			}
 			catch { /* Display failure cannot rewrite an accepted native task result. */ }
 		}
@@ -889,10 +898,16 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			}
 			if (!captured)
 				return !seal.owner;
-			const outcome = await captured.close();
-			tracer.record("provider_retired", { retirement: outcome.retirement, classification: outcome.classification });
-			if (outcome.retirement === "complete" && seal.owner === acpLeases.get(captured))
-				seal.owner = undefined;
+			let outcome: Awaited<ReturnType<AcpOwner["close"]>>;
+			try {
+				outcome = await captured.close();
+				tracer.record("provider_retired", { retirement: outcome.retirement, classification: outcome.classification });
+				if (outcome.retirement === "complete" && seal.owner === acpLeases.get(captured))
+					seal.owner = undefined;
+			}
+			finally {
+				acpRetireSettled.add(captured);
+			}
 			if (!acpDisclosed.has(captured)) {
 				acpDisclosed.add(captured);
 				const verified = outcome.classification === "clean" || outcome.classification === "verified-interrupted";
@@ -965,16 +980,18 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				if (earlierPiAnswer) notice(AGY_COPY.cold, "info");
 			}
 			if (seal.owner)
-				throw new Error(AGY_COPY.stopUnknown);
+				throw new Error(AGY_COPY.stopUnknownRefusal);
 			const lease = Symbol("agy-acp-owned-retirement");
 			seal.owner = lease;
+			acpStarting = lease;
 			const holder: { owner?: AcpOwner } = {};
 			// A child that dies while no turn is running is retired at once; a running turn handles its own loss.
 			const onLost = () => { if (holder.owner && holder.owner === acpOwner && !acpActive) { redrawContextRow(); void retireAcp(holder.owner, false); } };
 			let started: AcpOwner;
 			try { holder.owner = started = next?.kind === "fork" ? await AcpOwner.fork({ executable, cwd: a.cwd, args, source: next.source, at: next.at, handedOver: next.handedOver, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }) : next?.kind === "resume" ? await AcpOwner.resume({ executable, cwd: a.cwd, args, acpSessionId: next.anchor.acpSessionId, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }) : await AcpOwner.open({ executable, cwd: a.cwd, args, onLost, wakeAttachMs: options.wakeAttachMs, signal: a.signal }); }
 			catch (error) {
-				seal.owner = undefined;
+				if (acpStarting === lease) acpStarting = undefined;
+				if (seal.owner === lease) seal.owner = undefined;
 				if (error instanceof AcpStartError && error.kind === "stopped") throw new Error(AGY_COPY.ended);
 				if (error instanceof AcpStartError && error.kind === "version") throw new Error(FORK_COPY.version(error.detail));
 				if (error instanceof AcpStartError && error.kind === "fork-point") throw new Error(FORK_COPY.endedElsewhere);
@@ -983,14 +1000,22 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				throw error;
 			}
 			if (!a.live()) {
-				const outcome = await started.close();
+				let outcome: Awaited<ReturnType<AcpOwner["close"]>>;
+				try { outcome = await started.close(); }
+				finally { if (acpStarting === lease) acpStarting = undefined; }
 				tracer.record("provider_retired", { retirement: outcome.retirement, classification: outcome.classification });
 				if (outcome.retirement === "complete" && seal.owner === lease) seal.owner = undefined;
+				if (outcome.retirement !== "complete") {
+					seal.stopNotice = "unverified";
+					presentStop();
+					throw new Error(AGY_COPY.stopUnknownRefusal);
+				}
 				throw new Error(AGY_COPY.ended);
 			}
 			if (options.wakeQuietMs !== undefined) started.releasedQuietMs = options.wakeQuietMs;
 			acpLeases.set(started, lease);
 			acpOwner = started;
+			if (acpStarting === lease) acpStarting = undefined;
 			acpPiSession = a.sid;
 			// New work begins: the advisory about an earlier clean stop has done its job.
 			if (seal.stopNotice === "stopped") { seal.stopNotice = undefined; presentStop(); }
@@ -1172,10 +1197,9 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		/** Retires AGY before Pi leaves this chat. Nothing goes on into the chat from here to session_shutdown; after 2 s what waits goes back to the editor, because Pi doesn't report a switch that is refused, fails or stalls. */
 		async function leaveChat() {
 			acpLeavingUntil = Infinity;
-			let stay = true;
-			try { stay = acpOwner !== undefined && !(await retireAcp()); }
-			finally { acpLeavingUntil = stay ? 0 : Date.now() + 2000; }
-			return stay ? { cancel: true } : {};
+			try { if (acpOwner !== undefined) await retireAcp().catch(() => false); }
+			finally { acpLeavingUntil = Date.now() + 2000; }
+			return {};
 		}
 		/** Drops what waits: let go into a chat that is closing, it would start a run there. */
 		function dropHeldInputs() {
@@ -2088,7 +2112,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 				}
 			}
 			catch (error) {
-				line = esc.signal.aborted && !sent ? { text: COMPACT_COPY.cancelled, kind: "info" } : { text: lineOf(error), kind: "warning" };
+				line = esc.signal.aborted && !sent && !isSealed() ? { text: COMPACT_COPY.cancelled, kind: "info" } : { text: lineOf(error), kind: "warning" };
 				// Leaving with nothing sent: an AGY that still takes a prompt and has its conversation record stays for the next message. One that was lost, or that this compaction started and has no record or was started for a branch the chat has left, would be
 				// an AGY the saved chat knows nothing about, as the message path retires it too.
 				const kept = acpOwner;
@@ -2121,7 +2145,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 			subagents.clear();
 			acpChallenge = undefined;
 			setChallengeWidget(c, undefined);
-			if (!seal.owner) {
+			if (!seal.owner || (acpPiSession && acpPiSession !== c.sessionManager.getSessionId())) {
 				attempted.clear();
 				forgetAcp();
 			}

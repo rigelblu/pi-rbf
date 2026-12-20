@@ -1210,6 +1210,14 @@ module.exports = function run(cfg) {
 		let i;
 		while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); record({ in: shrink(logged(m)) }); handle(m); }
 	});
-	process.stdin.on("end", () => { record({ eof: true }); if (modes.has("ignore-eof")) setInterval(() => { }, 1000); else process.exit(0); });
+	process.stdin.on("end", () => {
+		record({ eof: true });
+		if (modes.has("hold-pipe")) {
+			require("node:child_process").spawn("/bin/sleep", ["3"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+			process.exit(0);
+		}
+		if (modes.has("ignore-eof")) setInterval(() => { }, 1000);
+		else process.exit(0);
+	});
 	if (modes.has("ignore-term")) process.on("SIGTERM", () => record({ ignored: "SIGTERM" }));
 };

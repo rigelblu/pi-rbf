@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { pngBytes } from "./test-support/agy-test-images.js";
 
 const ROOT = resolve(import.meta.dirname, ".."), HOST = "/Users/tomhosiawa/Library/pnpm/bin/pi";
@@ -1186,6 +1186,72 @@ describe("pi-21.15.2 in real Pi (RPC), with the fake ACP server", () => {
 			await quiet(pi);
 			expect(p.prompts()).not.toContain("C");
 			expect(pi.events.some(x => x.e.method === "set_editor_text" && x.e.text === "C"), "C is back in the editor").toBe(true);
+		}, 90000);
+	});
+
+	describe("pi-79 leaving a sealed AGY chat in real Pi 1.9.1", () => {
+		const SEALED_REFUSAL = "AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.";
+		const SEALED_WIDGET = ["Earlier AGY work", "AGY stop could not be verified. Commands it started may still be running.", "Restart Pi to use AGY again."];
+
+		it("A79-4: after an unconfirmed AGY stop, dead chat refuses honestly, /new succeeds, non-AGY works immediately, and AGY stays sealed", async () => {
+			const p = profile("pi-79-sealed");
+			const neighbor = join(p.root, "neighbor.ts");
+			writeFileSync(neighbor, `import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+export default function (pi: any) {
+	pi.registerProvider("pi21-fake-neighbor", {
+		api: "pi21-fake-neighbor",
+		baseUrl: "fake://neighbor",
+		apiKey: "fake",
+		models: [{ id: "neighbor", name: "neighbor", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 4096 }],
+		streamSimple(model: any) {
+			const stream = createAssistantMessageEventStream();
+			const message = { role: "assistant" as const, content: [{ type: "text" as const, text: "non-agy reply ok" }], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp: Date.now() };
+			queueMicrotask(() => { stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: "stop", message }); stream.end(); });
+			return stream;
+		},
+	});
+}
+`);
+			const pi = new Pi(p, { PI213_ACP_MODE: "hold-pipe" }, undefined, ["-e", neighbor]);
+			await pi.ready();
+
+			pi.fire({ type: "prompt", message: "[oversize] go" });
+			await pi.settled(1);
+			await vi.waitFor(() => {
+				const lastWidget = pi.events.filter(x => x.e.method === "setWidget" && x.e.widgetKey === "rbf-agy-stop").at(-1)?.e.widgetLines;
+				expect(lastWidget).toEqual(SEALED_WIDGET);
+			}, { timeout: 15000 });
+
+			const acpBefore = p.acp().filter(r => r.in?.method === "session/new").length;
+			pi.fire({ type: "prompt", message: "Still stuck?" });
+			await pi.settled(2);
+			const deadErrors = pi.events.filter(x => x.e.type === "message_end" && x.e.message?.role === "assistant" && x.e.message?.stopReason === "error").map(x => x.e.message.errorMessage);
+			expect(deadErrors.at(-1)).toBe(SEALED_REFUSAL);
+
+			const beforeNew = pi.events.length;
+			const switched = await pi.send({ type: "new_session" });
+			expect(switched.success).toBe(true);
+			expect(switched.data.cancelled).toBe(false);
+			await pi.waitFor(x => x.method === "notify" && x.message === "ACP_READY_new");
+			const postNewWidget = pi.events.slice(beforeNew).filter(x => x.e.method === "setWidget" && x.e.widgetKey === "rbf-agy-stop").at(-1)?.e.widgetLines;
+			expect(postNewWidget).toEqual(SEALED_WIDGET);
+
+			const setNonAgy = await pi.send({ type: "set_model", provider: "pi21-fake-neighbor", modelId: "neighbor" });
+			expect(setNonAgy.success).toBe(true);
+			pi.fire({ type: "prompt", message: "Hello non-AGY" });
+			await pi.settled(3);
+			const nonAgyAnswer = pi.events.filter(x => x.e.type === "message_end" && x.e.message?.role === "assistant" && x.e.message?.provider === "pi21-fake-neighbor").at(-1)?.e.message;
+			expect(nonAgyAnswer?.stopReason).toBe("stop");
+			expect(nonAgyAnswer?.content?.map((c: any) => c.text).join("")).toBe("non-agy reply ok");
+
+			const setAgyAgain = await pi.send({ type: "set_model", provider: "agy-harness", modelId: "gemini-3.8-flash" });
+			expect(setAgyAgain.success).toBe(true);
+			const beforeRetry = pi.events.length;
+			pi.fire({ type: "prompt", message: "Try AGY again" });
+			await pi.settled(4);
+			const sealedErrors = pi.events.slice(beforeRetry).filter(x => x.e.type === "message_end" && x.e.message?.role === "assistant" && x.e.message?.stopReason === "error").map(x => x.e.message.errorMessage);
+			expect(sealedErrors.at(-1)).toBe(SEALED_REFUSAL);
+			expect(p.acp().filter(r => r.in?.method === "session/new")).toHaveLength(acpBefore);
 		}, 90000);
 	});
 });
