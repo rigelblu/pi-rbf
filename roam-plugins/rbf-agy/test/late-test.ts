@@ -5,7 +5,7 @@ import { eventually, play, Roam } from "./sessions.ts";
 let roam: Roam;
 // Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
 beforeEach(async () => {
-	roam ??= await Roam.start({ approvalMs: 1_000 });
+	roam ??= await Roam.start({ edits: [["contract.ts", "APPROVAL_MS = 15 * 60_000;", "APPROVAL_MS = 1_000;"]] });
 });
 after(() => roam?.close());
 

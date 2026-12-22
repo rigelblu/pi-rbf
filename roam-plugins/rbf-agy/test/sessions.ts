@@ -2,6 +2,7 @@
 import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, Request, type RequestId, RequestInbox, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -73,6 +74,9 @@ exec '${process.execPath}' '${bin}.cjs' "$@"
 	return bin;
 }
 
+type Edit = readonly [file: string, from: string, to: string];
+export const copyPlugin = (to: string) => cpSync(PLUGIN, to, { recursive: true, filter: (file) => file !== join(PLUGIN, "test") });
+
 export class Roam {
 	me!: Person;
 	home!: WorkspaceId;
@@ -84,8 +88,8 @@ export class Roam {
 		this.server = server;
 	}
 
-	/** `approvalMs` goes into a copy of the plugin, so the installed one has no way to change it. */
-	static async start({ approvalMs, script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly approvalMs?: number } = {}): Promise<Roam> {
+	/** `edits` go into a copy of the plugin, each a file, its words and the new ones. With a `sharedRoot`, the plugin is what lies in there. */
+	static async start({ edits = [], script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly edits?: readonly Edit[]; readonly sharedRoot?: string } = {}): Promise<Roam> {
 		process.env.RBF_AGY_BIN = agyInFolders();
 		process.env.RBF_AGY_PROBE = mkdtempSync(join(tmpdir(), "probes-"));
 		// Roam takes no plugin that lies inside another.
@@ -93,15 +97,17 @@ export class Roam {
 		const probe = join(folder, "probe");
 		cpSync(join(PLUGIN, "test/probe"), probe, { recursive: true });
 		let agy = PLUGIN;
-		if (approvalMs !== undefined) {
+		if (edits.length > 0) {
 			agy = join(folder, "rbf-agy");
-			cpSync(PLUGIN, agy, { recursive: true, filter: (file) => file !== join(PLUGIN, "test") });
-			const contract = join(agy, "contract.ts");
-			const changed = readFileSync(contract, "utf8").replace("APPROVAL_MS = 15 * 60_000;", `APPROVAL_MS = ${approvalMs};`);
-			if (!changed.includes(`APPROVAL_MS = ${approvalMs};`)) throw new Error("contract.ts has no APPROVAL_MS to change");
-			writeFileSync(contract, changed);
+			copyPlugin(agy);
+			for (const [name, from, to] of edits) {
+				const file = join(agy, name);
+				const words = readFileSync(file, "utf8");
+				if (words.split(from).length !== 2) throw new Error(`${name} doesn't have this once: ${from}`);
+				writeFileSync(file, words.replace(from, () => to));
+			}
 		}
-		return Roam.in(await testServer({ plugins: [agy, TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
+		return Roam.in(await testServer({ plugins: [...(rest.sharedRoot === undefined ? [agy] : []), TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
 	}
 
 	static async in(server: TestServer, script: readonly string[] = ["Other here."]): Promise<Roam> {
@@ -114,7 +120,9 @@ export class Roam {
 		return roam;
 	}
 
-	async restart() {
+	async restart(stopped = () => {}) {
+		await this.server.stop(context);
+		stopped();
 		this.server = await this.server.restart(context);
 	}
 
@@ -279,6 +287,14 @@ export class Session {
 	pids = () => (existsSync(join(this.folder, "pids")) ? readFileSync(join(this.folder, "pids"), "utf8").split("\n").filter(Boolean).map(Number) : []);
 	unset = (file: string) => rmSync(join(this.folder, file));
 	set = (file: string, words = "") => writeFileSync(join(this.folder, file), words);
+
+	/** Changes what Roam stored of this chat, as another version of the plugin could have left it. Only while Roam is stopped. */
+	rewrite = (from: string, to: string) => {
+		const store = new DatabaseSync(join(this.roam.server.dataDir, "workers", this.id, "store.sqlite"));
+		const { changes } = store.prepare(`UPDATE "pi.harness.durable:entries" SET record = replace(record, :from, :to) WHERE instr(record, :from)`).run({ from, to });
+		store.close();
+		if (changes === 0) throw new Error(`Roam stored no ${from}`);
+	};
 
 	workerPid = async () => {
 		const state = (await this.roam.server.workers(context))[this.id];
