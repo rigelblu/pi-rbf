@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.agy",
+	"version": "0.1.0",
+	"title": "AGY",
+	"description": "Google's Antigravity CLI (AGY) as a model provider. AGY signs in itself, runs its own commands, and asks you before it does when its settings say so."
+}

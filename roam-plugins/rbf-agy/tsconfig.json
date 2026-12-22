@@ -1,0 +1,7 @@
+{
+	"extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
+	"compilerOptions": {
+		"erasableSyntaxOnly": false
+	},
+	"include": ["*.ts", "*.tsx", "lib/**/*", "test/**/*"]
+}
