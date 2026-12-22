@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { afterEach, it } from "node:test";
+import { until } from "@earendil-works/pi-roam/v1";
+import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
+import { type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { Agy } from "../contract.ts";
+import { messages } from "../messages.ts";
+import { listModels, parseModels } from "../models.ts";
+import { context, LISTS, MISSING, namesOf, PLUGIN, REAL_LIST, type Script, scriptedAgy, SIGNED_OUT, withAgy } from "./roam.ts";
+
+let server: TestServer | undefined;
+const roam = async () => (server = await testServer({ plugins: [PLUGIN] }, context));
+afterEach(async () => {
+	await server?.close(context);
+	server = undefined;
+});
+
+const expected = (list: string) => {
+	const rows = list.split("\n").map((line) => line.split("\t")[0]!).filter((id) => id.startsWith("gemini-"));
+	return Object.fromEntries(
+		[...new Set(rows.map((id) => id.replace(/-(low|medium|high|xhigh)$/, "")))].sort().map((id) => [id, ["low", "medium", "high", "xhigh"].filter((effort) => rows.includes(`${id}-${effort}`))]),
+	);
+};
+
+const shown = () =>
+	withAgy(server!, async (agy, ctx) => {
+		const { rows } = await until(agy.models, ({ rows }) => rows.length > 0, within("the models", ctx));
+		const definitions = (await server!.host.registry(ModelDefinitions, ctx)).value.get(Agy.name)!.value;
+		const found: Record<string, unknown> = {};
+		for (const { model } of rows.toSorted((a, b) => (a.model < b.model ? -1 : 1))) {
+			const { thinkingLevelMap, reasoning } = (await definitions.definition(undefined as never, model, ctx)) as { thinkingLevelMap: Record<string, string | null>; reasoning: boolean };
+			found[model] = Object.keys(thinkingLevelMap).filter((level) => thinkingLevelMap[level] !== null);
+			assert.equal(reasoning, (found[model] as string[]).length > 0);
+		}
+		return found;
+	});
+
+it("2 models: real, every Gemini model of a fresh `agy models` with its efforts", async () => {
+	process.env.RBF_AGY_BIN = process.env.AGY_REAL_MODELS!;
+	const list = execFileSync(process.env.AGY_REAL_MODELS!, ["models"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	await roam();
+	const models = await shown();
+	assert.deepEqual(models, expected(list));
+	console.log(models);
+});
+
+it("2 models: scripted, AGY 1.6.2's list", async () => {
+	scriptedAgy(LISTS);
+	await roam();
+	const models = await shown();
+	assert.deepEqual(models, expected(REAL_LIST));
+	assert.deepEqual(models["gemini-4-carbon"], ["low", "medium", "high"]);
+	assert.deepEqual(models["gemini-helium"], ["low", "medium", "high", "xhigh"]);
+	assert.deepEqual(models["gemini-pro-orchestrator"], []);
+	assert.ok(!Object.keys(models).some((id) => id.includes("claude")));
+});
+
+it("2 models: the names drop the effort and keep the Orchestrators'", () => {
+	const names = parseModels(REAL_LIST).map(({ name }) => name).sort();
+	assert.deepEqual(names, ["Gemini Carbon", "Gemini Helium", "Gemini Hydrogen", "Gemini Neon", "Orchestrator (Carbon)", "Orchestrator (Neon)"]);
+});
+
+it("2 models: read once, and again only by Refresh models", async () => {
+	const agy = scriptedAgy(LISTS);
+	await roam();
+	await withAgy(server!, async (ref, ctx) => {
+		await until(ref.models, ({ rows }) => rows.length === 6, within("the models", ctx));
+		assert.deepEqual(agy.runs(), ["models"]);
+		agy.play({ out: "gemini-new-high\tGemini New (High)\n" });
+		await ref.refreshModels!({}, ctx);
+		await until(ref.models, ({ rows }) => namesOf(rows).join() === "Gemini New", within("the new list", ctx));
+		assert.deepEqual(agy.runs(), ["models", "models"]);
+	});
+});
+
+const problems: [string, Script | undefined, "notInstalled" | "signedOut" | "noList", RegExp][] = [
+	["missing", undefined, "notInstalled", /^$/],
+	["signed out", SIGNED_OUT, "signedOut", /^$/],
+	["not answering", { ...LISTS, seconds: 30 }, "noList", /no answer in 10 seconds/],
+	["a crash", { err: "panic: \u001b[31mboom\u001b[0m\n", code: 2 }, "noList", /^panic: boom$/],
+	["a format it doesn't know", { out: "Gemini Neon, high\n" }, "noList", /can't read: Gemini Neon, high/],
+	["an empty list", {}, "noList", /no Gemini model/],
+	["only other companies' models", { out: "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n" }, "noList", /no Gemini model/],
+	["a model listed twice", { out: "gemini-a-low\tA (Low)\ngemini-a-low\tA (Low)\n" }, "noList", /listed twice/],
+];
+for (const [name, script, reason, details] of problems) {
+	it(`10 no agy: ${name}`, async () => {
+		if (script === undefined) process.env.RBF_AGY_BIN = MISSING;
+		else scriptedAgy(script);
+		await roam();
+		await withAgy(server!, async (agy, ctx) => {
+			const { catalog } = agy.info.value;
+			assert.ok(catalog.kind === "failed", "the reason is there as soon as AGY is added");
+			assert.deepEqual(catalog.message, messages.message(reason));
+			assert.match(catalog.details, details);
+			await until(agy.models, ({ rows }) => rows.length === 0, within("no models", ctx));
+		});
+	});
+}
+
+it("10 no agy: slow, but it answers", async () => {
+	scriptedAgy({ ...LISTS, seconds: 3 });
+	assert.equal((await listModels()).kind, "listed");
+});
+
+it("10 no agy: fixed, then Refresh models", async () => {
+	const agy = scriptedAgy(SIGNED_OUT);
+	await roam();
+	await withAgy(server!, async (ref, ctx) => {
+		assert.equal(ref.info.value.catalog.kind, "failed");
+		agy.play(LISTS);
+		await ref.refreshModels!({}, ctx);
+		await until(ref.info, ({ catalog }) => catalog.kind === "listed", within("the list", ctx));
+		await until(ref.models, ({ rows }) => rows.length === 6, within("the models", ctx));
+		agy.play(SIGNED_OUT);
+		await ref.refreshModels!({}, ctx);
+		await until(ref.info, ({ catalog }) => catalog.kind === "failed", within("the reason", ctx));
+		await until(ref.models, ({ rows }) => rows.length === 0, within("no models", ctx));
+	});
+});
+
+it("20 roam's own: cache warming is off and stays off", async () => {
+	scriptedAgy(LISTS);
+	await roam();
+	await withAgy(server!, async (agy, ctx) => {
+		assert.equal(agy.promptCache.value.warm, false);
+		await assert.rejects(agy.setPromptCache!({ warm: true }, ctx));
+	});
+});
