@@ -10,7 +10,7 @@ beforeEach(async () => {
 });
 after(() => roam?.close());
 
-const REFUSED = `error: ${text("unknownOutcome")}`;
+const REFUSED = `line: ${text("unknownOutcome")}`;
 const LONG = play(["text", "Building."], ["start", "a", "make"], ["wait", 9_000], ["done", "a", "built"]);
 
 /** After an unknown outcome AGY gets nothing more, however often Tom asks. */
@@ -111,6 +111,22 @@ it("27 stop then send: while a command runs", async () => {
 	assert.equal(s.calls("session/cancel").length, 1);
 	assert.equal(s.pids().length, 1);
 	assert.deepEqual(await s.outcomes(), ["stopped stop", "finished"]);
+	assert.deepEqual((await s.rows()).slice(-3), [`line: ${text("stop")}`, "me: next", "text: Hello from ACP."]);
+	await once(s, text("stop"));
+});
+
+it("27 stop then send: before AGY has written anything", async () => {
+	const s = await roam.session();
+	const slow = play(["wait", 9_000]);
+	await s.send(slow);
+	await s.gets(slow);
+	await s.stop();
+	await s.ends();
+	await s.sees(`line: ${text("stop")}`);
+	await s.send("next");
+	await s.ends(2);
+	assert.equal(s.got().length, 2);
+	await once(s, text("stop"));
 });
 
 it("27 stop then send: while text streams", async () => {
@@ -121,10 +137,13 @@ it("27 stop then send: while text streams", async () => {
 	await s.ends();
 	const rows = await s.rows();
 	assert.equal(rows.at(-1), "stopped");
+	// The next worker doesn't add what this one left out.
+	await gone(s);
 	await s.send("next");
 	await s.ends(2);
 	assert.equal(s.got().length, 2);
 	assert.equal(s.calls("session/new").length, 1);
+	assert.ok((await s.rows()).every((row) => !row.startsWith("line")));
 });
 
 it("27 stop then send: before AGY has the message", async () => {

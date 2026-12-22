@@ -1,8 +1,8 @@
 import { constant, defineFacet, epochNow, invalid, method, obj } from "@earendil-works/pi-roam/v1";
 import { DEFAULT_PROMPT_CACHE, ModelCatalog, type ModelId, type ModelInfo, ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
-import { People, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { People, serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
-import { AGY_TYPE, Agy, OWNER_ID, OWNER_NAME } from "./contract.ts";
+import { AGY_TYPE, Agy, Approval, OWNER_ID, OWNER_NAME } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { definitionOf, type Listing, listModels } from "./models.ts";
 import { agyPlugin } from "./plugin.ts";
@@ -83,6 +83,7 @@ export default defineFacet((host, self) => {
 		},
 	});
 
+	serveRequestTypes(self, [Approval]);
 	self.contribute(ModelDefinitions, [
 		{
 			kind: Agy.name,

@@ -172,6 +172,8 @@ export interface ParsedPermissionRequest {
 	bypassSandbox?: true;
 	cwd: string;
 	details: string;
+	/** Everything AGY sends with the request, by name. */
+	parameters: [name: string, value: unknown][];
 	optionsOffered: string[];
 	allowOptionId?: string;
 	rejectOptionId?: string;
@@ -200,6 +202,7 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 			title: "action",
 			cwd: defaultCwd,
 			details: "",
+			parameters: [],
 			optionsOffered: [],
 		};
 	}
@@ -215,6 +218,7 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 			title: "action",
 			cwd: defaultCwd,
 			details: "",
+			parameters: [],
 			optionsOffered: [],
 		};
 	}
@@ -353,13 +357,14 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 
 	// AGY sends its input twice. Show rawInput, then whatever args adds or contradicts.
 	const unmatchedArgs = Object.entries(args ?? {}).filter(([key, value]) => !isDeepStrictEqual(value, rawInput?.[key]));
+	const parameters = [...Object.entries(rawInput ?? {}), ...unmatchedArgs];
 	const details =
 		command === undefined
 			? [rawInput ?? {}, Object.fromEntries(unmatchedArgs)]
 					.filter(block => Object.keys(block).length > 0)
 					.map(block => JSON.stringify(block, null, 2))
 					.join("\n")
-			: [...Object.entries(rawInput ?? {}), ...unmatchedArgs]
+			: parameters
 					.filter(([key, value]) => !COMMAND_PARAMETERS_NOT_LISTED.has(key) && !(key === "Cwd" && value === cwd))
 					.map(([key, value]) => parameterLine(key, value))
 					.join("\n");
@@ -385,6 +390,7 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 		...(bypassSandbox ? { bypassSandbox: true as const } : {}),
 		cwd,
 		details,
+		parameters,
 		optionsOffered,
 		allowOptionId,
 		rejectOptionId,

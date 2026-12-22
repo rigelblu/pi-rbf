@@ -3,7 +3,7 @@
 #   test.sh                    every scenario
 #   test.sh "1 first screen"   the scenarios whose name starts so
 #   test.sh types              the typecheck, against the installed Roam's types
-# "2 models: real" runs the real agy models.
+# "2 models: real" runs the real agy models. "22 real agy, no prompt" runs the real agy acp, and only when it's asked for by that name.
 # PI_ROAM_APP, CHROMIUM_BIN and SHOTS (a folder for pictures) override the defaults below.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,20 +37,23 @@ mkdir -p "$SHOTS"
 # Pass only models through, so no test can send the real AGY a prompt. Run it in the real home: AGY is signed in only there.
 REAL="$(sed -n 's/^export const AGY_EXECUTABLE = "\(.*\)";$/\1/p' "$PLUGIN/lib/agy-native.ts")"
 printf '#!/bin/bash\n[[ "$*" == models ]] || exit 64\nHOME=%q exec %q models\n' "$HOME" "$REAL" >"$T/agy-models"
-chmod +x "$T/agy-models"
+printf '#!/bin/bash\nexec %q %q %q %q\n' "$RUNTIME/node/bin/node" "$PLUGIN/test/no-prompt.cjs" "$REAL" "$HOME" >"$T/agy-no-prompt"
+chmod +x "$T/agy-models" "$T/agy-no-prompt"
 
 cd "$PLUGIN"
+TESTS=(test/*-test.ts)
+[[ "${1:-}" != 22* ]] || TESTS=(test/real-agy.ts)
 set +e
 # Name test files -test.ts, not .test.ts: this repo's vitest would pick those up, and it has no Roam to run them in.
 env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$T/home" TMPDIR="$T/tmp" LANG=en_US.UTF-8 \
   PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN="$CHROMIUM" PI_ROAM_SHOTS="$SHOTS/" \
-  AGY_REAL_MODELS="$T/agy-models" AGY_REPO="$REPO" AGY_ROAM_APP="$APP" \
+  AGY_REAL_MODELS="$T/agy-models" AGY_REAL_NO_PROMPT="$T/agy-no-prompt" AGY_REPO="$REPO" AGY_ROAM_APP="$APP" \
   "$RUNTIME/node/bin/node" --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register \
-  --test --test-timeout=60000 --test-reporter=spec ${1:+--test-name-pattern="^$1"} test/*-test.ts 2>&1 | tee "$T/out.txt"
+  --test --test-timeout=60000 --test-reporter=spec ${1:+--test-name-pattern="^$1"} "${TESTS[@]}" 2>&1 | tee "$T/out.txt"
 code=${PIPESTATUS[0]}
 set -e
 # Check the output too: Node exits 0 when a test is skipped or the name matches none, and prints a ✔ for each file with no match.
-grep '^[✔✖] ' "$T/out.txt" | grep -Fv -- '-test.ts (' | grep -q "^✔ ${1:-}" || fail "No test passed for \"${1:-}\"."
+grep '^[✔✖] ' "$T/out.txt" | grep -Ev -- '(-test|/real-agy)\.ts \(' | grep -q "^✔ ${1:-}" || fail "No test passed for \"${1:-}\"."
 grep -Eq '^ℹ skipped 0' "$T/out.txt" || fail "Some tests were skipped."
 ! grep -q "log-marker-21" "$T/out.txt" || fail "A log holds chat text."
 echo "Pictures, if any: $SHOTS"

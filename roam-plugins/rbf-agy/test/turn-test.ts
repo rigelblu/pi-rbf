@@ -27,7 +27,7 @@ it("3 change model: AGY gets the new model and effort before the next message", 
 it("3 change model: AGY refuses the change, and gets no message", async () => {
 	const s = await roam.session({ mode: "effort-fails" });
 	await s.send("one");
-	await s.sees("error: AGY could not switch to Gemini Neon, low. Your message was not sent. Pick another one and send it again.");
+	await s.sees("line: AGY could not switch to Gemini Neon, low. Your message was not sent. Pick another one and send it again.");
 	assert.deepEqual(s.got(), []);
 });
 
@@ -111,16 +111,6 @@ it("11 steps: AGY goes on while a command runs, and the output comes as a new ro
 	]);
 });
 
-it("11 steps: until there's a card, a command AGY asks about gets a no", async () => {
-	const s = await roam.session();
-	await s.send("[perm]");
-	await s.ends();
-	assert.ok((await s.rows()).includes("output: [no] AGY didn't run it."));
-	const replies = JSON.stringify(s.log().filter((row) => "permissionReply" in row));
-	assert.match(replies, /"deny"/);
-	assert.doesNotMatch(replies, /allow/);
-});
-
 it("12 two sessions: each has its own AGY, folder and messages", async () => {
 	const [a, b] = await Promise.all([roam.session(), roam.session()]);
 	await Promise.all([a.send("for a"), b.send("for b")]);
@@ -152,7 +142,7 @@ it("14 come back: AGY gets nothing after another provider answered", async () =>
 	for (const words of ["Looking.", "a.txt", "One file."]) assert.ok(seen.includes(words), words);
 	await s.pickAgy();
 	await s.send("back to you");
-	await s.sees("error: AGY didn't see the messages since its last answer. Your message was not sent. Start a new session to use AGY.");
+	await s.sees("line: AGY didn't see the messages since its last answer. Your message was not sent. Start a new session to use AGY.");
 	assert.equal(s.got().length, 1);
 });
 

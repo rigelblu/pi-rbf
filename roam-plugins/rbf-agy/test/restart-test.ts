@@ -12,12 +12,15 @@ after(() => roam?.close());
 it("17 crash: Roam restarts between turns and in the middle of one", async () => {
 	const between = await roam.session();
 	const during = await roam.session();
+	const asked = await roam.session();
 	const long = play(["text", "Building."], ["start", "a", "make"], ["wait", 20_000]);
 	await between.send(play(["text", "Looking."], ["start", "a", "ls"], ["done", "a", "a.txt"], ["text", "One file."]));
 	await between.ends();
 	const before = await between.rows();
 	await during.send(long);
 	await during.sees("step: make");
+	await asked.send(play(["start", "a", "npm test"], ["ask", "a"], ["done", "a", "ok"]));
+	const { request } = await asked.card();
 
 	await roam.restart();
 	assert.deepEqual(await between.rows(), before);
@@ -28,6 +31,10 @@ it("17 crash: Roam restarts between turns and in the middle of one", async () =>
 
 	await during.sees(`line: ${text("restarted")}`);
 	await during.send("carry on");
-	await during.sees(`error: ${text("unknownOutcome")}`);
+	await during.sees(`line: ${text("unknownOutcome")}`);
 	assert.deepEqual(during.got(), [long]);
+
+	await asked.sees(`line: ${text("restarted")}`);
+	assert.deepEqual([await asked.cards(), asked.replies()], [[], ["cancelled"]]);
+	await assert.rejects(asked.answer(request, true));
 });
