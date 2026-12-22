@@ -15,6 +15,17 @@ export const messages = agyPlugin.messages({
 		askFile: "AGY asks to change a file",
 		askOther: "AGY asks for permission",
 
+		running: "Running",
+		ran: "Ran",
+		started: "Started",
+		didntRun: "Didn't run",
+		editing: "Editing",
+		edited: "Edited",
+		startedEditing: "Started editing",
+		didntEdit: "Didn't edit",
+		failed: "Failed",
+		itself: (words: string) => words,
+
 		wake: "AGY continued on its own.",
 		stopHeard: "You stopped AGY. It already had your last message.",
 

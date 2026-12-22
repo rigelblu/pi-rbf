@@ -1,0 +1,77 @@
+.row {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The fill under the pointer stays inside the chat's column, as for Roam's own rows: a phone's column has less room beside it. */
+.line {
+	--line-reach: var(--transcript-column-padding, var(--semantic-dimension-space-padding-x-large));
+}
+
+.line::before {
+	inset-inline: calc(-1 * min(var(--semantic-dimension-space-padding-x-large), var(--line-reach)));
+}
+
+.verb {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.fold {
+	transition: transform var(--semantic-transition-movement-disclosure);
+}
+
+[data-panel-open] .fold {
+	transform: rotate(180deg);
+}
+
+.opened {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.quiet {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+/* Long lines wrap, and code has the smaller size, as in Roam's Steps pane. */
+.output {
+	--semantic-typography-code-primary: var(--semantic-typography-code-secondary);
+	tab-size: 2;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.output code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.plain {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.small {
+	display: block;
+	overflow-wrap: anywhere;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.asked {
+	white-space: pre-wrap;
+	font-family: var(--semantic-font-family-code, ui-monospace, monospace);
+}
+
+.word {
+	display: inline-block;
+	max-inline-size: 100%;
+	overflow-wrap: anywhere;
+}

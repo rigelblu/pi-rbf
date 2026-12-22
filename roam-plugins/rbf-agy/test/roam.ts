@@ -3,10 +3,11 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Ctx, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, type Reference } from "@earendil-works/pi-roam/v1";
+import { type Ctx, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, type Reference, SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import type { ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { DESKTOP, type OpenedPage, openPage, owner, type PagePerson, SHOTS, TEST_MODEL_PROVIDER, type TestServer } from "@earendil-works/pi-roam/v1/testing";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { Browser, DESKTOP, type OpenedPage, openPage, owner, type PagePerson, SHOTS, TEST_MODEL_PROVIDER, type TestServer } from "@earendil-works/pi-roam/v1/testing";
 import { Agy } from "../contract.ts";
 
 export { context };
@@ -67,12 +68,27 @@ export async function page(before?: (server: TestServer) => Promise<PagePerson |
 		},
 		context,
 	);
-	return Object.assign(opened, hands(opened));
+	return Object.assign(opened, hands(opened.browser));
+}
+
+/** A browser on a Roam that's already running, such as one that restarted. */
+export async function tab(server: TestServer, { person, name }: PagePerson) {
+	const { token } = await server.host.root(
+		async (ctx) => (await ctx.get(SignIns, {})).issue({ person, name, provider: "test", subject: person, label: "browser test", kind: "browser" }, ctx),
+		context,
+	);
+	const browser = await Browser.start();
+	const origin = `http://127.0.0.1:${server.port}`;
+	await browser.size(DESKTOP);
+	await browser.open(`${origin}/_pi-roam/signed-in`);
+	await browser.evaluate(`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(token)})`);
+	let closed: Promise<void> | undefined;
+	return { browser, open: (path: string) => browser.open(`${origin}${path}`), close: () => (closed ??= browser.close()), ...hands(browser) };
 }
 
 export type Hands = ReturnType<typeof hands>;
 
-function hands({ browser }: OpenedPage) {
+function hands(browser: Browser) {
 	const button = (words: string) => `[...document.querySelectorAll("button, a")].findLast((each) => each.checkVisibility() && each.innerText.trim().startsWith(${JSON.stringify(words)}))`;
 	return {
 		press: async (words: string) => {
@@ -85,6 +101,14 @@ function hands({ browser }: OpenedPage) {
 			// Wait out Roam's own animations
 			await new Promise((done) => setTimeout(done, 700));
 			await browser.screenshot(join(SHOTS, `${name}.png`));
+		},
+		/** The same moment in light and in dark. */
+		shots: async (name: string) => {
+			for (const scheme of ["dark", "light"] as const) {
+				await browser.colorScheme(scheme);
+				await new Promise((done) => setTimeout(done, scheme === "dark" ? 700 : 200));
+				await browser.screenshot(join(SHOTS, `${name}-${scheme}.png`));
+			}
 		},
 	};
 }

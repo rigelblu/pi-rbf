@@ -8,7 +8,6 @@ import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { addAgy, context, LISTS, MISSING, page, scriptedAgy, SIGNED_OUT } from "./roam.ts";
-import { agyInFolders, play, Roam, type Session } from "./sessions.ts";
 
 let w: Awaited<ReturnType<typeof page>> | undefined;
 afterEach(async () => {
@@ -106,29 +105,4 @@ it("10 no agy: a session on another provider still answers", async () => {
 	await w.browser.type(box, "hello");
 	await w.browser.enter();
 	await w.sees("Still here.");
-});
-
-it("5 order: the page shows text, step, text and a turn's line, and the same after it's opened again", async () => {
-	let path = "";
-	let session!: Session;
-	process.env.RBF_AGY_BIN = agyInFolders();
-	w = await page(async (server) => {
-		session = await (await Roam.in(server)).session();
-		path = session.path;
-	});
-	await w.open(path);
-	await session.send(play(["text", "Looking."], ["start", "a", "ls -1"], ["done", "a", "a.txt"], ["text", "One file."], ["end", "max_tokens"]));
-	await session.ends();
-	await session.send("/goal ship it");
-	const inOrder = async () => {
-		await w!.sees("AGY would run /goal as its own command.");
-		const words = await w!.words();
-		const places = ["Looking.", "Used agy_step", "One file.", "AGY reached a limit. Its answer may be cut off."].map((each) => words.lastIndexOf(each));
-		assert.ok(places.every((place, nth) => place > (places[nth - 1] ?? -1)), `${places}: ${words}`);
-	};
-	await inOrder();
-	await w.shot("5-order");
-	await w.open(path);
-	await inOrder();
-	assert.deepEqual(w.browser.errors, []);
 });

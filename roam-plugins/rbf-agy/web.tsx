@@ -1,10 +1,25 @@
-import { CodeSnippet, Notice, Stack, Text } from "@earendil-works/elanor-react";
-import { defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
-import { ErrorLine, requestForm, RowList, TerminalIcon, type ThingSettingsProps, thingPage, useAction, useMessageText } from "@earendil-works/pi-roam/v1/web";
+import { CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
+import { defineFacet, type MessageData, type Static, Translations } from "@earendil-works/pi-roam/v1";
+import {
+	BuildIcon,
+	EditIcon,
+	ErrorLine,
+	ExpandMoreIcon,
+	requestForm,
+	RowList,
+	TerminalIcon,
+	type ThingSettingsProps,
+	thingPage,
+	useAction,
+	useMessages,
+	useMessageText,
+} from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
-import { entryRenderer } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Agy, Approval, LineEntry, RefusedEntry, WakeEntry } from "./contract.ts";
+import { type CardCall, entryRenderer, type ItemCall, type Label, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Component, type ComponentType, type ReactNode, useRef, useState } from "react";
+import { Agy, Approval, LineEntry, RefusedEntry, STEP_TOOL, type StepState, WakeEntry } from "./contract.ts";
 import { line, messages, refusal } from "./messages.ts";
+import styles from "./web.module.css";
 
 const SETTINGS_READ = ["info", "models", "modelsRefreshedAt"] as const;
 
@@ -38,35 +53,125 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof Agy, typeof SETT
 	);
 }
 
-const CODE = { whiteSpace: "pre-wrap", fontFamily: "var(--semantic-font-family-code, ui-monospace, monospace)" } as const;
-const WORD = { display: "inline-block", maxInlineSize: "100%", overflowWrap: "anywhere" } as const;
-const SMALL = { display: "block", overflowWrap: "anywhere", font: "var(--semantic-typography-ui-secondary)" } as const;
+type SafeProps = { readonly plain: readonly unknown[]; readonly children: ReactNode };
+
+/** Without this, one part that can't be drawn takes the whole chat away: Roam catches errors only around a page. */
+class Safe extends Component<SafeProps, { readonly failed: boolean }> {
+	override state = { failed: false };
+	static getDerivedStateFromError = () => ({ failed: true });
+	override render() {
+		if (!this.state.failed) return this.props.children;
+		return <span className={styles.plain}>{this.props.plain.filter((each) => typeof each === "string").join("\n")}</span>;
+	}
+}
+
+/** `Part`, or its `plain` words if it can't be drawn. */
+const safe =
+	<P extends object>(Part: ComponentType<P>, plain: (props: P) => readonly unknown[]) =>
+	(props: P) => (
+		<Safe plain={plain(props)}>
+			<Part {...props} />
+		</Safe>
+	);
+
+type What = { readonly kind: "command" | "edit" | "tool"; readonly whole: string; readonly short: string };
+
+/** What a stored step did. Its fields may be missing: another version of the plugin may have stored it. */
+function whatOf({ args }: CardCall): What | undefined {
+	const { command, file, kind, title } = args.kind === "object" ? args.value : {};
+	if (typeof command === "string") return { kind: "command", whole: command, short: command };
+	if (kind === "edit" && typeof file === "string") return { kind: "edit", whole: file, short: file.split("/").findLast((part) => part !== "") ?? file };
+	return typeof title === "string" ? { kind: "tool", whole: title, short: title } : undefined;
+}
+
+/** For a step without a row of its own yet: Roam draws it, and an error here would take the whole chat away. */
+function label(call: CardCall, verbs: { readonly [kind in What["kind"]]?: "running" | "editing" } = {}): Label {
+	const { kind, short } = whatOf(call) ?? { kind: "tool", short: STEP_TOOL };
+	const verb = verbs[kind];
+	return { kind, verb: verb === undefined ? messages.message("itself", short) : messages.message(verb), object: short };
+}
+
+const ICONS = { command: TerminalIcon, edit: EditIcon, tool: BuildIcon };
+const RAN = { command: "ran", edit: "edited", tool: undefined } as const;
+const STARTED = { command: "started", edit: "startedEditing", tool: "started" } as const;
+const VERBS = { ran: RAN, failed: RAN, no: { command: "didntRun", edit: "didntEdit", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
+
+function StepRow({ call }: { readonly call: ItemCall }) {
+	const { t } = useMessages(messages);
+	const item = useRef<HTMLSpanElement>(null);
+	const [cut, setCut] = useState(false);
+	const what = whatOf(call);
+	const { state } = call.details as { readonly state: StepState };
+	if (what === undefined || !(state in VERBS)) throw new Error("AGY: a stored step has fields this version can't read");
+	const verb = VERBS[state][what.kind];
+	const Icon = ICONS[what.kind];
+	const code = what.kind === "command";
+	const failed = state === "failed";
+	const measure = (open: boolean) => open && setCut(what.whole !== what.short || what.whole.includes("\n") || item.current!.scrollWidth > item.current!.clientWidth);
+	return (
+		<Collapsible.Root className={styles.row} onOpenChange={measure}>
+			<Ticker.Root active={false} live={false}>
+				<Ticker.Line className={styles.line} data-agy-step={state} render={(line) => <Collapsible.Trigger {...line} />}>
+					<Ticker.Viewport>
+						<Ticker.Item ref={item} value="step" semantic={failed ? "negative" : "neutral"}>
+							<Icon />
+							{verb === undefined ? null : (
+								<>
+									<span className={styles.verb}>{t(verb)}</span>{" "}
+								</>
+							)}
+							{code ? <InlineCode variant="plain">{what.short}</InlineCode> : <bdi>{what.short}</bdi>}
+							{failed ? ` · ${t("failed")}` : null}
+						</Ticker.Item>
+					</Ticker.Viewport>
+					<Ticker.End aria-hidden>
+						<ExpandMoreIcon className={styles.fold} />
+					</Ticker.End>
+				</Ticker.Line>
+			</Ticker.Root>
+			<Collapsible.Panel className={styles.opened}>
+				{cut ? <Text className={styles.quiet}>{code ? <InlineCode variant="plain">{what.whole}</InlineCode> : what.whole}</Text> : null}
+				{state === "ran" || failed ? <CodeSnippet className={styles.output}>{call.output}</CodeSnippet> : <Text className={styles.quiet}>{call.output}</Text>}
+			</Collapsible.Panel>
+		</Collapsible.Root>
+	);
+}
 
 function Asked({ input: { kind, what, more } }: { readonly input: Static<typeof Approval.input> }) {
 	const text = useMessageText();
 	return (
 		<>
-			<span style={SMALL}>{text(messages.message(kind))}</span>
+			<span className={styles.small}>{text(messages.message(kind))}</span>
 			{kind === "askOther" ? (
 				what
 			) : (
-				<span data-agy-asks="" style={CODE}>
+				<span data-agy-asks="" className={styles.asked}>
 					{/* Each word on its own, or a line could end inside `--no-audit`. */}
 					{what.split(/(\s+)/).map((part, nth) => (
-						<span key={nth} style={/^\s*$/.test(part) ? undefined : WORD}>
+						<span key={nth} className={/^\s*$/.test(part) ? undefined : styles.word}>
 							{part}
 						</span>
 					))}
 				</span>
 			)}
 			{more.map((line, nth) => (
-				<span key={nth} style={SMALL}>
+				<span key={nth} className={styles.small}>
 					{line}
 				</span>
 			))}
 		</>
 	);
 }
+
+type Words = { readonly words: MessageData };
+const Quiet = ({ words }: Words) => <Text className={styles.quiet}>{useMessageText()(words)}</Text>;
+
+const Refused = ({ words }: Words) => (
+	<Notice.Root live={false} semantic="negative">
+		<Notice.Icon />
+		<Notice.Title>{useMessageText()(words)}</Notice.Title>
+	</Notice.Root>
+);
 
 export default defineFacet((_host, self) => {
 	thingPage(self, Agy, {
@@ -76,20 +181,16 @@ export default defineFacet((_host, self) => {
 		configuration: true,
 		settings: { component: Settings, read: SETTINGS_READ },
 	});
-	entryRenderer(self, LineEntry, function Line({ entry }) {
-		return <Text>{useMessageText()(line(entry.data))}</Text>;
+	entryRenderer(self, LineEntry, safe(({ entry }) => <Quiet words={line(entry.data)} />, ({ entry }) => ["AGY", entry.data?.reason]));
+	entryRenderer(self, WakeEntry, safe(() => <Quiet words={messages.message("wake")} />, () => ["AGY"]));
+	entryRenderer(self, RefusedEntry, safe(({ entry }) => <Refused words={refusal(entry.data)} />, ({ entry }) => ["AGY", entry.data?.reason]));
+	requestForm(self, Approval, undefined, { icon: TerminalIcon, description: safe(Asked, ({ input }) => [Approval.describeInput(input)]) });
+	toolCard(self, STEP_TOOL, {
+		running: (call) => label(call, { command: "running", edit: "editing" }),
+		describe: (call) => label(call),
+		input: () => null,
+		standalone: true,
+		item: safe(StepRow, ({ call }) => [whatOf(call)?.whole ?? STEP_TOOL, call.output]),
 	});
-	entryRenderer(self, WakeEntry, function Wake() {
-		return <Text>{useMessageText()(messages.message("wake"))}</Text>;
-	});
-	entryRenderer(self, RefusedEntry, function Refused({ entry: { data } }) {
-		return (
-			<Notice.Root live={false} semantic="negative">
-				<Notice.Icon />
-				<Notice.Title>{useMessageText()(refusal(data))}</Notice.Title>
-			</Notice.Root>
-		);
-	});
-	requestForm(self, Approval, undefined, { icon: TerminalIcon, description: Asked });
 	self.contribute(Translations, messages.translations);
 });
