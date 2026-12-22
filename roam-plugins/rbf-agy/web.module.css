@@ -54,6 +54,27 @@
 	overflow-wrap: anywhere;
 }
 
+.output[data-cut] code {
+	mask-image: linear-gradient(to top, black calc(100% - 3lh), transparent);
+}
+
+/* Looks like the button under a long output in Roam's Steps pane. */
+.more {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+	align-self: flex-start;
+	padding-inline: 0;
+	min-block-size: var(--semantic-dimension-size-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+@media (width < 48rem) {
+	.more {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}
+
 .plain {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;

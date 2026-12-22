@@ -1,7 +1,7 @@
 // AGY works by itself, after its turn. The worker's idle limit is shorter than the commands here.
 import assert from "node:assert/strict";
 import { after, beforeEach, it } from "node:test";
-import { eventually, pause, type PlayStep, play, Roam, type Session, text } from "./sessions.ts";
+import { alive, eventually, pause, type PlayStep, play, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
 // Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
@@ -11,7 +11,6 @@ beforeEach(async () => {
 after(() => roam?.close());
 
 const OWN = `own: ${text("wake")}`;
-/** AGY's turn ends, and then it does this. */
 const then = (...steps: PlayStep[]) => play(["text", "Done."], ["end", "end_turn"], ["wait", 300], ...steps);
 const sameChat = (s: Session) => assert.deepEqual([s.calls("session/new").length, new Set(s.calls("session/prompt").map(({ sessionId }) => sessionId)).size], [1, 1]);
 
@@ -91,6 +90,22 @@ it("24 works by itself: a message that joins that work doesn't change its model"
 	await s.send("next");
 	await s.ends(3);
 	assert.equal((await s.sent()).at(-1)!.model, "gemini-4-hydrogen");
+});
+
+it("26 left running: a step that isn't a command and never ends keeps the worker, until Tom stops AGY", async () => {
+	const s = await roam.session();
+	await s.send(play(["other", "a", "Search the web"], ["text", "Done."]));
+	await s.ends();
+	const worker = await s.workerPid();
+	// Longer than Roam's idle limit here. Nobody looks at the chat meanwhile.
+	await pause(3_000);
+	assert.equal(await s.workerPid(), worker);
+	await s.send(play(["start", "b", "sleep 9"], ["wait", 9_000]));
+	await s.sees("step: sleep 9");
+	await s.stop();
+	await s.sees(`line: ${text("stop")}`);
+	await eventually("Roam closes the idle worker", s.workerPid, (pid) => pid === undefined);
+	assert.deepEqual(s.pids().filter(alive), []);
 });
 
 it("26 left running: AGY's next text and step don't wait for the command", async () => {

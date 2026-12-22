@@ -44,7 +44,6 @@ export async function checkCommand(message: Waiting, agy: AcpOwner): Promise<Rea
 	return { reason: names === undefined ? "noCommandList" : "command", about: [oneLine(name, 64)] };
 }
 
-/** Leaves the messages that pass in `going`, and adds the others to `nots`. */
 export async function sift(going: readonly Waiting[], nots: Not[], check: (message: Waiting) => Promise<Reason> | Reason): Promise<Waiting[]> {
 	const ok: Waiting[] = [];
 	for (const message of going) {

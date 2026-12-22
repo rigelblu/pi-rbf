@@ -45,7 +45,7 @@ it("11 steps: the page's words for each way a step ends, live and reopened", asy
 		["Search the web for pnpm", "3 hits"],
 		["Open a page · Failed", "404"],
 		["Didn't run rm -rf dist", "You said no. AGY didn't run it."],
-		["Didn't edit a.txt", "/tmp/a.txt\nYou said no. AGY didn't run it."],
+		["Didn't edit a.txt", "/tmp/a.txt\nYou said no. AGY didn't change it."],
 		["Didn't run Read my mail", "You said no. AGY didn't run it."],
 	];
 	for (const seen of ["live", "reopened"]) {
@@ -115,10 +115,14 @@ it("26 left running: the first row says Started, and the output comes under AGY 
 const LONG = `cd web && npm ci --no-audit && ${"npx vitest run --no-color --reporter=verbose src/checkout/totals.test.ts && ".repeat(4)}echo "the last word"`;
 it("11 steps: a long command is one line, whole when it's opened, also on a phone", async () => {
 	const s = await roam.session();
-	const output = [...Array(40).keys()].map((nth) => `${nth + 1} ✓ src/checkout/totals.test.ts > totals > adds the tax of each country the shop sells to, and rounds it once at the end`).join("\n");
-	await s.send(play(["think", "I'll build the shop."], ["text", "I'll build it, then run the tests."], ["start", "a", LONG], ["done", "a", output], ["start", "b", "cd web\nls"], ["done", "b", "src"], ["text", "All good."]));
+	const output = [...Array(40).keys()].map((nth) => `${nth + 1} ✓ src/checkout/totals.test.ts > totals > adds the tax of each country the shop sells to, and rounds it once at the end`);
+	const parts = (words: string) => words.split(/\n+/);
+
+	await s.send(play(["think", "I'll build the shop."], ["text", "I'll build it, then run the tests."], ["start", "a", LONG], ["done", "a", output.join("\n")], ["start", "b", "cd web\nls"], ["done", "b", "src"], ["text", "All good."]));
 	await s.ends();
 	w = await look(s);
+	const MORE = `[...${w.under(0)}.querySelectorAll("button")].at(-1)`;
+	const FOLDED = `${MORE}.getAttribute("aria-expanded")`;
 	for (const [form, viewport] of [["desktop", DESKTOP], ["narrow", { ...DESKTOP, width: 700 }], ["phone", PHONE]] as const) {
 		await w.browser.size(viewport);
 		await w.open(s.path);
@@ -128,13 +132,31 @@ it("11 steps: a long command is one line, whole when it's opened, also on a phon
 		const height = (nth: number) => w.browser.evaluate(`${w.line(nth)}.getBoundingClientRect().height`);
 		assert.equal(await height(0), await height(1));
 		assert.equal(await w.openStep(1), "cd web\nls\n\nsrc");
-		const seen = await w.openStep(0);
-		assert.ok(seen.startsWith(LONG) && seen.endsWith("40 ✓ src/checkout/totals.test.ts > totals > adds the tax of each country the shop sells to, and rounds it once at the end"), seen);
+		assert.deepEqual(parts(await w.openStep(0)), [LONG, ...output.slice(-12), "Show more"]);
+		assert.equal(await w.browser.evaluate(FOLDED), "false");
 		assert.equal(await w.browser.evaluate(`[...document.querySelectorAll("*")].filter((each) => ${w.under(0)}.contains(each) && each.scrollWidth > each.clientWidth + 1 && getComputedStyle(each).display !== "inline").length`), 0);
 		await w.browser.evaluate(`${w.line(0)}.scrollIntoView()`);
 		await w.shots(`11-long-opened-${form}`);
+		await w.browser.evaluate(`${MORE}.focus({ focusVisible: true })`);
+		await w.browser.enter();
+		assert.deepEqual(parts(await w.opened(0)), [LONG, ...output, "Show less"]);
+		assert.equal(await w.browser.evaluate(FOLDED), "true");
+		await w.browser.evaluate(`${MORE}.scrollIntoView({ block: "center" })`);
+		await w.shots(`11-long-all-${form}`);
+		await w.browser.enter();
+		assert.equal(parts(await w.opened(0)).length, 14);
 	}
 	assert.deepEqual(w.browser.errors, []);
+});
+
+it("11 steps: an output of 12 lines shows whole", async () => {
+	const s = await roam.session();
+	const output = [...Array(12).keys()].map((nth) => `line ${nth + 1}`).join("\n");
+	await s.send(play(["start", "a", "ls"], ["done", "a", `${output}\n`]));
+	await s.ends();
+	w = await look(s);
+	await w.draws(["Ran ls"]);
+	assert.equal(await w.openStep(0), output);
 });
 
 it("11 steps: a step opens and closes from the keyboard", async () => {

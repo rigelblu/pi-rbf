@@ -17,10 +17,10 @@ const inbox = (request = "") => `/at/w/${roam.home}/-/~inbox${request && `/${req
 const buttons = () => w.browser.evaluate(`[...document.querySelectorAll("button")].filter((each) => each.checkVisibility()).map((each) => each.innerText.trim()).filter((words) => words === "Allow" || words === "Decline")`) as Promise<string[]>;
 
 const answers = [
-	["6 allow", "Allow", "allow", "answered: Allow"],
-	["7 decline", "Decline", "deny", "Declined by"],
+	["6 allow", "Allow", "allow", "answered: Allow", "Ran npm test"],
+	["7 decline", "Decline", "deny", "Declined by", "Didn't run npm test"],
 ] as const;
-for (const [scenario, button, reply, words] of answers) {
+for (const [scenario, button, reply, words, row] of answers) {
 	for (const place of ["chat", "Inbox"]) {
 		it(`${scenario}: from the ${place}`, async () => {
 			const s = await roam.session();
@@ -35,9 +35,9 @@ for (const [scenario, button, reply, words] of answers) {
 			await w.shot(`${shot}-1-waiting`);
 			await w.press(button);
 			await s.ends();
-			assert.deepEqual(s.replies(), [reply]);
+			assert.deepEqual([s.replies(), s.got().length, await s.outcomes()], [[reply], 1, ["finished"]]);
 			if (place === "Inbox") await w.open(s.path);
-			await w.sees(words);
+			for (const seen of [words, row, "Carrying on."]) await w.sees(seen);
 			assert.deepEqual(await buttons(), []);
 			await w.shot(`${shot}-2-answered`);
 			assert.deepEqual(w.browser.errors, []);
@@ -117,7 +117,7 @@ it("8 stop: the card loses its buttons, live and after it's opened again", async
 		await w.shot(`8-stop-${seen}`);
 		await w.open(s.path);
 	}
-	assert.deepEqual(await s.cards(), []);
+	assert.equal(await roam.inbox(), 0);
 });
 
 const stops: [string, PlayStep[], number][] = [
@@ -140,7 +140,6 @@ for (const [name, steps, plugin] of stops) {
 	});
 }
 
-/** How often the page says it. */
 const count = async (words: string) => (await w.words()).split(words).length - 1;
 
 it("15 refused: the chat says why once, live and after it's opened again", async () => {

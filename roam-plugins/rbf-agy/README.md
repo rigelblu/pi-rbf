@@ -1,0 +1,95 @@
+---
+title: rbf-agy, AGY in Pi Roam
+---
+
+# 🔵⋯ AGY in Pi Roam
+
+This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. You pick a Gemini model and chat, and AGY does the work in the session's folder with its own tools.
+
+- You see each command AGY runs, with its output
+- When AGY asks before it runs something, you answer in the chat or in the Inbox
+- Only your own messages go to AGY. A picture, a command like `/goal`, and other people's messages are refused, and the chat says why
+
+It runs on a Mac, and only in sessions that work on that Mac.
+
+## 🟠⋯ Install
+
+1. Check that AGY works:
+
+   ```bash
+   /Users/tomhosiawa/.local/bin/agy models
+   ```
+
+   It prints a list of models. If it asks you to sign in, run `agy` in a terminal, sign in, and try again. If your AGY is somewhere else, first change `AGY_EXECUTABLE` in `extensions/lib/agy-native.ts`
+2. Install the plugin, from the `pi-rbf` folder:
+
+   ```bash
+   bash roam-plugins/rbf-agy/install.sh
+   ```
+
+   It copies the plugin to `~/.config/pi/plugins/rbf-agy/`. Each file's line starts with `ok`, and the last line starts with `Installed in`
+3. Open Roam. If it was open, press the gear, then **Plugins**, then **Apply**
+4. Add AGY once:
+   - **On a new Roam:** under *Pick a model provider*, press **All model providers**, then **AGY**, then **Continue**
+   - **On a Roam you already use:** go to **Home**, press **Models**, then **Add provider**, then **AGY**. Then look at **Session defaults** on that page: Roam may have picked an AGY model for new sessions
+
+**It works when** Roam shows how many models AGY has, and a message to one of them gets an answer. That message counts toward your AGY plan.
+
+## 🟠⋯ Choose whether AGY asks first
+
+AGY decides this itself, from `toolPermission` in `~/.gemini/antigravity-cli/settings.json`. AGY in Pi uses the same setting.
+
+- `request-review`: AGY asks, and you get a card with **Decline** and **Allow**
+- `always-proceed`: AGY runs everything without asking, and you never get a card
+
+## 🟠⋯ When it fails
+
+- **AGY isn't in the list** → press the gear, then **Plugins**. Under *Plugins not loaded* it says why `rbf.agy` didn't load
+- **AGY has no models** → press the gear, then **Model provider**, then **AGY**. It says why, for example that AGY isn't signed in. Fix that, then press **Refresh models** there
+- **A message wasn't sent** → the red line under it says why, and what to do
+- **The chat says that earlier AGY work has an unknown outcome** → AGY or Roam was cut off in the middle of a task. Check what changed and what still runs, then start a new session. This chat sends AGY nothing more, so no work is done twice
+- **Roam was updated and the plugin stopped loading** → take the plugin out, and use AGY in Pi meanwhile
+
+## 🟠⋯ After Roam or AGY updates
+
+```bash
+bash roam-plugins/rbf-agy/install.sh --check
+```
+
+It changes nothing. It names each installed file that differs from this repo, and says when your Roam or AGY isn't the version the plugin was last tested with. If only a version differs, run the tests (below).
+
+Last tested with Roam 1.10.0 (202612211633) and AGY 1.6.3.
+
+## 🟠⋯ Take it out
+
+```bash
+bash roam-plugins/rbf-agy/install.sh --remove
+```
+
+If Roam is open, press the gear, then **Plugins**, then **Apply**.
+
+- Your sessions stay, with AGY's text and steps. A step then reads `Used agy_step`
+- The plugin's own lines, such as why a message wasn't sent, are hidden until you put it back
+
+## 🟠⋯ Count your messages
+
+```bash
+bash roam-plugins/rbf-agy/count.sh 2026-12-14 2026-12-20
+```
+
+It prints how many messages you sent AGY on each of those days, in Roam and in Pi. It prints no message, and changes nothing. A `?` means that it couldn't look there, and it says why.
+
+## 🟠⋯ Work on the plugin
+
+```bash
+bash roam-plugins/rbf-agy/test.sh                    # every test, in about a minute and a half
+bash roam-plugins/rbf-agy/test.sh "1 first screen"   # the tests whose name starts so
+bash roam-plugins/rbf-agy/test.sh types              # the typecheck
+```
+
+The tests need Pi Roam in `/Applications`, this repo's packages (`bun install`), and Playwright's headless Chromium (`npx playwright install chromium-headless-shell`). They start a Roam of their own in a throwaway home folder, with a scripted AGY, so they never touch your sessions and never send the real AGY a message.
+
+- After the tests pass on a new Roam or AGY, change `TESTED_ROAM` or `TESTED_AGY` in `install.sh`, and the versions above
+- Three files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts` and `agy-native.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
+- `lib/agy-wire-log.ts` here is the plugin's own. It replaces Pi's file of the same name, which needs Pi
+- Roam's sessions store the names and fields in `contract.ts`. Changing one leaves older sessions with parts the plugin can't read

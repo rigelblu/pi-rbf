@@ -843,10 +843,12 @@ The implementation consists of twelve files:
 - `extensions/lib/question-form.ts` — the question form itself, shared with `rbf-question-form` (pi-19), which needs this file too
 - `extensions/lib/agy-history.ts` — bounded capture, validation and drawing of AGY's saved command steps
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
-- `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, and the sanitizer that cleans every piece of AGY text before it is drawn or saved
+- `extensions/lib/agy-native.ts` — the shared basics: the `agy` path, Pi's minimum version (1.4.0) and version parsing, the size and time limits the stop sequence and the provider use, the clean-stop result type, the sanitizer that cleans every piece of AGY text before it is drawn or saved, and the rules for reading AGY's permission requests
 - `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command, its output or an image
 - `extensions/lib/agy-subagents.ts` — the subagent list: what each `invoke_subagent` call AGY sends records, how its status settles, the list's text, and the footer label's mouse pointer
 - `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
+
+Pi Roam's AGY plugin runs copies of three of them: `agy-acp.ts`, `agy-acp-session.ts` and `agy-native.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
 
 ## 🟠⋯ Capabilities & Behavior
 

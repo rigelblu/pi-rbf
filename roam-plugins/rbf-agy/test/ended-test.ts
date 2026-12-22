@@ -143,6 +143,7 @@ it("27 stop then send: while text streams", async () => {
 	await s.ends(2);
 	assert.equal(s.got().length, 2);
 	assert.equal(s.calls("session/new").length, 1);
+	assert.equal((await s.rows()).at(-1), "text: Hello from ACP.");
 	assert.ok((await s.rows()).every((row) => !row.startsWith("line")));
 });
 

@@ -86,7 +86,7 @@ export async function tab(server: TestServer, { person, name }: PagePerson) {
 	return { browser, open: (path: string) => browser.open(`${origin}${path}`), close: () => (closed ??= browser.close()), ...hands(browser) };
 }
 
-export type Hands = ReturnType<typeof hands>;
+type Hands = ReturnType<typeof hands>;
 
 function hands(browser: Browser) {
 	const button = (words: string) => `[...document.querySelectorAll("button, a")].findLast((each) => each.checkVisibility() && each.innerText.trim().startsWith(${JSON.stringify(words)}))`;
@@ -102,7 +102,6 @@ function hands(browser: Browser) {
 			await new Promise((done) => setTimeout(done, 700));
 			await browser.screenshot(join(SHOTS, `${name}.png`));
 		},
-		/** The same moment in light and in dark. */
 		shots: async (name: string) => {
 			for (const scheme of ["dark", "light"] as const) {
 				await browser.colorScheme(scheme);

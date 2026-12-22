@@ -1,9 +1,10 @@
-import { CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
+import { Button, CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
 import { defineFacet, type MessageData, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	BuildIcon,
 	EditIcon,
 	ErrorLine,
+	ExpandLessIcon,
 	ExpandMoreIcon,
 	requestForm,
 	RowList,
@@ -65,7 +66,6 @@ class Safe extends Component<SafeProps, { readonly failed: boolean }> {
 	}
 }
 
-/** `Part`, or its `plain` words if it can't be drawn. */
 const safe =
 	<P extends object>(Part: ComponentType<P>, plain: (props: P) => readonly unknown[]) =>
 	(props: P) => (
@@ -95,6 +95,28 @@ const ICONS = { command: TerminalIcon, edit: EditIcon, tool: BuildIcon };
 const RAN = { command: "ran", edit: "edited", tool: undefined } as const;
 const STARTED = { command: "started", edit: "startedEditing", tool: "started" } as const;
 const VERBS = { ran: RAN, failed: RAN, no: { command: "didntRun", edit: "didntEdit", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
+
+const SHOWN_LINES = 12;
+
+/** The end of a long output, because that's where a command says what went wrong. */
+function Output({ output }: { readonly output: string }) {
+	const { t } = useMessages(messages);
+	const [open, setOpen] = useState(false);
+	const lines = output.replace(/\n$/, "").split("\n");
+	const long = lines.length > SHOWN_LINES;
+	return (
+		<>
+			<CodeSnippet className={styles.output} data-cut={long && !open ? "" : undefined}>
+				{(open ? lines : lines.slice(-SHOWN_LINES)).join("\n")}
+			</CodeSnippet>
+			{long ? (
+				<Button className={styles.more} hierarchy="tertiary" density="compact" iconEnd={open ? <ExpandLessIcon /> : <ExpandMoreIcon />} aria-expanded={open} onClick={() => setOpen(!open)}>
+					{t(open ? "showLess" : "showMore")}
+				</Button>
+			) : null}
+		</>
+	);
+}
 
 function StepRow({ call }: { readonly call: ItemCall }) {
 	const { t } = useMessages(messages);
@@ -131,7 +153,7 @@ function StepRow({ call }: { readonly call: ItemCall }) {
 			</Ticker.Root>
 			<Collapsible.Panel className={styles.opened}>
 				{cut ? <Text className={styles.quiet}>{code ? <InlineCode variant="plain">{what.whole}</InlineCode> : what.whole}</Text> : null}
-				{state === "ran" || failed ? <CodeSnippet className={styles.output}>{call.output}</CodeSnippet> : <Text className={styles.quiet}>{call.output}</Text>}
+				{state === "ran" || failed ? <Output output={call.output ?? ""} /> : <Text className={styles.quiet}>{call.output}</Text>}
 			</Collapsible.Panel>
 		</Collapsible.Root>
 	);

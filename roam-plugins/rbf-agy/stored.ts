@@ -9,7 +9,7 @@ import type { Not, Waiting } from "./waiting.ts";
 
 const PAGE = 100;
 
-export type Past = {
+type Past = {
 	readonly waiting: Waiting[];
 	/** AGY's last turn, or an earlier one that has no outcome. */
 	readonly last: { readonly turn: string; readonly state: TurnState | undefined; readonly reason: OutcomeReason | null } | undefined;
@@ -36,7 +36,6 @@ const asWaiting = (item: Exclude<InboxItem, { mode: "write" }>): Waiting => ({
 });
 
 export class Stored {
-	/** AGY's chat, once it's known. */
 	opened: { session: string; folder: string; at: EntryId } | undefined;
 	/** Messages that went or were refused from Roam's queue, with their entry once Roam has put them in the chat. */
 	readonly #queued = new Map<SubmissionId, EntryId | undefined>();

@@ -30,8 +30,10 @@ it("17 crash: Roam restarts between turns and in the middle of one", async () =>
 	assert.equal(new Set(between.calls("session/prompt").map(({ sessionId }) => sessionId)).size, 1);
 
 	await during.sees(`line: ${text("restarted")}`);
-	await during.send("carry on");
-	await during.sees(`line: ${text("unknownOutcome")}`);
+	for (const nth of [1, 2]) {
+		await during.send("carry on");
+		await during.sees(`line: ${text("unknownOutcome")}`, nth);
+	}
 	assert.deepEqual(during.got(), [long]);
 
 	await asked.sees(`line: ${text("restarted")}`);
