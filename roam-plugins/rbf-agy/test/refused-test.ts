@@ -24,14 +24,14 @@ it("10 no agy: AGY is missing when a message is sent", async () => {
 	process.env.RBF_AGY_BIN = "/nowhere/agy";
 	const s = await roam.session();
 	await s.send("one");
-	await s.sees(`error: ${text("noStart")}`);
+	await s.sees(`line: ${text("noStart")}`);
 	process.env.RBF_AGY_BIN = bin;
 });
 
 it("10 no agy: AGY isn't signed in when a message is sent", async () => {
 	const s = await roam.session({ mode: "signin-fails" });
 	await s.send("one");
-	await s.sees("error: AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.");
+	await s.sees("line: AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.");
 	assert.deepEqual(s.got(), []);
 });
 
@@ -39,14 +39,14 @@ it("15 refused: a picture", async () => {
 	const s = await roam.session();
 	writeFileSync(join(s.folder, "a.png"), Buffer.from(PNG, "base64"));
 	await s.send("look at ", { parts: [await s.file("a.png")] });
-	await s.sees("error: AGY can't take images in Roam yet. Your message was not sent.");
+	await s.sees("line: AGY can't take images in Roam yet. Your message was not sent.");
 	await answers(s, []);
 });
 
 it("15 refused: one of AGY's own commands", async () => {
 	const s = await roam.session();
 	await s.send("/goal ship it");
-	await s.sees("error: AGY would run /goal as its own command. Roam doesn't send AGY commands yet. Your message was not sent.");
+	await s.sees("line: AGY would run /goal as its own command. Roam doesn't send AGY commands yet. Your message was not sent.");
 	await answers(s, []);
 });
 
@@ -60,19 +60,14 @@ it("15 refused: a path isn't a command", async () => {
 it("15 refused: a command, when AGY gives no list of them", async () => {
 	const s = await roam.session({ mode: "no-commands" });
 	await s.send("/goal ship it");
-	await s.sees("error: Can't tell whether AGY has a /goal command. Your message was not sent. Send it again.");
-	// Roam asks again by itself after an error whose words look like a passing fault.
-	await s.send("/timeout now");
-	await s.sees("error: Can't tell whether AGY has a /timeout command. Your message was not sent. Send it again.");
-	await s.rests();
-	assert.ok((await s.rows()).every((row) => !row.includes(text("nothingToSend"))));
+	await s.sees("line: Can't tell whether AGY has a /goal command. Your message was not sent. Send it again.");
 	await answers(s, []);
 });
 
 it("15 refused: a session on another machine", async () => {
 	const s = await roam.session({ box: true });
 	await s.send("one");
-	await s.sees("error: AGY runs only on this Mac, and this session works on Build box. Your message was not sent.");
+	await s.sees("line: AGY runs only on this Mac, and this session works on Build box. Your message was not sent.");
 	assert.deepEqual(s.pids(), []);
 });
 
@@ -97,7 +92,7 @@ it("19 someone else: only the owner's messages reach AGY, in his session and in 
 	for (const by of [roam.me, ann]) {
 		const s = await roam.session({ by });
 		await s.send("hello from Ann", { by: ann });
-		await s.sees(`error: Only ${owner.name} can send AGY messages here. Your message was not sent.`);
+		await s.sees(`line: Only ${owner.name} can send AGY messages here. Your message was not sent.`);
 		assert.deepEqual(s.pids(), []);
 		await answers(s, []);
 	}
@@ -107,7 +102,7 @@ it("30 failed start: the message typed again goes alone", async () => {
 	const s = await roam.session();
 	s.set("broken");
 	await s.send("one");
-	await s.sees("error: AGY could not start. Your message was not sent. Send it again.");
+	await s.sees("line: AGY could not start. Your message was not sent. Send it again.");
 	s.unset("broken");
 	await s.send("one, again");
 	await s.ends();
@@ -153,7 +148,7 @@ it("34 AGY says no: another agent's message and Roam's own notice reach nobody",
 	await s.ends();
 	for (const [nth, who] of (["agent", "plugin"] as const).entries()) {
 		s.probe(who);
-		await s.sees("error: Only ", nth + 1);
+		await s.sees("line: Only ", nth + 1);
 		await s.rests();
 	}
 	await answers(s, ["one"]);

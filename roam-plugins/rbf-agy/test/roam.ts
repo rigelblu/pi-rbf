@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type Ctx, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, type Reference } from "@earendil-works/pi-roam/v1";
 import type { ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { DESKTOP, type OpenedPage, openPage, owner, SHOTS, TEST_MODEL_PROVIDER, type TestServer } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, type OpenedPage, openPage, owner, type PagePerson, SHOTS, TEST_MODEL_PROVIDER, type TestServer } from "@earendil-works/pi-roam/v1/testing";
 import { Agy } from "../contract.ts";
 
 export { context };
@@ -55,14 +55,14 @@ export async function withAgy<T>(server: TestServer, use: (agy: Reference<typeof
 
 export const namesOf = (rows: readonly ModelInfo[]) => rows.map(({ name }) => name);
 
-export async function page(before?: (server: TestServer) => Promise<unknown>): Promise<OpenedPage & Hands> {
+export async function page(before?: (server: TestServer) => Promise<PagePerson | void>): Promise<OpenedPage & Hands> {
 	const opened = await openPage(
 		{
 			plugins: [PLUGIN, TEST_MODEL_PROVIDER],
 			viewport: DESKTOP,
 			as: async (server) => {
-				await before?.(server);
-				return owner(server, context);
+				const who = await before?.(server);
+				return who ?? owner(server, context);
 			},
 		},
 		context,

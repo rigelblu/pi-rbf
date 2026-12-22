@@ -1038,7 +1038,7 @@ module.exports = function run(cfg) {
 				case "exit-idle": { chunk("Hello"); nextCount(sid); end(); while (!fs.existsSync(cfg.release)) await sleep(10); process.exit(2); return; }
 				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
-				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
+				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
 				case "play": {
 					const calls = {};
 					for (const [what, a, b] of JSON.parse(text.slice("[play]".length))) {
@@ -1048,6 +1048,7 @@ module.exports = function run(cfg) {
 						else if (what === "think") notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: a } });
 						else if (what === "wait") await sleep(a);
 						else if (what === "end") end(a);
+						else if (what === "ask") record({ permissionReply: await ask(`play-${a}`, "session/request_permission", { ...fixture.permissionParams, sessionId: sid, toolCall: { toolCallId: a, status: "pending", ...calls[a], ...b } }) });
 						else if (what === "done" || what === "fail") call({ sessionUpdate: "tool_call_update", rawOutput: { output: b } }, what === "done" ? "completed" : "failed");
 						else {
 							calls[a] = what === "start" ? { name: "run_command", kind: "execute", title: b, rawInput: { CommandLine: b } } : what === "edit" ? { name: "write_to_file", kind: "edit", title: `Edit ${b}`, rawInput: { TargetFile: b } } : { name: "other_tool", kind: "other", title: b };

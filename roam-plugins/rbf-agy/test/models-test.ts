@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, it } from "node:test";
 import { until } from "@earendil-works/pi-roam/v1";
 import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
@@ -8,6 +12,7 @@ import { Agy } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { listModels, parseModels } from "../models.ts";
 import { context, LISTS, MISSING, namesOf, PLUGIN, REAL_LIST, type Script, scriptedAgy, SIGNED_OUT, withAgy } from "./roam.ts";
+import { agyInFolders } from "./sessions.ts";
 
 let server: TestServer | undefined;
 const roam = async () => (server = await testServer({ plugins: [PLUGIN] }, context));
@@ -127,4 +132,15 @@ it("20 roam's own: cache warming is off and stays off", async () => {
 		assert.equal(agy.promptCache.value.warm, false);
 		await assert.rejects(agy.setPromptCache!({ warm: true }, ctx));
 	});
+});
+
+it("the filter in front of the real AGY ends it before a prompt gets through", async () => {
+	const folder = mkdtempSync(join(tmpdir(), "filter-"));
+	const filter = spawn(process.execPath, [join(PLUGIN, "test/no-prompt.cjs"), agyInFolders(), folder], { cwd: folder });
+	const calls = ["initialize", "session/prompt", "initialize"].map((method, id) => JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+	filter.stdin.end(`${calls.join("\n")}\n`);
+	await once(filter, "exit");
+	assert.deepEqual(readFileSync(join(folder, "real.log"), "utf8").split("\n").slice(1), ["initialize", "blocked session/prompt", ""]);
+	const got = existsSync(join(folder, "agy.jsonl")) ? readFileSync(join(folder, "agy.jsonl"), "utf8") : "";
+	assert.doesNotMatch(got, /session\/prompt/);
 });

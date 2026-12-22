@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT, type Context, contribute, defineFacet, obj, opt, str, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, contribute, defineFacet, obj, opt, type PersonId, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
 	type Api,
@@ -12,20 +12,31 @@ import {
 	hook,
 	type Model,
 	type Provider,
+	RequestSettled,
 	type SimpleStreamOptions,
+	type TaskId,
 	type TranscriptContext,
 	WorkerBusy,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { AGY_API, AGY_TYPE, Agy, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
+import { AGY_API, AGY_TYPE, Agy, Approval, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
-import { type Answer, Chat, CUT_OFF, type Roam, STEP_ID, Stopped } from "./turn.ts";
+import { type Answer, type Card, type CardAnswer, Chat, CUT_OFF, type Roam, STEP_ID, Stopped } from "./turn.ts";
 
 const TURN_MARK = "rbfAgyRequest";
 
-const stepTool = (chats: Map<ConversationId, Chat>) =>
+const ANSWERS: Record<string, CardAnswer> = { resolved: "yes", declined: "no", expired: "late" };
+
+type Desk = {
+	raise(card: Card, to: string, call: { readonly conversationId: ConversationId; readonly callId: string; readonly taskId: TaskId }): Promise<RequestId>;
+	withdraw(request: RequestId): Promise<void>;
+	/** Cards a worker left open when it died. */
+	withdrawOld(): Promise<void>;
+};
+
+const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 	defineTool({
 		name: STEP_TOOL,
 		direct: true,
@@ -37,7 +48,18 @@ const stepTool = (chats: Map<ConversationId, Chat>) =>
 		// turn.ts cuts the output, and says how much is left out.
 		outputLimits: { maxBytes: 1024 * 1024, maxLines: 1_000_000 },
 		execute: async (_args, api, context) => {
-			const end = (await chats.get(api.conversationId)?.step(api.callId, context.abortSignal)) ?? (api.callId.startsWith(STEP_ID) ? CUT_OFF : undefined);
+			let end = await chats.get(api.conversationId)?.step(api.callId, context.abortSignal, {
+				raise: (card, to) => desk.raise(card, to, api),
+				answer: async (request) => {
+					const settled = await api.readSignal(RequestSettled, request, context);
+					return settled?.kind === "value" ? (ANSWERS[settled.value.status] ?? "closed") : undefined;
+				},
+				withdraw: desk.withdraw,
+			});
+			if (end === undefined && api.callId.startsWith(STEP_ID)) {
+				await desk.withdrawOld();
+				end = CUT_OFF;
+			}
 			if (end === undefined) return { isError: true, output: [{ type: "text", text: "This tool runs nothing. Only AGY uses it." }] };
 			return { output: [{ type: "text", text: end.output }], details: { state: end.state } };
 		},
@@ -47,11 +69,30 @@ export default defineFacet((host, self) => {
 	const chats = new Map<ConversationId, Chat>();
 	const calls = new Map<string, { id: ConversationId; context: Context }>();
 	let roam: Roam | undefined;
+	let session: SessionId | undefined;
+	let old: Promise<void> | undefined;
+	const failed = (error: unknown) => reportError("rbf.agy: withdrawing a request", error, BACKGROUND_CONTEXT);
+	const desk: Desk = {
+		// Not Roam's `raiseAsAgents`: a Stop would cut it off, and leave a card nobody withdraws.
+		raise: async ({ kind, what, more, why }, to, { conversationId, callId, taskId }) => {
+			await desk.withdrawOld();
+			const origin = { conversation: String(conversationId), toolCall: callId };
+			const request = { type: Approval.name, input: { kind, what, more }, why, to: [to as PersonId], origin, invocation: String(taskId) };
+			return roam!.asWorker(async (ctx) => (await (await ctx.get(SessionRequestWrites, { session: session! })).raise(request, ctx)).request);
+		},
+		withdraw: (request) => roam!.asWorker(async (ctx) => void (await (await ctx.get(SessionRequestWrites, { session: session! })).withdraw({ request }, ctx))).catch(failed),
+		withdrawOld: () =>
+			(old ??= roam!
+				.asWorker(async (ctx) => (await (await ctx.get(SessionRequests, { session: session! })).page({ closed: false, limit: 100 }, ctx)).rows)
+				.then((rows) => Promise.all(rows.filter(({ type }) => type === Approval.name).map(({ request }) => desk.withdraw(request))))
+				.then(() => {}, failed)),
+	};
 
 	contribute(host, agyPlugin.id("turns"), (object) => {
 		const harness = object.registry(SessionHarness);
 		const held = object.registry(HeldThings);
-		const worker = object.registry(WorkerRuntime).value.host;
+		const { host: worker, session: here } = object.registry(WorkerRuntime).value;
+		session = here;
 		const busy = object.writable(0);
 		object.contribute(WorkerBusy, busy);
 		roam = {
@@ -118,7 +159,7 @@ export default defineFacet((host, self) => {
 	self.contribute(HarnessPlugins, [
 		defineExtension({
 			name: agyPlugin.id("steps"),
-			tools: [stepTool(chats)],
+			tools: [stepTool(chats, desk)],
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest: async (_request, api, context) => {

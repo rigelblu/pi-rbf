@@ -2,7 +2,7 @@
 import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, Request, type RequestId, RequestInbox, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
@@ -22,7 +22,8 @@ type Pick = { readonly provider: ProviderId; readonly model: string; readonly ef
 export const text = messages.in(undefined);
 /** One transparent pixel. */
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-export const play = (...steps: readonly (readonly [string, ...(string | number)[]])[]) => `[play] ${JSON.stringify(steps)}`;
+export type PlayStep = readonly [string, ...(string | number)[]];
+export const play = (...steps: readonly PlayStep[]) => `[play] ${JSON.stringify(steps)}`;
 export const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** Tries for 15 s, then fails with `what` and what it saw last. */
@@ -83,14 +84,24 @@ export class Roam {
 		this.server = server;
 	}
 
-	static async start(options: { readonly idleMs?: number; readonly script?: readonly string[] } = {}): Promise<Roam> {
+	/** `approvalMs` goes into a copy of the plugin, so the installed one has no way to change it. */
+	static async start({ approvalMs, script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly approvalMs?: number } = {}): Promise<Roam> {
 		process.env.RBF_AGY_BIN = agyInFolders();
 		process.env.RBF_AGY_PROBE = mkdtempSync(join(tmpdir(), "probes-"));
 		// Roam takes no plugin that lies inside another.
-		const probe = join(mkdtempSync(join(tmpdir(), "plugin-")), "probe");
+		const folder = mkdtempSync(join(tmpdir(), "plugin-"));
+		const probe = join(folder, "probe");
 		cpSync(join(PLUGIN, "test/probe"), probe, { recursive: true });
-		const { script = ["Other here."], ...rest } = options;
-		return Roam.in(await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
+		let agy = PLUGIN;
+		if (approvalMs !== undefined) {
+			agy = join(folder, "rbf-agy");
+			cpSync(PLUGIN, agy, { recursive: true, filter: (file) => file !== join(PLUGIN, "test") });
+			const contract = join(agy, "contract.ts");
+			const changed = readFileSync(contract, "utf8").replace("APPROVAL_MS = 15 * 60_000;", `APPROVAL_MS = ${approvalMs};`);
+			if (!changed.includes(`APPROVAL_MS = ${approvalMs};`)) throw new Error("contract.ts has no APPROVAL_MS to change");
+			writeFileSync(contract, changed);
+		}
+		return Roam.in(await testServer({ plugins: [agy, TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
 	}
 
 	static async in(server: TestServer, script: readonly string[] = ["Other here."]): Promise<Roam> {
@@ -122,6 +133,8 @@ export class Roam {
 
 	/** Someone else, let in by an invite to `Pi`. */
 	guest = (name: string) => person(this.server, { name, in: [this.home] }, context);
+
+	inbox = (who = this.me) => this.as(who, async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx));
 
 	/** A session on AGY, in a project with its own folder. */
 	async session({ mode = "", effort = "low", other = false, box = false, by: who = this.me }: { mode?: string; effort?: ModelThinkingLevel; other?: boolean; box?: boolean; by?: Person } = {}): Promise<Session> {
@@ -188,6 +201,27 @@ export class Session {
 
 	stop = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "stop")!.abort(ctx)));
 
+	/** The card a step waits on. */
+	card = () =>
+		eventually("a card waits for an answer", () => this.cards(), (cards) => cards.length > 0).then((cards) => cards[0]!);
+	cards = () =>
+		this.roam.as(this.roam.me, async (ctx) => {
+			const { rows } = await (await ctx.get(RequestInbox, {})).actionablePage({ limit: 100 }, ctx);
+			return rows.filter(({ conversation }) => conversation?.session === this.id);
+		});
+	read = (request: RequestId, who = this.roam.me) => this.roam.as(who, async (ctx) => withTicks(await ctx.get(Request, { request }), "view")!.read({}, ctx));
+	answer = async (request: RequestId, allow: boolean, who = this.roam.me) =>
+		this.roam.as(who, async (ctx) => {
+			const card = withTicks(await ctx.get(Request, { request }), "respond")!;
+			await (allow ? card.answer({ answer: {} }, ctx) : card.decline({}, ctx));
+		});
+	/** What AGY heard, in order: `allow`, `deny` or `cancelled`. */
+	replies = () =>
+		this.#log().flatMap((row) => {
+			const { outcome } = (row.permissionReply as { outcome?: { outcome: string; optionId?: string } } | undefined) ?? {};
+			return outcome === undefined ? [] : [outcome.optionId ?? outcome.outcome];
+		});
+
 	pick = ({ provider, model, effort = "off" }: Pick) =>
 		this.roam.as(this.roam.me, async (ctx) => {
 			const { agent, conversation } = await this.#main(ctx);
@@ -221,7 +255,7 @@ export class Session {
 		await this.rests();
 	};
 
-	#log(): { in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; result?: unknown } }[] {
+	#log(): { permissionReply?: unknown; in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; result?: unknown } }[] {
 		const file = join(this.folder, "agy.jsonl");
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 	}
@@ -245,7 +279,7 @@ export class Session {
 
 function rowsOf(entry: EntryRecord): string[] {
 	if (LineEntry.is(entry)) return [`line: ${text(entry.data.reason)}`];
-	if (RefusedEntry.is(entry)) return entry.data.drawn ? [`line: ${text.render(refusal(entry.data))}`] : [];
+	if (RefusedEntry.is(entry)) return [`line: ${text.render(refusal(entry.data))}`];
 	const message = entry.model?.[0];
 	if (message?.role === "user") {
 		const parts = typeof message.content === "string" ? [message.content] : message.content.map((part) => (part.type === "text" ? part.text : `<${part.type}>`));
