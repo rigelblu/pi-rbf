@@ -41,10 +41,13 @@ export type RefusalReason =
 
 // Tom's sessions store these names and fields. Changing one orphans what is already there.
 export const ChatEntry = agyPlugin.entry<{ session: string; folder: string }>("chat");
-export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; model: string; effort: string | null }>("sent");
+/** `messages` are entries of the chat. `submissions` were still in Roam's queue, and got their entry later or never. `own`: AGY started this work by itself. */
+export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; submissions: number[]; model: string; effort: string | null; own: boolean }>("sent");
 export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null }>("outcome");
-export const LineEntry = agyPlugin.entry<{ turn: string; reason: LineReason }>("line");
-export const RefusedEntry = agyPlugin.entry<{ messages: number[]; reason: RefusalReason; about: string[] }>("refused");
+/** `heard`: AGY already had a message that Stop gave back to Tom. */
+export const LineEntry = agyPlugin.entry<{ turn: string; reason: LineReason; heard: boolean }>("line");
+export const RefusedEntry = agyPlugin.entry<{ messages: number[]; submissions: number[]; reason: RefusalReason; about: string[] }>("refused");
+export const WakeEntry = agyPlugin.entry<Record<string, never>>("wake");
 
 /** turn.ts says this number in a step's words. */
 const APPROVAL_MS = 15 * 60_000;

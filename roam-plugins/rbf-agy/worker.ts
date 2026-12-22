@@ -21,9 +21,10 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
+import { type Answer, Chat, type Roam, Stopped } from "./chat.ts";
 import { AGY_API, AGY_TYPE, Agy, Approval, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
-import { type Answer, type Card, type CardAnswer, Chat, CUT_OFF, type Roam, STEP_ID, Stopped } from "./turn.ts";
+import { type Card, type CardAnswer, CUT_OFF, STEP_ID } from "./turn.ts";
 
 const TURN_MARK = "rbfAgyRequest";
 
@@ -48,7 +49,7 @@ const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 		// turn.ts cuts the output, and says how much is left out.
 		outputLimits: { maxBytes: 1024 * 1024, maxLines: 1_000_000 },
 		execute: async (_args, api, context) => {
-			let end = await chats.get(api.conversationId)?.step(api.callId, context.abortSignal, {
+			const shown = await chats.get(api.conversationId)?.step(api.callId, context.abortSignal, {
 				raise: (card, to) => desk.raise(card, to, api),
 				answer: async (request) => {
 					const settled = await api.readSignal(RequestSettled, request, context);
@@ -56,18 +57,19 @@ const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 				},
 				withdraw: desk.withdraw,
 			});
+			let end = shown;
 			if (end === undefined && api.callId.startsWith(STEP_ID)) {
 				await desk.withdrawOld();
 				end = CUT_OFF;
 			}
 			if (end === undefined) return { isError: true, output: [{ type: "text", text: "This tool runs nothing. Only AGY uses it." }] };
-			return { output: [{ type: "text", text: end.output }], details: { state: end.state } };
+			return { output: [{ type: "text", text: end.output }], details: { state: end.state }, ...(shown?.endsRun ? { control: { terminate: true } } : {}) };
 		},
 	});
 
 export default defineFacet((host, self) => {
 	const chats = new Map<ConversationId, Chat>();
-	const calls = new Map<string, { id: ConversationId; context: Context }>();
+	const calls = new Map<string, { id: ConversationId; provider: string; context: Context }>();
 	let roam: Roam | undefined;
 	let session: SessionId | undefined;
 	let old: Promise<void> | undefined;
@@ -94,11 +96,14 @@ export default defineFacet((host, self) => {
 		const { host: worker, session: here } = object.registry(WorkerRuntime).value;
 		session = here;
 		const busy = object.writable(0);
+		let closing = false;
 		object.contribute(WorkerBusy, busy);
 		roam = {
 			harness: () => harness.value,
 			asWorker: (run) => worker.root(run, BACKGROUND_CONTEXT),
-			busy: (turns) => busy.set(busy.value + turns),
+			busy: () => {
+				if (!closing) busy.set([...chats.values()].filter((chat) => chat.busy).length);
+			},
 			machineName: ({ machine }) => {
 				const thing = [...(held.value?.things.values() ?? [])].flat().find((each) => each.thing === machine && each.implements === Machine.name);
 				return (thing as InterfaceHeld<typeof Machine> | undefined)?.ref.name.value;
@@ -106,7 +111,11 @@ export default defineFacet((host, self) => {
 		};
 		object.open(
 			async () => chats,
-			async () => void (await Promise.all([...chats.values()].map((chat) => chat.end()))),
+			async () => {
+				// From here on, setting `busy` throws.
+				closing = true;
+				await Promise.all([...chats.values()].map((chat) => chat.end()));
+			},
 		);
 	});
 
@@ -120,12 +129,13 @@ export default defineFacet((host, self) => {
 		const call = calls.get(mark);
 		calls.delete(mark);
 		if (call === undefined || roam === undefined) throw new Error("AGY answers only messages typed in a session.");
-		const { id, context } = call;
+		const { id, provider, context } = call;
 		const chat = chats.get(id) ?? new Chat(id, roam);
 		chats.set(id, chat);
 		await chat.answer(
 			{
 				context,
+				provider,
 				model,
 				effort: options?.reasoning,
 				signal: options?.signal,
@@ -162,14 +172,14 @@ export default defineFacet((host, self) => {
 			tools: [stepTool(chats, desk)],
 			hooks: [
 				hook(GenerationTask, {
-					beforeRequest: async (_request, api, context) => {
-						const chat = chats.get(api.conversationId);
-						if (chat !== undefined && !(await isAgy(api, context))) await chat.leave();
+					beforeRequest: async (_request, { conversationId }) => {
+						const chat = chats.get(conversationId);
+						if (await chat?.switched()) await chat!.leave();
 						return undefined;
 					},
-					beforeProviderRequest: ({ payload }, api, context) => {
+					beforeProviderRequest: async ({ payload }, api, context) => {
 						const mark = (payload as { [TURN_MARK]?: unknown } | undefined)?.[TURN_MARK];
-						if (typeof mark === "string") calls.set(mark, { id: api.conversationId, context });
+						if (typeof mark === "string") calls.set(mark, { id: api.conversationId, provider: (await api.agent(context)).model?.provider ?? "", context });
 						return undefined;
 					},
 					onRunEnd: (_end, { conversationId }) => chats.get(conversationId)?.runEnded(),

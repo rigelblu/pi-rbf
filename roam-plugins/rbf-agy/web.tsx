@@ -3,8 +3,8 @@ import { defineFacet, type Static, Translations } from "@earendil-works/pi-roam/
 import { ErrorLine, requestForm, RowList, TerminalIcon, type ThingSettingsProps, thingPage, useAction, useMessageText } from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
 import { entryRenderer } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Agy, Approval, LineEntry, RefusedEntry } from "./contract.ts";
-import { messages, refusal } from "./messages.ts";
+import { Agy, Approval, LineEntry, RefusedEntry, WakeEntry } from "./contract.ts";
+import { line, messages, refusal } from "./messages.ts";
 
 const SETTINGS_READ = ["info", "models", "modelsRefreshedAt"] as const;
 
@@ -77,7 +77,10 @@ export default defineFacet((_host, self) => {
 		settings: { component: Settings, read: SETTINGS_READ },
 	});
 	entryRenderer(self, LineEntry, function Line({ entry }) {
-		return <Text>{useMessageText()(messages.message(entry.data.reason))}</Text>;
+		return <Text>{useMessageText()(line(entry.data))}</Text>;
+	});
+	entryRenderer(self, WakeEntry, function Wake() {
+		return <Text>{useMessageText()(messages.message("wake"))}</Text>;
 	});
 	entryRenderer(self, RefusedEntry, function Refused({ entry: { data } }) {
 		return (

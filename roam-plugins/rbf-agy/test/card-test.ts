@@ -164,3 +164,57 @@ it("15 refused: the chat says why once, live and after it's opened again", async
 	await w.shot("15-refused-inbox");
 	assert.deepEqual(w.browser.errors, []);
 });
+
+it("15 refused: while AGY works the reason shows at once, and the message waits below it", async () => {
+	const s = await roam.session();
+	await s.send(play(["start", "a", "make"], ["wait", 5_000], ["done", "a", "built"], ["text", "Built."]));
+	await s.sees("step: make");
+	await w.open(s.path);
+	await s.send("/goal ship it");
+	await w.sees(text("command", "goal"));
+	await w.sees("Queued");
+	await w.shot("15-refused-while-working-1-queued");
+	await w.sees("Built.");
+	await s.ends();
+	// For a moment Roam draws a message both as queued and in the chat.
+	await w.shot("15-refused-while-working-2-over");
+	assert.equal(await count("/goal ship it"), 1);
+	const words = await w.words();
+	assert.ok(words.indexOf(text("command", "goal")) < words.indexOf("/goal ship it"));
+	assert.deepEqual(w.browser.errors, []);
+});
+
+it("24 works by itself: the page says so, and its card can be answered", async () => {
+	const s = await roam.session();
+	await w.open(s.path);
+	await s.send(play(["text", "Done."], ["end", "end_turn"], ["wait", 300], ["start", "a", "npm test"], ["ask", "a"], ["done", "a", "42 passed"], ["text", "All passed."]));
+	await w.sees(text("wake"));
+	await w.sees("Allow");
+	await w.shot("24-works-by-itself-1-card");
+	await w.press("Allow");
+	await s.ends(2);
+	await w.sees("All passed.");
+	for (const seen of ["live", "reopened"]) {
+		assert.equal(await count(text("wake")), 1);
+		await w.shot(`24-works-by-itself-2-${seen}`);
+		await w.open(s.path);
+		await w.sees("All passed.");
+	}
+	assert.deepEqual(w.browser.errors, []);
+});
+
+it("27 stop then send: the page after AGY already got the waiting message", async () => {
+	const s = await roam.session();
+	await s.send(play(["start", "a", "make"], ["wait", 9_000]));
+	await s.sees("step: make");
+	await w.open(s.path);
+	await s.send("use pnpm");
+	await s.gets("use pnpm");
+	await w.sees("use pnpm");
+	await w.shot("27-already-had-it-1-sent");
+	await s.stop();
+	await w.sees(text("stopHeard"));
+	await w.shot("27-already-had-it-2-stopped");
+	assert.equal(await count("\nStopped"), 0);
+	assert.deepEqual(w.browser.errors, []);
+});

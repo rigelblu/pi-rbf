@@ -1,0 +1,459 @@
+// AGY in one Roam conversation. Its turn outlives Roam's requests: each of AGY's steps ends one answer, and Roam asks again.
+import { BACKGROUND_CONTEXT, type Context, type Ctx, type PiRoamPrincipal, type RequestId, reportError } from "@earendil-works/pi-roam/v1";
+import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
+import type { Api, ConversationId, EntryId, ExecutionEnv, Model } from "@earendil-works/pi-roam/v1/worker";
+import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { ChatEntry, LineEntry, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
+import { AcpRpcError } from "./lib/agy-acp.ts";
+import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
+import { parsePermissionRequest } from "./lib/agy-native.ts";
+import { messages } from "./messages.ts";
+import { agyBinary } from "./models.ts";
+import { log, Stored } from "./stored.ts";
+import { Ask, type Cards, CUT_OFF, callOf, cardOf, endOf, type StepCall, type StepEnd, Turn } from "./turn.ts";
+import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
+
+/** After AGY has gone on for this long, a step stops waiting for its command. */
+const LET_GO_MS = 700;
+/** How long AGY has to confirm a stop. */
+const STOP_GRACE_MS = 3_000;
+/** Keep this above STOP_GRACE_MS: a message sent right after Stop waits here for the stop to be confirmed. */
+const ENDING_MS = 4_000;
+const POLL_MS = 50;
+/** How often a step looks whether Tom picked another provider's model. */
+const LOOK_MS = 200;
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** What Roam lets the plugin do in this session's worker. */
+export type Roam = {
+	harness(): OpenHarness | undefined;
+	asWorker<T>(run: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T>;
+	machineName(location: Location): string | undefined;
+	/** Roam keeps the worker while any chat is busy. Call it when that may have changed. */
+	busy(): void;
+};
+export type Request = {
+	/** The conversation's choice of provider, which isn't `model.provider`. */
+	readonly provider: string;
+	readonly model: Model<Api>;
+	readonly effort: string | undefined;
+	readonly owner: Owner;
+	readonly signal: AbortSignal | undefined;
+	/** The step calls whose results this request brings. */
+	readonly results: readonly string[];
+	readonly context: Context;
+};
+export type Answer = {
+	text(delta: string): void;
+	thinking(delta: string): void;
+	step(id: string, call: StepCall): void;
+	done(): void;
+};
+/** Roam's run was stopped, and the answer ends the way Roam's own do. */
+export class Stopped extends Error {}
+
+export class Chat {
+	readonly #stored: Stored;
+	#agy: AcpOwner | undefined;
+	#turn: Turn | undefined;
+	/** The provider Roam asked last. */
+	#provider = "";
+	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
+	readonly #running = new Map<string, StepCall>();
+
+	constructor(
+		readonly id: ConversationId,
+		readonly roam: Roam,
+	) {
+		this.#stored = new Stored(id, roam);
+	}
+
+	get #live(): boolean {
+		return this.#turn !== undefined && this.#turn.state === undefined;
+	}
+
+	get busy(): boolean {
+		return this.#live || this.#running.size > 0;
+	}
+
+	/** Answers one request: with a new message for AGY, or with what the running turn shows next. */
+	async answer(request: Request, answer: Answer): Promise<void> {
+		this.#stored.runBegan();
+		this.#provider = request.provider;
+		const running = this.#turn;
+		const goesOn = running?.step !== undefined && request.results.includes(running.step.id) && !running.abort.signal.aborted;
+		if (goesOn) running.placed = (await this.roam.asWorker((ctx) => this.#stored.past(request.model.provider, ctx))).waiting;
+		let turn = goesOn ? running : await this.#begin(request, false);
+		let began = false;
+		while (turn !== undefined) {
+			while (turn.placed.length > 0 && turn.shown.length === 0 && turn.state === undefined && request.signal?.aborted !== true) {
+				await this.#handOver(turn, turn.placed);
+				await sleep(POLL_MS);
+			}
+			const shown = await turn.next(request.signal);
+			if (shown === undefined) {
+				// Roam marks an answer that has begun as stopped.
+				if (began) this.#stored.saysStopped(turn.id);
+				turn.stop("stop");
+				await turn.ended;
+				throw new Stopped();
+			}
+			began ||= !("over" in shown);
+			if ("text" in shown) answer.text(shown.text);
+			else if ("thinking" in shown) answer.thinking(shown.thinking);
+			else if ("step" in shown) {
+				turn.step = shown.step;
+				return answer.step(shown.step.id, shown.step.call);
+			} else turn = await this.#begin(request, true);
+		}
+		answer.done();
+	}
+
+	/**
+	 * Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes. It runs nothing: AGY does.
+	 * `endsRun`: Tom picked another provider's model, which must not go on with AGY's task.
+	 */
+	async step(call: string, signal: AbortSignal | undefined, cards: Cards): Promise<(StepEnd & { readonly endsRun?: true }) | undefined> {
+		const turn = this.#turn;
+		const step = turn?.step;
+		if (turn === undefined || step === undefined || step.id !== call) return undefined;
+		let movedOn: number | undefined;
+		let looked = 0;
+		let card: RequestId | undefined;
+		try {
+			for (;;) {
+				if (signal?.aborted) {
+					turn.stop("stop");
+					throw new Stopped();
+				}
+				const waits = step.ask !== undefined && step.ask.answered === undefined;
+				if (waits || turn.shown.length === 0) movedOn = undefined;
+				else movedOn ??= Date.now();
+				const left = movedOn !== undefined && Date.now() - movedOn > LET_GO_MS;
+				const cut = turn.state === "unknown" || step.ask?.answered === "closed";
+				const end: StepEnd | undefined = step.end ?? (cut ? CUT_OFF : left ? { state: "left", output: "Still running. AGY carried on." } : undefined);
+				if (end !== undefined || Date.now() - looked > LOOK_MS) {
+					looked = Date.now();
+					if (await this.switched()) {
+						turn.stop("switched");
+						await turn.ended;
+						return { ...(step.end ?? CUT_OFF), endsRun: true };
+					}
+				}
+				if (end !== undefined) {
+					if (end.state === "left") step.left = true;
+					// It can have ended while the plugin looked at the model.
+					return step.end ?? end;
+				}
+				if (waits) {
+					card ??= await cards.raise(step.ask!.card, turn.owner.id);
+					const answer = await cards.answer(card);
+					if (answer !== undefined) turn.settle(step, answer);
+				} else await this.#handOver(turn, [...turn.placed, ...(await this.#stored.waiting())]);
+				await sleep(POLL_MS);
+			}
+		} catch (error) {
+			if (signal?.aborted) turn.stop("stop");
+			if (signal?.aborted || step.ask === undefined) throw error;
+			reportError("rbf.agy: asking for permission", error, BACKGROUND_CONTEXT);
+			turn.settle(step, "unreadable");
+			return step.end;
+		} finally {
+			if (card !== undefined && (step.ask!.answered === "closed" || step.ask!.answered === "unreadable")) await cards.withdraw(card);
+		}
+	}
+
+	runEnded() {
+		if (this.#live) this.#turn!.stop("stop");
+		this.#stored.runEnded();
+	}
+
+	/** Whether Tom picked another provider's model. */
+	switched(): Promise<boolean> {
+		return this.roam.asWorker(async (ctx) => {
+			const { model } = await (await this.#stored.conversation(ctx)).agent(ctx);
+			return model !== undefined && model.provider !== this.#provider;
+		});
+	}
+
+	/** Stops AGY, and what it left running, before another provider's model gets the conversation. */
+	async leave(): Promise<void> {
+		if (this.#live) {
+			this.#turn!.stop("switched");
+			await this.#turn!.ended;
+		}
+		const cut = this.#running.size > 0 || this.#agy?.waking === true;
+		await this.#close();
+		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, "stopped", "switched");
+	}
+
+	/** The worker is closing, so nothing can be stored: the next worker finds a turn that never ended. */
+	async end(): Promise<void> {
+		if (this.#live) this.#turn!.state = "unknown";
+		await this.#close();
+	}
+
+	async #close(): Promise<void> {
+		const agy = this.#agy;
+		this.#agy = undefined;
+		this.#running.clear();
+		this.roam.busy();
+		if (agy === undefined) return;
+		await agy.close().catch((error: unknown) => reportError("rbf.agy: closing AGY", error, BACKGROUND_CONTEXT));
+		log("closed", { pid: agy.child.pid ?? null });
+	}
+
+	/** Sends what waits, or says why not. `undefined`: there is nothing to show, and the answer ends as it is. */
+	async #begin(request: Request, again: boolean): Promise<Turn | undefined> {
+		const before = this.#turn;
+		if (before !== undefined) {
+			await Promise.race([before.ended, sleep(ENDING_MS)]);
+			await this.#end(before, "unknown", "restarted");
+		}
+		const { model, signal, context } = request;
+		const past = await this.roam.asWorker((ctx) => this.#stored.past(model.provider, ctx));
+		const { last } = past;
+		const cut = last !== undefined && last.state === undefined;
+		if (cut) {
+			await this.#stored.store(OutcomeEntry, { turn: last.turn, state: "unknown", reason: "restarted" });
+			this.#stored.owe(last.turn, "restarted");
+		} else if (last !== undefined && last.reason !== "stop" && !past.drawn.some(({ turn, reason }) => turn === last.turn && reason === last.reason)) this.#stored.owe(last.turn, last.reason);
+		// They're about the turn before, so they go above this answer.
+		if (!again) await this.#stored.drawOwed();
+
+		if (past.waiting.length === 0) {
+			if (past.newest === "wake" && this.#agy?.waking) return this.#showOwnWork(this.#agy, request.owner);
+			if (again || cut || past.newest !== "other") return undefined;
+			throw new Error(messages.in(undefined)("nothingToSend"));
+		}
+		const nots: Not[] = [];
+		let going = past.waiting;
+		const refuse = (reason: RefusalReason, ...about: string[]) => {
+			nots.push(...going.map((message) => ({ message, reason, about })));
+			return this.#stored.refuse(nots);
+		};
+		const tooSoon = async () => {
+			await refuse("tooSoon");
+			throw new Stopped();
+		};
+
+		if (cut || last?.state === "unknown" || before?.state === "unknown") return refuse("unknownOutcome");
+		if (past.missed) return refuse("missedMessages");
+		going = await sift(going, nots, (message) => checkMessage(message, request.owner));
+		if (going.length === 0) return this.#stored.refuse(nots);
+		const harness = this.roam.harness();
+		let at: Location | undefined;
+		let env: ExecutionEnv | undefined;
+		try {
+			at = await harness?.location(conversationKey(this.id), context);
+			env = at && (await harness!.env(at, context));
+		} catch (error) {
+			if (signal?.aborted) return tooSoon();
+			throw error;
+		}
+		if (at === undefined || env === undefined) return refuse("noStart");
+		if (env.id !== "node:local") return refuse("machine", this.roam.machineName(at) ?? "another machine");
+
+		let agy: AcpOwner;
+		try {
+			agy = await this.#open(env.cwd, signal);
+		} catch (error) {
+			if (!(error instanceof AcpStartError)) throw error;
+			if (error.kind === "stopped") return tooSoon();
+			return refuse(error.kind === "sign-in" ? "signIn" : "noStart");
+		}
+		const effort = model.reasoning ? (request.effort ?? "off") : undefined;
+		// AGY keeps its model while it works by itself, and the message joins that work.
+		const joins = agy.working;
+		try {
+			if (!joins) await agy.configure({ model: model.id, ...(effort === undefined ? {} : { thought: effort }) });
+		} catch (error) {
+			if (error instanceof AcpConfigError) return refuse("noSwitch", [model.name, ...(effort === undefined ? [] : [effort])].join(", "));
+			await this.#close();
+			return refuse("noStart");
+		}
+		going = await sift(going, nots, (message) => checkCommand(message, agy));
+		if (going.length === 0) return this.#stored.refuse(nots);
+		if (signal?.aborted) return tooSoon();
+		await this.#stored.refuse(nots.splice(0));
+
+		const turn = new Turn(agy, request.owner, this.#running);
+		await this.#stored.sent(turn.id, going, joins ? agy.heldPair() : { model: model.id, effort: effort ?? null });
+		if (signal?.aborted) {
+			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop" });
+			return tooSoon();
+		}
+		if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext", heard: false });
+		return this.#start(turn, this.#prompt(turn, going), going);
+	}
+
+	async #showOwnWork(agy: AcpOwner, owner: Owner): Promise<Turn> {
+		const turn = new Turn(agy, owner, this.#running);
+		await this.#stored.sent(turn.id, [], agy.heldPair(), true);
+		return this.#start(turn, this.#attach(turn), []);
+	}
+
+	#start(turn: Turn, work: () => Promise<AcpPromptResult>, going: readonly Waiting[]): Turn {
+		this.#turn = turn;
+		this.roam.busy();
+		void this.#run(turn, work, going);
+		return turn;
+	}
+
+	/** Gives AGY messages in the middle of its turn, once it's between two steps. A refused one leaves AGY at work. */
+	async #handOver(turn: Turn, waiting: readonly Waiting[]): Promise<void> {
+		if (waiting.length === 0) return;
+		const nots: Not[] = [];
+		const checked = await sift(waiting, nots, (message) => checkMessage(message, turn.owner));
+		const going = await sift(checked, nots, (message) => checkCommand(message, turn.agy));
+		await this.#stored.refuse(nots);
+		turn.placed = turn.placed.filter((message) => going.includes(message));
+		if (going.length === 0 || turn.asking || turn.abort.signal.aborted || !turn.agy.handOverReady()) return;
+		// Let go first: AGY's turn could end while `sent` is being stored, and the message then starts AGY's next one.
+		turn.agy.release();
+		try {
+			await this.#stored.sent(turn.id, going, turn.agy.heldPair());
+		} catch (error) {
+			this.#goOn(turn);
+			throw error;
+		}
+		turn.placed = [];
+		if (!turn.abort.signal.aborted) turn.handed.push(...going.flatMap(({ submission }) => (submission === undefined ? [] : [submission])));
+		void this.#run(turn, this.#prompt(turn, going), going);
+	}
+
+	/** Shows the rest of a turn that was let go for a message AGY didn't take. */
+	#goOn(turn: Turn): void {
+		turn.agy.showReleased();
+		if (turn.agy.waking) void this.#run(turn, this.#attach(turn), []);
+		else void this.#end(turn, "finished", null);
+	}
+
+	async #open(folder: string, signal: AbortSignal | undefined): Promise<AcpOwner> {
+		if (this.#agy?.takesPrompt) return this.#agy;
+		await this.#close();
+		const known = this.#stored.opened;
+		const options = {
+			executable: agyBinary(),
+			cwd: known?.folder ?? folder,
+			args: [],
+			...(signal === undefined ? {} : { signal }),
+			requests: {
+				permission: (params: unknown) => this.#permission(params, options.cwd),
+				question: () => {
+					throw new AcpRpcError(-32603, "Roam could not show the question");
+				},
+			},
+		};
+		const agy = await (known === undefined ? AcpOwner.open(options) : AcpOwner.resume({ ...options, acpSessionId: known.session }));
+		this.#agy = agy;
+		const lost = (error?: unknown) => {
+			if (error !== undefined) reportError("rbf.agy: showing AGY's own work", error, BACKGROUND_CONTEXT);
+			return this.#loseOwnWork(agy);
+		};
+		agy.setWakeListener(() => void this.#speaksUp(agy).catch(lost), () => void lost());
+		log(known === undefined ? "opened" : "resumed", { session: agy.acpSessionId, pid: agy.child.pid ?? null });
+		if (known === undefined) {
+			const chat = { session: agy.acpSessionId, folder: options.cwd };
+			try {
+				this.#stored.opened = { ...chat, at: (await this.#stored.store(ChatEntry, chat)) ?? (0 as EntryId) };
+			} catch (error) {
+				await this.#close();
+				throw error;
+			}
+		}
+		return agy;
+	}
+
+	/** Leaves AGY's request with its step, which asks Tom. */
+	#permission(params: unknown, folder: string): unknown {
+		const turn = this.#turn;
+		const asked = parsePermissionRequest(params, this.#agy?.acpSessionId ?? "", folder);
+		if (turn === undefined || turn.state !== undefined || turn.abort.signal.aborted) return { outcome: { outcome: "cancelled" } };
+		let step = turn.steps.get(asked.toolCallId);
+		// Roam shows one card for each step call, so a second question about a step needs a call of its own.
+		if (step === undefined || step.end !== undefined || step.left || step.ask !== undefined) {
+			const { kind, title, command } = asked;
+			step = turn.add(asked.toolCallId, step?.call ?? callOf({ kind, title, rawInput: { CommandLine: command } }));
+		}
+		return new Promise((done) => {
+			step.ask = new Ask(cardOf(asked), (answer) => {
+				log("answered", { turn: turn.id, answer });
+				const optionId = answer === "yes" ? asked.allowOptionId : answer === "closed" || !asked.sessionMatches ? undefined : asked.rejectOptionId;
+				done({ outcome: optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId } });
+			});
+			turn.asks.add(step.ask);
+			if (!asked.valid) turn.settle(step, "unreadable");
+		});
+	}
+
+	/** AGY said something between turns. Its frames wait until a run of Roam's shows them. */
+	async #speaksUp(agy: AcpOwner): Promise<void> {
+		// `takesPrompt` is false when a turn already shows them.
+		if (this.#agy !== agy || !agy.takesPrompt) return;
+		if (await this.switched()) await this.leave();
+		else await this.#stored.wake();
+	}
+
+	/** Roam started no run for AGY's own work, so nobody sees what AGY does. */
+	async #loseOwnWork(agy: AcpOwner): Promise<void> {
+		const last = this.#turn;
+		if (this.#agy !== agy || last === undefined) return;
+		last.state = "unknown";
+		last.ended = this.#stored.outcome(last.id, "unknown", "unconfirmed");
+		await Promise.all([last.ended, this.#close()]);
+	}
+
+	#handlers = (turn: Turn): AcpPromptHandlers => ({
+		text: (delta) => turn.show({ text: delta }),
+		thought: (delta) => turn.show({ thinking: delta }),
+		tool: (update) => turn.tool(update),
+	});
+
+	#prompt = (turn: Turn, going: readonly Waiting[]) => () =>
+		turn.agy.prompt(going.map(typed).join("\n\n"), this.#handlers(turn), { signal: turn.abort.signal, cancelGraceMs: STOP_GRACE_MS });
+
+	#attach = (turn: Turn) => async (): Promise<AcpPromptResult> => {
+		let stopReason = "end_turn";
+		turn.agy.setTurnEndListener((...[said]) => {
+			stopReason = said ?? stopReason;
+		});
+		try {
+			const { ended, diverged } = await turn.agy.attachWake(this.#handlers(turn), { signal: turn.abort.signal, cancelGraceMs: STOP_GRACE_MS, busy: () => turn.asking });
+			return { stopReason: ended === "cancelled" ? "cancelled" : stopReason, diverged, usage: undefined, ...(ended === "released" ? { released: true } : {}) };
+		} finally {
+			turn.agy.setTurnEndListener(undefined);
+		}
+	};
+
+	async #run(turn: Turn, work: () => Promise<AcpPromptResult>, going: readonly Waiting[]): Promise<void> {
+		const { agy } = turn;
+		try {
+			const result = await work();
+			if (!result.released) await this.#end(turn, ...endOf(result, turn.why));
+		} catch (error) {
+			const joined = agy.state === "released";
+			if (error instanceof AcpRpcError && (joined || (isAcpUpFrontRefusal(error) && agy.state === "idle"))) {
+				const about = [oneLine(error.wireMessage ?? "", 200).replace(/\.$/, "")];
+				if (joined) this.#goOn(turn);
+				turn.handed = turn.handed.filter((each) => !going.some(({ submission }) => submission === each));
+				await this.#stored.refuse(going.map((message) => ({ message, reason: "refused", about }))).catch((failed: unknown) => reportError("rbf.agy: a refusal wasn't stored", failed, BACKGROUND_CONTEXT));
+				if (!joined) await this.#end(turn, "finished", "refused");
+			} else await this.#end(turn, "unknown", error instanceof AcpCancelTimeoutError ? "unconfirmed" : "lost");
+		}
+	}
+
+	async #end(turn: Turn, state: TurnState, reason: OutcomeReason | null): Promise<void> {
+		if (turn.state !== undefined) return;
+		turn.state = state;
+		turn.closeAsks();
+		if (state === "unknown") void this.#close();
+		// AGY ends its commands with a stopped turn.
+		if (state === "stopped") this.#running.clear();
+		await this.#stored.outcome(turn.id, state, reason, turn.handed);
+		this.roam.busy();
+		turn.show({ over: true });
+		turn.settled();
+	}
+}

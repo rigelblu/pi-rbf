@@ -62,6 +62,7 @@ it("9 question: AGY hears that Roam can't show it, asks in text, and gets the ne
 	await s.send("[question-fallback]");
 	await s.ends();
 	assert.match(JSON.stringify(s.log()), /Roam could not show the question/);
+	assert.match((await s.rows()).at(-1)!, /Which colour do you want\?\n\n1\. \(Recommended\) Blue/);
 	await s.send("blue");
 	await s.ends(2);
 	assert.deepEqual(s.got(), ["[question-fallback]", "blue"]);
@@ -119,16 +120,6 @@ it("12 two sessions: each has its own AGY, folder and messages", async () => {
 	const [idA, idB] = [a, b].map((s) => s.calls("session/prompt")[0]!.sessionId);
 	assert.notEqual(idA, idB);
 	assert.deepEqual([a, b].map((s) => s.calls("session/new")[0]!.cwd), [a.folder, b.folder]);
-});
-
-it("13 waiting messages: one typed while AGY works goes out once, after its turn", async () => {
-	const s = await roam.session();
-	const first = play(["start", "a", "sleep 1"], ["wait", 1_000], ["done", "a", "ok"], ["text", "Slept."], ["wait", 300]);
-	await s.send(first);
-	await s.sees("step: sleep 1");
-	await s.send("use pnpm");
-	await s.ends(2);
-	assert.deepEqual(s.got(), [first, "use pnpm"]);
 });
 
 it("14 come back: AGY gets nothing after another provider answered", async () => {

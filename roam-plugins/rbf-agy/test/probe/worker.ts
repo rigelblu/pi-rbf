@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, renameSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { BACKGROUND_CONTEXT, type Context, contribute, defineFacet, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { defineExtension, GenerationTask, hook, NodeExecutionEnv, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { MachineEnvs } from "@earendil-works/pi-roam/v1/worker/environments";
@@ -51,6 +51,11 @@ export default defineFacet((host, self) => {
 							direct = () => models.completeSimple(models.getModel(model!.provider, model!.modelId)!, { messages: [{ role: "user", content: "direct", timestamp: 0 }] }, {});
 							appendFileSync(`${tasks}.requests`, `${JSON.stringify({ model: model?.modelId, messages })}\n`);
 							return undefined;
+						},
+						afterResponse: () => {
+							if (!existsSync(`${tasks}.die`)) return;
+							rmSync(`${tasks}.die`);
+							process.kill(process.pid, "SIGKILL");
 						},
 					}),
 				],
