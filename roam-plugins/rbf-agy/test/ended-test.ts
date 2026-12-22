@@ -192,32 +192,10 @@ it("28 stop not confirmed: nothing more goes to that chat", async () => {
 	await gone(s);
 });
 
-it("29 pick mid-turn: AGY is stopped and gone before another provider's model gets anything", async () => {
-	const s = await roam.session();
-	await s.send(play(["start", "a", "make"], ["wait", 1_200], ["done", "a", "built"], ["text", "Now the tests."], ["wait", 9_000]));
-	await s.sees("step: make");
-	await s.pickOther();
-	await s.sees(`line: ${text("switched")}`);
-	await gone(s);
-	assert.deepEqual(await s.outcomes(), ["stopped switched"]);
-	assert.equal(s.calls("session/cancel").length, 1);
-});
-
 it("34 AGY says no: a turn that ends in an unknown way", async () => {
 	const s = await roam.session();
 	await s.send("[stop-overloaded]");
 	await s.sees(`line: ${text("odd")}`);
 	await staysShut(s, ["[stop-overloaded]"]);
 	await once(s, text("odd"));
-});
-
-it("24 works by itself: until Roam can show it, AGY is stopped and gets nothing more", async () => {
-	const s = await roam.session();
-	const first = play(["text", "Done."], ["end", "end_turn"], ["wait", 300], ["text", "One more thing."]);
-	await s.send(first);
-	await s.sees(`line: ${text("unconfirmed")}`);
-	await gone(s);
-	await staysShut(s, [first]);
-	await pause(200);
-	assert.ok((await s.rows()).every((row) => row !== "text: One more thing."));
 });

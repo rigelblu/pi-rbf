@@ -11,8 +11,8 @@ import { makeThing, makeWorkspace, People, Things } from "@earendil-works/pi-roa
 import { AgentConversation, AgentKind, type SendPart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner as ownerOf, person, TEST_MODEL_PROVIDER, testModelProvider, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
-import { LineEntry, OutcomeEntry, RefusedEntry, STEP_TOOL } from "../contract.ts";
-import { messages, refusal } from "../messages.ts";
+import { LineEntry, OutcomeEntry, RefusedEntry, SentEntry, STEP_TOOL, WakeEntry } from "../contract.ts";
+import { line, messages, refusal } from "../messages.ts";
 import { Box } from "./probe/contract.ts";
 import { addAgy, PLUGIN, REAL_LIST } from "./roam.ts";
 
@@ -190,6 +190,8 @@ export class Session {
 
 	/** What only the probe plugin can do in this session (see `probe/worker.ts`). */
 	probe = (what: "agent" | "plugin" | "direct") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), what);
+	/** The worker dies once it has the next answer, before Roam stores it. */
+	diesAfterAnswer = () => writeFileSync(join(process.env.RBF_AGY_PROBE!, `${this.id}.die`), "");
 	#probed = (what: "answers" | "requests") => {
 		const file = join(process.env.RBF_AGY_PROBE!, `${this.id}.${what}`);
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
@@ -246,6 +248,13 @@ export class Session {
 	/** The chat as Tom reads it, a row for each piece. */
 	rows = async () => (await this.entries()).flatMap(rowsOf);
 	sees = (words: string, times = 1) => eventually(`the chat shows "${words}"`, this.rows, (rows) => rows.filter((row) => row.includes(words)).length >= times);
+	/** Tom's messages that aren't in the chat yet. */
+	queued = async () => {
+		const items = ((await this.#view()).docs["pi.inbox"] as unknown as { items: readonly { content?: readonly { text?: string }[] }[] } | undefined)?.items ?? [];
+		return items.flatMap(({ content }) => (content === undefined ? [] : [content.map(({ text: words }) => words ?? "<image>").at(-1)!]));
+	};
+	/** What the plugin stored before AGY got something. */
+	sent = async () => (await this.entries()).flatMap((entry) => (SentEntry.is(entry) ? [entry.data] : []));
 	outcomes = async () => (await this.entries()).flatMap((entry) => (OutcomeEntry.is(entry) ? [[entry.data.state, entry.data.reason].filter(Boolean).join(" ")] : []));
 	/** Waits until Roam's run is over. */
 	rests = async () => void (await eventually("Roam's run ends", this.#live, ({ run }) => run === undefined));
@@ -278,7 +287,8 @@ export class Session {
 }
 
 function rowsOf(entry: EntryRecord): string[] {
-	if (LineEntry.is(entry)) return [`line: ${text(entry.data.reason)}`];
+	if (LineEntry.is(entry)) return [`line: ${text.render(line(entry.data))}`];
+	if (WakeEntry.is(entry)) return [`own: ${text("wake")}`];
 	if (RefusedEntry.is(entry)) return [`line: ${text.render(refusal(entry.data))}`];
 	const message = entry.model?.[0];
 	if (message?.role === "user") {

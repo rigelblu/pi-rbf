@@ -1,0 +1,193 @@
+// What the plugin stores in a conversation about AGY, and what it reads back. A new worker knows nothing else.
+import { BACKGROUND_CONTEXT, type Context, type JsonValue, reportError, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
+import { type Conversation, type ConversationId, type Entry, type EntryId, type EntryRecord, InboxDoc, type InboxItem, type SubmissionId } from "@earendil-works/pi-roam/v1/worker";
+import type { Roam } from "./chat.ts";
+import { ChatEntry, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
+import { messages } from "./messages.ts";
+import type { Not, Waiting } from "./waiting.ts";
+
+const PAGE = 100;
+
+export type Past = {
+	readonly waiting: Waiting[];
+	/** AGY's last turn, or an earlier one that has no outcome. */
+	readonly last: { readonly turn: string; readonly state: TurnState | undefined; readonly reason: OutcomeReason | null } | undefined;
+	readonly drawn: readonly { readonly turn: string; readonly reason: LineReason }[];
+	/** Another provider's model answered after AGY got its last message. */
+	readonly missed: boolean;
+	/** The conversation holds messages that AGY never gets. */
+	readonly earlier: boolean;
+	/** The last thing in the conversation: AGY's own work starts, a message that already went or was refused, or something else. */
+	readonly newest: "wake" | "named" | "other";
+};
+
+/** Ids, times and outcomes only. Nothing Tom or AGY wrote goes in a log. */
+export const log = (what: string, facts: Record<string, string | number | null>) =>
+	console.info(`rbf.agy: ${what} ${Object.entries(facts).map(([name, value]) => `${name}=${value}`).join(" ")}`);
+
+const namesOf = (going: readonly Waiting[]) => ({
+	messages: going.flatMap(({ entry, submission }) => (submission === undefined ? [entry.id] : [])),
+	submissions: going.flatMap(({ submission }) => (submission === undefined ? [] : [submission])),
+});
+const asWaiting = (item: Exclude<InboxItem, { mode: "write" }>): Waiting => ({
+	entry: { ...item.entry!, id: 0 as EntryId, model: [{ role: "user", content: item.content, timestamp: 0 }] } as Waiting["entry"],
+	submission: item.id,
+});
+
+export class Stored {
+	/** AGY's chat, once it's known. */
+	opened: { session: string; folder: string; at: EntryId } | undefined;
+	/** Messages that went or were refused from Roam's queue, with their entry once Roam has put them in the chat. */
+	readonly #queued = new Map<SubmissionId, EntryId | undefined>();
+	/** Roam's run is going, so a line written now would land above its answer. */
+	#inRun = false;
+	#owed: { turn: string; reason: LineReason; heard: boolean }[] = [];
+	readonly #said = new Set<string>();
+
+	constructor(
+		readonly id: ConversationId,
+		readonly roam: Roam,
+	) {}
+
+	/** Reads back to the last message sent. The first time in this worker, back to where AGY's chat opened. */
+	async past(provider: string, context: Context): Promise<Past> {
+		const conversation = await this.conversation(context);
+		const writes = (await this.#inbox(context)).flatMap((item) => (item.mode === "write" ? [{ ...(item.entry as unknown as EntryRecord), conversationId: this.id }] : []));
+		const rows: EntryRecord[] = writes.reverse();
+		// A forked conversation shows its parent's entries too, and AGY's chat belongs to the parent.
+		const own = () => rows.filter((row) => row.conversationId === this.id);
+		const until = this.opened === undefined ? ChatEntry : SentEntry;
+		let cursor: Parameters<Conversation["entries"]>[2];
+		do {
+			const page = await conversation.entries({ order: "descending" }, PAGE, cursor, context);
+			rows.push(...page.items);
+			cursor = page.next;
+		} while (cursor !== undefined && !own().some((row) => until.is(row)));
+
+		const mine = own();
+		const opened = mine.find((row) => ChatEntry.is(row));
+		if (this.opened === undefined && opened !== undefined && ChatEntry.is(opened)) this.opened = { ...opened.data, at: opened.id };
+		const sent = mine.flatMap((row) => (SentEntry.is(row) ? [row.data] : []));
+		const refused = mine.flatMap((row) => (RefusedEntry.is(row) ? [row.data] : []));
+		const outcomes = mine.flatMap((row) => (OutcomeEntry.is(row) ? [row.data] : []));
+		const outcomeOf = (turn: string) => outcomes.find((outcome) => outcome.turn === turn);
+		const last = sent.find(({ turn }) => outcomeOf(turn) === undefined) ?? sent[0];
+		const named = await this.#named([...sent, ...refused], context);
+		const other = mine.findIndex((row) => row.model?.[0]?.role === "assistant" && row.model[0].provider !== provider);
+		const fresh = other === -1 ? mine : mine.slice(0, other);
+		const waits = (row: EntryRecord) => inputAuthor(row) !== undefined && !named.has(row.id);
+		const waiting = fresh.filter(waits).reverse();
+		const newest = mine.find((row) => row.model !== undefined && row.model.length > 0);
+		return {
+			waiting: waiting.map((entry) => ({ entry })),
+			last: last && { turn: last.turn, state: outcomeOf(last.turn)?.state, reason: outcomeOf(last.turn)?.reason ?? null },
+			drawn: mine.flatMap((row) => (LineEntry.is(row) ? [row.data] : [])),
+			missed: sent.length > 0 && other !== -1 && (this.opened === undefined || mine[other]!.id > this.opened.at),
+			earlier: rows.some((row) => inputAuthor(row) !== undefined && !named.has(row.id) && !waiting.includes(row)),
+			newest: newest === undefined ? "other" : WakeEntry.is(newest) ? "wake" : named.has(newest.id) ? "named" : "other",
+		};
+	}
+
+	async #named(all: readonly { readonly messages: readonly number[]; readonly submissions: readonly number[] }[], context: Context): Promise<Set<number>> {
+		for (const submission of all.flatMap((data) => data.submissions as readonly SubmissionId[])) if (!this.#queued.has(submission)) this.#queued.set(submission, undefined);
+		for (const [submission, entry] of this.#queued) if (entry === undefined) this.#queued.set(submission, await this.#placed(submission, context));
+		return new Set([...all.flatMap((data) => data.messages), ...[...this.#queued.values()].filter((entry) => entry !== undefined)]);
+	}
+
+	/** The entry of a message that was in Roam's queue. None while it waits there, or after Stop gave it back to Tom. */
+	async #placed(submission: SubmissionId, context: Context): Promise<EntryId | undefined> {
+		return (await (await this.roam.harness()?.durable.submission(submission, context))?.status(context))?.entry;
+	}
+
+	#inbox = async (context: Context) => ((await this.roam.harness()?.durable.snapshot(InboxDoc, this.id, context))?.items ?? []) as readonly InboxItem[];
+
+	/** Messages in Roam's queue for AGY's running turn that haven't gone or been refused. One for after the turn isn't among them. */
+	async waiting(): Promise<Waiting[]> {
+		const items = await this.roam.asWorker((ctx) => this.#inbox(ctx));
+		return items.flatMap((item) => (item.mode === "steer" && !this.#queued.has(item.id) && item.entry !== undefined && inputAuthor(item.entry) !== undefined ? [asWaiting(item)] : []));
+	}
+
+	/** Resolves once it's stored: a worker that starts after a crash finds it, and doesn't send the messages again. */
+	async sent(turn: string, going: readonly Waiting[], { model, effort }: { model: string; effort: string | null }, own = false): Promise<void> {
+		const names = namesOf(going);
+		await this.store(SentEntry, { turn, ...names, model, effort, own });
+		for (const submission of names.submissions) this.#queued.set(submission, undefined);
+		log("sent", { turn, messages: names.messages.join(","), submissions: names.submissions.join(","), model, effort });
+	}
+
+	async refuse(nots: readonly Not[]): Promise<undefined> {
+		for (const same of Map.groupBy(nots, ({ reason, about }) => [reason, ...about].join("\n")).values()) {
+			const { reason, about } = same[0]!;
+			const names = namesOf(same.map(({ message }) => message));
+			await this.store(RefusedEntry, { ...names, reason, about: [...about] });
+			for (const submission of names.submissions) this.#queued.set(submission, undefined);
+			log("refused", { messages: names.messages.join(","), submissions: names.submissions.join(","), reason });
+		}
+	}
+
+	/** `handed`: the messages AGY got from Roam's queue during the turn. */
+	async outcome(turn: string, state: TurnState, reason: OutcomeReason | null, handed: readonly SubmissionId[] = []): Promise<void> {
+		log("ended", { turn, state, reason });
+		// Without its outcome, the next message finds a turn that never ended, and is refused.
+		await this.tell(OutcomeEntry, { turn, state, reason });
+		let heard = false;
+		if (reason === "stop") for (const each of handed) heard ||= (await this.roam.asWorker((ctx) => this.#placed(each, ctx))) === undefined;
+		this.owe(turn, reason, heard);
+	}
+
+	runBegan() {
+		this.#inRun = true;
+	}
+
+	runEnded() {
+		this.#inRun = false;
+		void this.drawOwed();
+	}
+
+	/** Roam's own `Stopped` says it. */
+	saysStopped(turn: string) {
+		this.#said.add(`${turn} stop`);
+	}
+
+	/** A turn's line goes under its answer, so it waits for the end of Roam's run. */
+	owe(turn: string, reason: OutcomeReason | null, heard = false): void {
+		if (reason === null || reason === "refused") return;
+		if (this.#said.has(`${turn} ${reason}`)) return;
+		this.#said.add(`${turn} ${reason}`);
+		this.#owed.push({ turn, reason, heard });
+		if (!this.#inRun) void this.drawOwed();
+	}
+
+	async drawOwed(): Promise<void> {
+		for (const line of this.#owed.splice(0)) await this.tell(LineEntry, line);
+	}
+
+	/** Starts a run of Roam's, in which AGY's own work shows. */
+	wake = () =>
+		this.roam.asWorker(async (ctx) => {
+			const conversation = await this.conversation(ctx);
+			await conversation.submit({ type: "input", requestId: uuidv7(), whenBusy: "followUp", content: messages.in(undefined)("wake"), entry: { kind: WakeEntry.kind, data: {} } }, ctx);
+		});
+
+	/** Stores what only tells Tom something: a turn never fails on it. */
+	async tell<D extends JsonValue>(entry: Entry<D>, data: D): Promise<void> {
+		await this.store(entry, data).catch((error: unknown) => reportError(`${entry.kind}: not stored`, error, BACKGROUND_CONTEXT));
+	}
+
+	/** Stores an entry, and resolves once it is stored. As the worker, so a Stop can't cut it off. */
+	store<D extends JsonValue>(entry: Entry<D>, data: D): Promise<EntryId | undefined> {
+		return this.roam.asWorker(async (ctx) => {
+			const conversation = await this.conversation(ctx);
+			const submission = await conversation.submit({ type: "write", requestId: uuidv7(), entry: { kind: entry.kind, data } }, ctx);
+			const status = await submission.status(ctx);
+			return "entry" in status ? status.entry : undefined;
+		});
+	}
+
+	async conversation(ctx: Context): Promise<Conversation> {
+		const conversation = await this.roam.harness()?.durable.conversation(this.id, ctx);
+		if (conversation === undefined) throw new Error("rbf.agy: the conversation isn't open");
+		return conversation;
+	}
+}

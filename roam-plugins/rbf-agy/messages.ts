@@ -1,5 +1,5 @@
 import type { MessageData } from "@earendil-works/pi-roam/v1";
-import type { RefusalReason } from "./contract.ts";
+import type { LineReason, RefusalReason } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
 
 // The keys from `newContext` on are the reasons that contract.ts stores in Tom's sessions.
@@ -14,6 +14,9 @@ export const messages = agyPlugin.messages({
 		askOutside: "AGY asks to run a command outside its sandbox",
 		askFile: "AGY asks to change a file",
 		askOther: "AGY asks for permission",
+
+		wake: "AGY continued on its own.",
+		stopHeard: "You stopped AGY. It already had your last message.",
 
 		newContext: "AGY starts with new context. Earlier messages are not transferred.",
 		limit: "AGY reached a limit. Its answer may be cut off.",
@@ -41,6 +44,8 @@ export const messages = agyPlugin.messages({
 		refused: (reason: string) => `AGY refused this message${reason === "" ? "" : `: "${reason}"`}. Your message was not sent.`,
 	},
 });
+
+export const line = ({ reason, heard }: { readonly reason: LineReason; readonly heard: boolean }): MessageData => messages.message(heard ? "stopHeard" : reason);
 
 /** The words for a stored refusal: `about` fills its name, model or machine. */
 export const refusal = ({ reason, about }: { readonly reason: RefusalReason; readonly about: readonly string[] }): MessageData => ({
