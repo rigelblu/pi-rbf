@@ -48,7 +48,7 @@ it("31 install: ok for each file, and the plugin loads in Roam", async () => {
 	const { status, said } = install();
 	assert.equal(status, 0, said);
 	const installed = files(plugin);
-	assert.equal(installed.length, 12);
+	assert.equal(installed.length, 13);
 	assert.deepEqual([...said.matchAll(/^ok +(\S+)$/gm)].map(([, file]) => file).sort(), installed);
 	const check = install("--check");
 	assert.equal(check.status, 0, check.said);

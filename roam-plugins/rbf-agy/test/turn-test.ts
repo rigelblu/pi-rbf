@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { after, beforeEach, it } from "node:test";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import { STEP_TOOL } from "../contract.ts";
+import { eventually, pause, play, Roam, text } from "./sessions.ts";
+
+let roam: Roam;
+// Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
+beforeEach(async () => {
+	roam ??= await Roam.start({ script: ["Other here.", callAnswer(STEP_TOOL, { name: "x", kind: "x", title: "x" }), "Other again."] });
+});
+after(() => roam?.close());
+
+it("3 change model: AGY gets the new model and effort before the next message", async () => {
+	const s = await roam.session();
+	await s.send("one");
+	await s.ends();
+	await s.pickAgy("gemini-4-hydrogen", "high");
+	await s.send("two");
+	await s.ends(2);
+	const prompts = s.calls("session/prompt");
+	assert.equal(new Set(prompts.map(({ sessionId }) => sessionId)).size, 1);
+	const order = s.log().flatMap(({ in: call }) => (call?.method === "session/set_config_option" ? [`${call.params!.value}`] : call?.method === "session/prompt" ? ["prompt"] : []));
+	assert.deepEqual(order.slice(order.indexOf("prompt") + 1), ["gemini-4-hydrogen", "high", "prompt"]);
+});
+
+it("3 change model: AGY refuses the change, and gets no message", async () => {
+	const s = await roam.session({ mode: "effort-fails" });
+	await s.send("one");
+	await s.sees("error: AGY could not switch to Gemini Neon, low. Your message was not sent. Pick another one and send it again.");
+	assert.deepEqual(s.got(), []);
+});
+
+it("4 live text: a piece shows before AGY sends the last, and thinking shows above it", async () => {
+	const s = await roam.session();
+	await s.send(play(["think", "Weighing it."], ["text", "One. "], ["wait", 1500], ["text", "Two. "], ["text", "Three."]));
+	await eventually("the first piece shows while AGY writes", s.live, (live) => live.includes("One.") && !live.includes("Three."));
+	assert.deepEqual(await s.outcomes(), []);
+	await s.ends();
+	assert.deepEqual((await s.rows()).slice(1), ["thinking: Weighing it.", "text: One. Two. Three."]);
+});
+
+it("5 order: text AGY wrote before a step stays above it, while the step runs and after", async () => {
+	const s = await roam.session();
+	await s.send(play(["text", "Looking."], ["start", "a", "ls"], ["wait", 1500], ["done", "a", "a.txt"], ["text", "One file."], ["start", "b", "cat a.txt"], ["done", "b", "hello"], ["text", "It says hello."]));
+	assert.deepEqual((await s.sees("step: ls")).slice(1), ["text: Looking.", "step: ls"]);
+	await s.ends();
+	assert.deepEqual((await s.rows()).slice(1), [
+		"text: Looking.",
+		"step: ls",
+		"output: [ran] a.txt",
+		"text: One file.",
+		"step: cat a.txt",
+		"output: [ran] hello",
+		"text: It says hello.",
+	]);
+	assert.equal(s.got().length, 1);
+});
+
+it("9 question: AGY hears that Roam can't show it, asks in text, and gets the next message", async () => {
+	const s = await roam.session();
+	await s.send("[question-fallback]");
+	await s.ends();
+	assert.match(JSON.stringify(s.log()), /Roam could not show the question/);
+	await s.send("blue");
+	await s.ends(2);
+	assert.deepEqual(s.got(), ["[question-fallback]", "blue"]);
+	assert.equal(s.calls("session/new").length, 1);
+});
+
+it("11 steps: how each step ends", async () => {
+	const s = await roam.session();
+	await s.send(
+		play(["start", "a", "true"], ["done", "a", ""], ["start", "b", "false"], ["fail", "b", "exit 1"], ["edit", "c", "/tmp/notes.md"], ["done", "c", "ok"], ["other", "d", "Search the web"], ["done", "d", "3 hits"]),
+	);
+	await s.ends();
+	assert.deepEqual((await s.rows()).slice(1), [
+		"step: true",
+		"output: [ran] No output",
+		"step: false",
+		"output: [failed] exit 1",
+		"step: /tmp/notes.md",
+		"output: [ran] ok",
+		"step: Search the web",
+		"output: [ran] 3 hits",
+	]);
+});
+
+it("11 steps: an output over 64 KB keeps its end, and says how much was left out", async () => {
+	const s = await roam.session();
+	await s.send("[big]");
+	await s.ends();
+	const output = (await s.rows()).find((row) => row.startsWith("output"))!;
+	assert.match(output, /^output: \[ran\] \[522 KB left out\]\nx+$/);
+	assert.ok(output.length < 65_700);
+});
+
+it("11 steps: AGY goes on while a command runs, and the output comes as a new row", async () => {
+	const s = await roam.session();
+	await s.send(play(["start", "a", "npm test"], ["text", "Meanwhile."], ["wait", 1500], ["done", "a", "42 passed"], ["text", "All good."]));
+	await s.sees("Meanwhile.");
+	assert.deepEqual(await s.outcomes(), []);
+	await s.ends();
+	assert.deepEqual((await s.rows()).slice(1), [
+		"step: npm test",
+		"output: [left] Still running. AGY carried on.",
+		"text: Meanwhile.",
+		"step: npm test",
+		"output: [ran] 42 passed",
+		"text: All good.",
+	]);
+});
+
+it("11 steps: until there's a card, a command AGY asks about gets a no", async () => {
+	const s = await roam.session();
+	await s.send("[perm]");
+	await s.ends();
+	assert.ok((await s.rows()).includes("output: [no] AGY didn't run it."));
+	const replies = JSON.stringify(s.log().filter((row) => "permissionReply" in row));
+	assert.match(replies, /"deny"/);
+	assert.doesNotMatch(replies, /allow/);
+});
+
+it("12 two sessions: each has its own AGY, folder and messages", async () => {
+	const [a, b] = await Promise.all([roam.session(), roam.session()]);
+	await Promise.all([a.send("for a"), b.send("for b")]);
+	await Promise.all([a.ends(), b.ends()]);
+	assert.deepEqual([a.got(), b.got()], [["for a"], ["for b"]]);
+	const [idA, idB] = [a, b].map((s) => s.calls("session/prompt")[0]!.sessionId);
+	assert.notEqual(idA, idB);
+	assert.deepEqual([a, b].map((s) => s.calls("session/new")[0]!.cwd), [a.folder, b.folder]);
+});
+
+it("13 waiting messages: one typed while AGY works goes out once, after its turn", async () => {
+	const s = await roam.session();
+	const first = play(["start", "a", "sleep 1"], ["wait", 1_000], ["done", "a", "ok"], ["text", "Slept."], ["wait", 300]);
+	await s.send(first);
+	await s.sees("step: sleep 1");
+	await s.send("use pnpm");
+	await s.ends(2);
+	assert.deepEqual(s.got(), [first, "use pnpm"]);
+});
+
+it("14 come back: AGY gets nothing after another provider answered", async () => {
+	const s = await roam.session();
+	await s.send(play(["text", "Looking."], ["start", "a", "ls"], ["done", "a", "a.txt"], ["text", "One file."]));
+	await s.ends();
+	await s.pickOther();
+	await s.send("hello other");
+	await s.sees("text: Other again.");
+	const seen = JSON.stringify(s.requests().filter(({ model }) => model === "faux-1").at(-1)!.messages);
+	for (const words of ["Looking.", "a.txt", "One file."]) assert.ok(seen.includes(words), words);
+	await s.pickAgy();
+	await s.send("back to you");
+	await s.sees("error: AGY didn't see the messages since its last answer. Your message was not sent. Start a new session to use AGY.");
+	assert.equal(s.got().length, 1);
+});
+
+it("14 come back: AGY's first message goes alone after another provider answered, and says so", async () => {
+	const s = await roam.session({ other: true });
+	await s.send("for the other");
+	await s.sees("Other here.");
+	await s.pickAgy();
+	await s.send("for AGY");
+	await s.ends();
+	assert.deepEqual(s.got(), ["for AGY"]);
+	assert.deepEqual((await s.rows()).slice(-3), ["me: for AGY", `line: ${text("newContext")}`, "text: Hello from ACP."]);
+	await s.send("again");
+	await s.ends(2);
+	assert.equal((await s.rows()).filter((row) => row.includes(text("newContext"))).length, 1);
+});
+
+it("14 come back: another model that calls AGY's step tool gets an error", async () => {
+	const s = await roam.session({ other: true });
+	await s.send("one");
+	await s.sees("Other here.");
+	await s.send("two");
+	await s.sees("output (error): This tool runs nothing. Only AGY uses it.");
+	assert.deepEqual(s.pids(), []);
+});
+
+it("20 roam's own: compaction and a direct request send AGY nothing", async () => {
+	const s = await roam.session();
+	await s.send("[huge]");
+	await s.ends();
+	await s.send("one");
+	await s.ends(2);
+	await assert.rejects(s.compact(), /nothing to compact yet/);
+	s.probe("direct");
+	const [answer] = await eventually("the direct request is answered", s.directAnswers, (all) => all.length > 0);
+	assert.equal(answer, "error: AGY answers only messages typed in a session.");
+	await s.send("two");
+	await s.ends(3);
+	assert.deepEqual(s.got(), ["[huge]", "one", "two"]);
+});
+
+it("21 logs: nothing Tom or AGY wrote is in a log", async () => {
+	// test.sh looks for this word in everything the run printed.
+	const word = "log-marker-21";
+	const s = await roam.session();
+	await s.send(play(["text", word], ["start", "a", word], ["done", "a", word]));
+	await s.send(`/goal ${word}`);
+	await s.ends();
+	await pause(300);
+});

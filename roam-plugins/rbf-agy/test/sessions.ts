@@ -1,0 +1,270 @@
+// Sessions on AGY in a throwaway Roam. Each has its own folder, where its scripted AGY keeps its log.
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import type { ModelThinkingLevel } from "@earendil-works/pi-roam/v1/worker";
+import { makeThing, makeWorkspace, People, Things } from "@earendil-works/pi-roam/v1/server";
+import { AgentConversation, AgentKind, type SendPart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ids, owner as ownerOf, person, TEST_MODEL_PROVIDER, testModelProvider, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
+import { LineEntry, OutcomeEntry, RefusedEntry, STEP_TOOL } from "../contract.ts";
+import { messages, refusal } from "../messages.ts";
+import { Box } from "./probe/contract.ts";
+import { addAgy, PLUGIN, REAL_LIST } from "./roam.ts";
+
+export type Person = Extract<PiRoamPrincipal, { kind: "person" }>;
+type Pick = { readonly provider: ProviderId; readonly model: string; readonly effort?: ModelThinkingLevel };
+
+export const text = messages.in(undefined);
+/** One transparent pixel. */
+export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+export const play = (...steps: readonly (readonly [string, ...(string | number)[]])[]) => `[play] ${JSON.stringify(steps)}`;
+export const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** Tries for 15 s, then fails with `what` and what it saw last. */
+export async function eventually<T>(what: string, look: () => T | Promise<T>, enough: (seen: T) => boolean): Promise<T> {
+	const until = Date.now() + 15_000;
+	for (;;) {
+		const seen = await look();
+		if (enough(seen)) return seen;
+		if (Date.now() > until) throw new Error(`Never: ${what}. Last seen:\n${JSON.stringify(seen, undefined, 1)}`);
+		await pause(25);
+	}
+}
+
+export const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+/** An agy that lists models, and plays Pi's scripted AGY in the folder it starts in. */
+export function agyInFolders(): string {
+	const bin = join(mkdtempSync(join(tmpdir(), "agy-")), "agy");
+	writeFileSync(`${bin}.txt`, REAL_LIST);
+	writeFileSync(
+		`${bin}.cjs`,
+		`const { existsSync, readFileSync } = require("node:fs");
+const at = (name) => process.cwd() + "/" + name;
+process.stdin.on("data", (chunk) => {
+	if (existsSync(at("kill-worker-on-prompt")) && String(chunk).includes('"session/prompt"')) process.kill(process.ppid, "SIGKILL");
+});
+require(${JSON.stringify(join(process.env.AGY_REPO!, "extensions/test-support/agy-acp-fake.cjs"))})({ log: at("agy.jsonl"), mode: "agy-1.5.14," + (existsSync(at("mode")) ? readFileSync(at("mode"), "utf8") : ""), release: at("release") });
+`,
+	);
+	writeFileSync(
+		bin,
+		`#!/bin/sh
+if [ "$1" = models ]; then cat '${bin}.txt'; exit; fi
+echo $$ >>pids
+[ ! -e broken ] || exit 1
+exec '${process.execPath}' '${bin}.cjs' "$@"
+`,
+	);
+	chmodSync(bin, 0o755);
+	return bin;
+}
+
+export class Roam {
+	me!: Person;
+	home!: WorkspaceId;
+	agy!: ProviderId;
+	other!: ProviderId;
+	server: TestServer;
+
+	private constructor(server: TestServer) {
+		this.server = server;
+	}
+
+	static async start(options: { readonly idleMs?: number; readonly script?: readonly string[] } = {}): Promise<Roam> {
+		process.env.RBF_AGY_BIN = agyInFolders();
+		process.env.RBF_AGY_PROBE = mkdtempSync(join(tmpdir(), "probes-"));
+		// Roam takes no plugin that lies inside another.
+		const probe = join(mkdtempSync(join(tmpdir(), "plugin-")), "probe");
+		cpSync(join(PLUGIN, "test/probe"), probe, { recursive: true });
+		const { script = ["Other here."], ...rest } = options;
+		return Roam.in(await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
+	}
+
+	static async in(server: TestServer, script: readonly string[] = ["Other here."]): Promise<Roam> {
+		const roam = new Roam(server);
+		roam.me = await ownerOf(roam.server, context);
+		const { thing, workspace } = await addAgy(roam.server);
+		roam.agy = thing;
+		roam.home = workspace;
+		roam.other = await testModelProvider(roam.server, { workspace, by: roam.me, script }, context);
+		return roam;
+	}
+
+	async restart() {
+		this.server = await this.server.restart(context);
+	}
+
+	close = () => this.server.close(context);
+
+	async as<T>(who: Person, use: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T> {
+		return (await this.server.client(who, context)).root(use, context);
+	}
+
+	/** Who Roam's server says the machine's owner is. */
+	owner = () =>
+		this.server.host.root(async (ctx) => {
+			const person = await (await ctx.get(Things, {})).owner({}, ctx);
+			return { person, name: (await (await ctx.get(People, {})).owner({}, ctx)).name };
+		}, context);
+
+	/** Someone else, let in by an invite to `Pi`. */
+	guest = (name: string) => person(this.server, { name, in: [this.home] }, context);
+
+	/** A session on AGY, in a project with its own folder. */
+	async session({ mode = "", effort = "low", other = false, box = false, by: who = this.me }: { mode?: string; effort?: ModelThinkingLevel; other?: boolean; box?: boolean; by?: Person } = {}): Promise<Session> {
+		const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-")));
+		writeFileSync(join(folder, "mode"), mode);
+		const by = { kind: "person", person: who.person } as const;
+		const model = other ? { provider: this.other, model: ids.model("faux-1"), thinking: "off" as const } : { provider: this.agy, model: ids.model("gemini-4-neon"), thinking: effort };
+		return this.server.host.root(async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const machine = box ? { machine: (await makeThing(things, Box, { workspace: this.home, name: "Build box", input: {}, by }, ctx)).thing } : {};
+			const project = await makeWorkspace(things, Project, { workspace: this.home, name: "Project", input: { folder: ids.folder(folder), ...machine }, by }, ctx);
+			const { workspace } = await makeWorkspace(things, SessionWorkspace, { workspace: project.workspace, name: "Errands", input: { model }, by }, ctx);
+			return new Session(this, sessionOf(workspace), folder, `/w/${this.home}/${project.workspace}/${workspace}`);
+		}, context);
+	}
+}
+
+export class Session {
+	readonly roam: Roam;
+	readonly id: SessionId;
+	readonly folder: string;
+	readonly path: string;
+
+	constructor(roam: Roam, id: SessionId, folder: string, path: string) {
+		this.roam = roam;
+		this.id = id;
+		this.folder = folder;
+		this.path = path;
+	}
+
+	async #main(ctx: Ctx<PiRoamPrincipal>) {
+		const agent = await this.#agent(ctx);
+		const conversation = (await until(agent.main, (key) => key !== null, within("the main conversation", ctx)))!;
+		return { agent, conversation, main: await ctx.get(AgentConversation, { session: this.id, conversation }) };
+	}
+
+	async #agent(ctx: Ctx<PiRoamPrincipal>) {
+		const things = await ctx.get(ThingsList, { workspace: this.id, kind: AgentKind.name, from: "" });
+		const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the agent", ctx))).rows;
+		return ctx.get(AgentKind.contract, { workspace: this.id, thing: idOf(AgentKind, row!)! });
+	}
+
+	send = (words: string, { by = this.roam.me, later = false, parts = [] as SendPart[] } = {}) =>
+		this.roam.as(by, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "send")!.submit({ parts: [words, ...parts], whenBusy: later ? "followUp" : "steer", requestId: uuidv7() }, ctx)));
+
+	/** A file in the session's folder, as a mention. */
+	file = (name: string) =>
+		this.roam.as(this.roam.me, async (ctx) => {
+			const things = await ctx.get(ThingsList, { workspace: this.roam.home, kind: ThisDevice.name, from: "" });
+			const [row] = (await until(things.list, (list) => list.rows.length > 0, within("this Mac", ctx))).rows;
+			return { kind: "mention", type: "pi.files.file", subject: { machine: idOf(ThisDevice, row!)!, path: join(this.folder, name) }, label: name } as SendPart;
+		});
+
+	/** What only the probe plugin can do in this session (see `probe/worker.ts`). */
+	probe = (what: "agent" | "plugin" | "direct") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), what);
+	#probed = (what: "answers" | "requests") => {
+		const file = join(process.env.RBF_AGY_PROBE!, `${this.id}.${what}`);
+		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+	};
+	directAnswers = () => this.#probed("answers");
+	/** What Roam gave each model, one row for each request. */
+	requests = () => this.#probed("requests").map((line) => JSON.parse(line) as { model: string; messages: { role: string; content: unknown }[] });
+	compact = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "configure")!.compact({}, ctx)));
+
+	stop = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "stop")!.abort(ctx)));
+
+	pick = ({ provider, model, effort = "off" }: Pick) =>
+		this.roam.as(this.roam.me, async (ctx) => {
+			const { agent, conversation } = await this.#main(ctx);
+			await withTicks(agent, "configure")!.setModel({ model: { provider, model: ids.model(model), thinking: effort }, conversation }, ctx);
+		});
+	pickOther = () => this.pick({ provider: this.roam.other, model: "faux-1" });
+	pickAgy = (model = "gemini-4-neon", effort: ModelThinkingLevel = "low") => this.pick({ provider: this.roam.agy, model, effort });
+
+	#view = () =>
+		this.roam.as(this.roam.me, async (ctx) => {
+			const { view } = withTicks((await this.#main(ctx)).main, "read")!;
+			return (await until(view, (seen) => seen !== null, within("the chat", ctx))) as ConversationView;
+		});
+	entries = async () => (await this.#view()).entries;
+	#live = async () => ((await this.#view()).docs["pi.live"] ?? {}) as LiveState;
+	/** What the page shows of the answer AGY is writing. */
+	live = async () => {
+		const { generation } = await this.#live();
+		return (generation?.message?.content ?? []).map((part) => ("text" in part ? part.text : "")).join("");
+	};
+
+	/** The chat as Tom reads it, a row for each piece. */
+	rows = async () => (await this.entries()).flatMap(rowsOf);
+	sees = (words: string, times = 1) => eventually(`the chat shows "${words}"`, this.rows, (rows) => rows.filter((row) => row.includes(words)).length >= times);
+	outcomes = async () => (await this.entries()).flatMap((entry) => (OutcomeEntry.is(entry) ? [[entry.data.state, entry.data.reason].filter(Boolean).join(" ")] : []));
+	/** Waits until Roam's run is over. */
+	rests = async () => void (await eventually("Roam's run ends", this.#live, ({ run }) => run === undefined));
+	/** Waits until AGY's turns are over, and Roam has drawn all they showed. */
+	ends = async (times = 1) => {
+		await eventually(`${times} turns end`, this.outcomes, (all) => all.length >= times);
+		await this.rests();
+	};
+
+	#log(): { in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; result?: unknown } }[] {
+		const file = join(this.folder, "agy.jsonl");
+		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+	}
+	/** What AGY was sent, by ACP method. */
+	calls = (method: string) => this.#log().flatMap((row) => (row.in?.method === method ? [row.in.params ?? {}] : []));
+	/** The messages AGY got. */
+	got = () => this.calls("session/prompt").map(({ prompt }) => (prompt as { text: string }[]).map((part) => part.text).join("\n"));
+	/** The order AGY got its calls in. */
+	order = () => this.#log().flatMap((row) => (row.in?.method === undefined ? [] : [row.in.method]));
+	log = () => this.#log();
+	gets = (words: string) => eventually(`AGY gets "${words}"`, this.got, (all) => all.some((each) => each.includes(words)));
+	pids = () => (existsSync(join(this.folder, "pids")) ? readFileSync(join(this.folder, "pids"), "utf8").split("\n").filter(Boolean).map(Number) : []);
+	unset = (file: string) => rmSync(join(this.folder, file));
+	set = (file: string, words = "") => writeFileSync(join(this.folder, file), words);
+
+	workerPid = async () => {
+		const state = (await this.roam.server.workers(context))[this.id];
+		return state !== undefined && "pid" in state ? (state.pid as number) : undefined;
+	};
+}
+
+function rowsOf(entry: EntryRecord): string[] {
+	if (LineEntry.is(entry)) return [`line: ${text(entry.data.reason)}`];
+	if (RefusedEntry.is(entry)) return entry.data.drawn ? [`line: ${text.render(refusal(entry.data))}`] : [];
+	const message = entry.model?.[0];
+	if (message?.role === "user") {
+		const parts = typeof message.content === "string" ? [message.content] : message.content.map((part) => (part.type === "text" ? part.text : `<${part.type}>`));
+		return [`me: ${parts.at(-1)}`];
+	}
+	if (message?.role === "toolResult") {
+		const words = message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		return [`output${message.isError ? " (error)" : ""}: ${stateOf(message.details)}${words}`];
+	}
+	if (message?.role !== "assistant") return [];
+	const said = message.content.map((part) => {
+		if (part.type === "text") return `text: ${part.text}`;
+		if (part.type === "thinking") return `thinking: ${part.thinking}`;
+		return part.type === "toolCall" ? `step: ${part.name === STEP_TOOL ? (part.arguments.command ?? part.arguments.file ?? part.arguments.title) : part.name}` : "";
+	});
+	return [...said, ...(message.errorMessage === undefined || message.stopReason === "aborted" ? [] : [`error: ${message.errorMessage}`]), ...(message.stopReason === "aborted" ? ["stopped"] : [])];
+}
+
+const stateOf = (details: unknown) => {
+	const state = (details as { state?: string } | undefined)?.state;
+	return state === undefined ? "" : `[${state}] `;
+};

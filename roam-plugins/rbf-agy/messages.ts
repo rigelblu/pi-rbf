@@ -1,10 +1,45 @@
+import type { MessageData } from "@earendil-works/pi-roam/v1";
+import type { RefusalReason } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
 
+// The keys from `newContext` on are the reasons that contract.ts stores in Tom's sessions.
 export const messages = agyPlugin.messages({
 	en: {
 		agy: "AGY",
 		notInstalled: "AGY isn't installed on this Mac. Install it, then press Refresh models.",
 		signedOut: "AGY isn't signed in on this Mac. Run agy in a terminal, sign in, then press Refresh models.",
 		noList: "AGY didn't list its models. Press Refresh models to try again.",
+		nothingToSend: "Nothing to send to AGY.",
+
+		newContext: "AGY starts with new context. Earlier messages are not transferred.",
+		limit: "AGY reached a limit. Its answer may be cut off.",
+		declined: "AGY refused this request.",
+		switched: "AGY was stopped, because you picked another model.",
+		unconfirmed: "AGY stop could not be verified. Commands it started may still be running.",
+		lost: "AGY stopped answering. It may have done part of the task.",
+		restarted: "AGY was interrupted. Your message was not sent again.",
+		odd: "AGY ended its turn in a way this plugin doesn't know. The task outcome is unknown.",
+
+		signIn: "AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.",
+		noStart: "AGY could not start. Your message was not sent. Send it again.",
+		noSwitch: (choice: string) => `AGY could not switch to ${choice}. Your message was not sent. Pick another one and send it again.`,
+		size: "AGY needs nonempty text of at most 256 KiB. Your message was not sent.",
+		command: (name: string) => `AGY would run /${name} as its own command. Roam doesn't send AGY commands yet. Your message was not sent.`,
+		noCommandList: (name: string) => `Can't tell whether AGY has a /${name} command. Your message was not sent. Send it again.`,
+		notOwner: (owner: string) => `Only ${owner} can send AGY messages here. Your message was not sent.`,
+		image: "AGY can't take images in Roam yet. Your message was not sent.",
+		machine: (machine: string) => `AGY runs only on this Mac, and this session works on ${machine}. Your message was not sent.`,
+		missedMessages: "AGY didn't see the messages since its last answer. Your message was not sent. Start a new session to use AGY.",
+		unknownOutcome:
+			"Earlier AGY work has an unknown outcome. Your message was not sent. Check any changes and running commands, then start a new session.",
+		tooSoon: "You stopped before AGY got your message. It was not sent.",
+		refused: (reason: string) => `AGY refused this message${reason === "" ? "" : `: "${reason}"`}. Your message was not sent.`,
 	},
+});
+
+/** The words for a stored refusal: `about` fills its name, model or machine. */
+export const refusal = ({ reason, about }: { readonly reason: RefusalReason; readonly about: readonly string[] }): MessageData => ({
+	...messages.message("tooSoon"),
+	key: reason,
+	params: [...about],
 });
