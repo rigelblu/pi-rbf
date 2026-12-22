@@ -1,5 +1,6 @@
 // AGY's model list, from `agy models`. It sends no prompt.
 import { execFile } from "node:child_process";
+import { AGY_API } from "./contract.ts";
 import { AGY_EXECUTABLE, sanitizeDisplayText } from "./lib/agy-native.ts";
 
 const LIST_MS = 10_000;
@@ -12,7 +13,7 @@ export type Listing =
 	| { readonly kind: "listed"; readonly models: readonly AgyModel[] }
 	| { readonly kind: "failed"; readonly reason: "notInstalled" | "signedOut" | "noList"; readonly details: string };
 
-const agyBinary = () => process.env.RBF_AGY_BIN || AGY_EXECUTABLE;
+export const agyBinary = () => process.env.RBF_AGY_BIN || AGY_EXECUTABLE;
 
 export function parseModels(text: string): AgyModel[] {
 	const models = new Map<string, { id: string; name: string; efforts: string[] }>();
@@ -54,7 +55,7 @@ export function listModels(): Promise<Listing> {
 export const definitionOf = ({ id, name, efforts }: AgyModel) => ({
 	id,
 	name,
-	api: "agy",
+	api: AGY_API,
 	provider: "agy",
 	baseUrl: "stdio://agy",
 	reasoning: efforts.length > 0,

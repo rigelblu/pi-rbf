@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.agy-probe",
+	"version": "0.0.0",
+	"title": "Probe",
+	"description": "Does in a test's session what a person can't: writes as another agent, asks the model directly, works on a second machine."
+}

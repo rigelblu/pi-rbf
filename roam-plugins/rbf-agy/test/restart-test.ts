@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { after, beforeEach, it } from "node:test";
+import { play, Roam, text } from "./sessions.ts";
+
+let roam: Roam;
+// Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
+beforeEach(async () => {
+	roam ??= await Roam.start();
+});
+after(() => roam?.close());
+
+it("17 crash: Roam restarts between turns and in the middle of one", async () => {
+	const between = await roam.session();
+	const during = await roam.session();
+	const long = play(["text", "Building."], ["start", "a", "make"], ["wait", 20_000]);
+	await between.send(play(["text", "Looking."], ["start", "a", "ls"], ["done", "a", "a.txt"], ["text", "One file."]));
+	await between.ends();
+	const before = await between.rows();
+	await during.send(long);
+	await during.sees("step: make");
+
+	await roam.restart();
+	assert.deepEqual(await between.rows(), before);
+	await between.send("next");
+	await between.ends(2);
+	assert.equal(between.calls("session/new").length, 1);
+	assert.equal(new Set(between.calls("session/prompt").map(({ sessionId }) => sessionId)).size, 1);
+
+	await during.sees(`line: ${text("restarted")}`);
+	await during.send("carry on");
+	await during.sees(`error: ${text("unknownOutcome")}`);
+	assert.deepEqual(during.got(), [long]);
+});

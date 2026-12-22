@@ -1,9 +1,10 @@
-import { CodeSnippet, Notice, Stack } from "@earendil-works/elanor-react";
+import { CodeSnippet, Notice, Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, RowList, TerminalIcon, type ThingSettingsProps, thingPage, useAction, useMessageText } from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
-import { Agy } from "./contract.ts";
-import { messages } from "./messages.ts";
+import { entryRenderer } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Agy, LineEntry, RefusedEntry } from "./contract.ts";
+import { messages, refusal } from "./messages.ts";
 
 const SETTINGS_READ = ["info", "models", "modelsRefreshedAt"] as const;
 
@@ -44,6 +45,13 @@ export default defineFacet((_host, self) => {
 		views: [],
 		configuration: true,
 		settings: { component: Settings, read: SETTINGS_READ },
+	});
+	entryRenderer(self, LineEntry, function Line({ entry }) {
+		return <Text>{useMessageText()(messages.message(entry.data.reason))}</Text>;
+	});
+	entryRenderer(self, RefusedEntry, function Refused({ entry: { data } }) {
+		const text = useMessageText();
+		return data.drawn ? <Text>{text(refusal(data))}</Text> : null;
 	});
 	self.contribute(Translations, messages.translations);
 });

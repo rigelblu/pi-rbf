@@ -1,8 +1,8 @@
 import { constant, defineFacet, epochNow, invalid, method, obj } from "@earendil-works/pi-roam/v1";
 import { DEFAULT_PROMPT_CACHE, ModelCatalog, type ModelId, type ModelInfo, ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
-import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { People, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
-import { AGY_TYPE, Agy } from "./contract.ts";
+import { AGY_TYPE, Agy, OWNER_ID, OWNER_NAME } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { definitionOf, type Listing, listModels } from "./models.ts";
 import { agyPlugin } from "./plugin.ts";
@@ -68,7 +68,10 @@ export default defineFacet((host, self) => {
 				models: object.list("models", models.rows).value,
 				modelsRefreshedAt: object.derive([models.refreshedAt], ([at]) => at),
 				promptCache: constant(NO_WARMING),
-				authorize: async () => ({ auth: {} }),
+				authorize: async (_args, ctx) => {
+					const { person, name } = await (await ctx.get(People, {})).owner({}, ctx);
+					return { auth: {}, env: { [OWNER_ID]: person, [OWNER_NAME]: name } };
+				},
 				signInAgain: async () => {
 					throw invalid("args", "rbf.agy: AGY signs in itself");
 				},
