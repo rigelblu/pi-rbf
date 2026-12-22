@@ -1039,7 +1039,7 @@ module.exports = function run(cfg) {
 				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
 				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
-				// A message sent meanwhile joins, and is answered after the last step. `["refuse"]`: from here on AGY refuses such a message.
+				// A message sent meanwhile joins, and is answered after the last step. `["until", file]` waits for a file in AGY's folder. `["refuse", ms]`: from here on AGY refuses such a message, after that long.
 				case "play": {
 					const st = steerTurn(turn, sid), calls = {};
 					const say = (kind, t) => notify(sid, { sessionUpdate: kind, content: { type: "text", text: t } });
@@ -1049,8 +1049,9 @@ module.exports = function run(cfg) {
 						if (what === "text") say("agent_message_chunk", a);
 						else if (what === "think") say("agent_thought_chunk", a);
 						else if (what === "wait") await steerWait(st, a);
+						else if (what === "until") while (!st.cancelled && !fs.existsSync(a)) await steerWait(st, 20);
 						else if (what === "end") { steerEnd(st, a); st.done = false; steer = st; }
-						else if (what === "refuse") st.onJoin = joinId => { error(joinId, -32602, "Invalid prompt: not now"); return false; };
+						else if (what === "refuse") st.onJoin = joinId => { setTimeout(() => error(joinId, -32602, "Invalid prompt: not now"), a ?? 0); return false; };
 						else if (what === "ask") { st.asking++; record({ permissionReply: await ask(`play-${a}`, "session/request_permission", { ...fixture.permissionParams, sessionId: sid, toolCall: { toolCallId: a, status: "pending", ...calls[a], ...b } }) }); st.asking--; }
 						else if (what === "done" || what === "fail") call({ sessionUpdate: "tool_call_update", rawOutput: { output: b } }, what === "done" ? "completed" : "failed");
 						else {

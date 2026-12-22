@@ -14,7 +14,7 @@ fail() { echo "$*" >&2; exit 1; }
 [[ -d "$RUNTIME/pi-roam/node_modules" ]] || fail "Pi Roam isn't at $APP. Set PI_ROAM_APP."
 
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rbf-agy.XXXXXX")" && pwd -P)"
-trap 'command rm -rf "$T"' EXIT
+trap 'pkill -9 -f "$T" || true; command rm -rf "$T"' EXIT
 mkdir "$T/home" "$T/tmp"
 ln -s "$RUNTIME/pi-roam/node_modules" "$T/node_modules"
 echo '{ "type": "module" }' >"$T/package.json"
@@ -49,12 +49,15 @@ env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$T/home" TMPDIR="$T/tmp" LANG=en
   PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN="$CHROMIUM" PI_ROAM_SHOTS="$SHOTS/" \
   AGY_REAL_MODELS="$T/agy-models" AGY_REAL_NO_PROMPT="$T/agy-no-prompt" AGY_REPO="$REPO" AGY_ROAM_APP="$APP" \
   "$RUNTIME/node/bin/node" --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register \
-  --test --test-timeout=60000 --test-reporter=spec ${1:+--test-name-pattern="^$1"} "${TESTS[@]}" 2>&1 | tee "$T/out.txt"
+  --test --test-force-exit --test-timeout=60000 --test-reporter=spec ${1:+--test-name-pattern="^$1"} "${TESTS[@]}" 2>&1 | tee "$T/out.txt"
 code=${PIPESTATUS[0]}
 set -e
 # Check the output too: Node exits 0 when a test is skipped or the name matches none, and prints a ✔ for each file with no match.
-grep '^[✔✖] ' "$T/out.txt" | grep -Ev -- '(-test|/real-agy)\.ts \(' | grep -Eq "^✔ (${1:-.})" || fail "No test passed for \"${1:-}\"."
+# Not `grep -q`: it stops at the first match, and pipefail then takes the cut-off grep before it for a failure.
+grep '^ *[✔✖] ' "$T/out.txt" | grep -Ev -- '(-test|/real-agy)\.ts \(' | grep -E "^ *✔ (${1:-.})" >/dev/null || fail "No test passed for \"${1:-}\"."
 grep -Eq '^ℹ skipped 0' "$T/out.txt" || fail "Some tests were skipped."
 ! grep -q "log-marker-21" "$T/out.txt" || fail "A log holds chat text."
+for _ in {1..20}; do pgrep -f "$T" >/dev/null || break; sleep 0.25; done
+! pgrep -fl "$T" || fail "These are still running."
 echo "Pictures, if any: $SHOTS"
 exit "$code"

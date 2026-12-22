@@ -25,8 +25,8 @@ const closed = async (s: Session, request: Awaited<ReturnType<Session["card"]>>[
 it("6 allow: AGY waits for the answer, gets it once, and finishes in the same turn", async () => {
 	const s = await roam.session();
 	await s.send(ASKS);
-	const { request, description, why } = await s.card();
-	assert.deepEqual([description, why], ["AGY asks to run a command\nnpm test", `in ${s.folder}`]);
+	const { request, title, description, why } = await s.card();
+	assert.deepEqual([text.render(title as Parameters<typeof text.render>[0]), description, why], ["AGY", "AGY asks to run a command\nnpm test", `in ${s.folder}`]);
 	await pause(1_000);
 	assert.deepEqual([s.replies(), (await s.rows()).slice(1)], [[], ["step: npm test"]]);
 	await s.answer(request, true);

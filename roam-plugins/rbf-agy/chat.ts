@@ -4,13 +4,13 @@ import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harne
 import type { Api, ConversationId, EntryId, ExecutionEnv, Model } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ChatEntry, LineEntry, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
-import { AcpRpcError } from "./lib/agy-acp.ts";
+import { AcpLostError, AcpRpcError } from "./lib/agy-acp.ts";
 import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
 import { parsePermissionRequest } from "./lib/agy-native.ts";
 import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
-import { log, Stored } from "./stored.ts";
-import { Ask, type Cards, CUT_OFF, callOf, cardOf, endOf, type StepCall, type StepEnd, Turn } from "./turn.ts";
+import { log, type Past, Stored } from "./stored.ts";
+import { Ask, type Cards, CUT_OFF, callOf, cardOf, endOf, LEFT, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
@@ -31,9 +31,11 @@ export type Roam = {
 	machineName(location: Location): string | undefined;
 	/** Roam keeps the worker while any chat is busy. Call it when that may have changed. */
 	busy(): void;
+	/** Withdraws the cards a worker left open when it died. */
+	withdrawOld(): Promise<void>;
 };
 export type Request = {
-	/** The conversation's choice of provider, which isn't `model.provider`. */
+	/** The conversation's choice of provider, which isn't `model.provider`. Empty once Tom has picked another one. */
 	readonly provider: string;
 	readonly model: Model<Api>;
 	readonly effort: string | undefined;
@@ -72,7 +74,7 @@ export class Chat {
 	}
 
 	get busy(): boolean {
-		return this.#live || this.#running.size > 0;
+		return this.#live || this.#running.size > 0 || this.#agy?.state === "retired";
 	}
 
 	/** Answers one request: with a new message for AGY, or with what the running turn shows next. */
@@ -81,19 +83,19 @@ export class Chat {
 		this.#provider = request.provider;
 		const running = this.#turn;
 		const goesOn = running?.step !== undefined && request.results.includes(running.step.id) && !running.abort.signal.aborted;
-		if (goesOn) running.placed = (await this.roam.asWorker((ctx) => this.#stored.past(request.model.provider, ctx))).waiting;
+		if (goesOn) running.placed = (await this.roam.asWorker((ctx) => this.#stored.past(ctx))).waiting;
 		let turn = goesOn ? running : await this.#begin(request, false);
 		let began = false;
 		while (turn !== undefined) {
-			while (turn.placed.length > 0 && turn.shown.length === 0 && turn.state === undefined && request.signal?.aborted !== true) {
-				await this.#handOver(turn, turn.placed);
+			while (turn.placed.length > 0 && turn.shown.length === 0 && turn.state === undefined && !turn.abort.signal.aborted && request.signal?.aborted !== true) {
+				await this.#handOver(turn, turn.placed, request.signal);
 				await sleep(POLL_MS);
 			}
 			const shown = await turn.next(request.signal);
 			if (shown === undefined) {
 				// Roam marks an answer that has begun as stopped.
 				if (began) this.#stored.saysStopped(turn.id);
-				turn.stop("stop");
+				await this.#stop(turn);
 				await turn.ended;
 				throw new Stopped();
 			}
@@ -108,10 +110,7 @@ export class Chat {
 		answer.done();
 	}
 
-	/**
-	 * Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes. It runs nothing: AGY does.
-	 * `endsRun`: Tom picked another provider's model, which must not go on with AGY's task.
-	 */
+	/** Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes. It runs nothing: AGY does. */
 	async step(call: string, signal: AbortSignal | undefined, cards: Cards): Promise<(StepEnd & { readonly endsRun?: true }) | undefined> {
 		const turn = this.#turn;
 		const step = turn?.step;
@@ -121,21 +120,19 @@ export class Chat {
 		let card: RequestId | undefined;
 		try {
 			for (;;) {
-				if (signal?.aborted) {
-					turn.stop("stop");
-					throw new Stopped();
-				}
+				if (signal?.aborted) throw new Stopped();
 				const waits = step.ask !== undefined && step.ask.answered === undefined;
 				if (waits || turn.shown.length === 0) movedOn = undefined;
 				else movedOn ??= Date.now();
 				const left = movedOn !== undefined && Date.now() - movedOn > LET_GO_MS;
 				const cut = turn.state === "unknown" || step.ask?.answered === "closed";
-				const end: StepEnd | undefined = step.end ?? (cut ? CUT_OFF : left ? { state: "left", output: "Still running. AGY carried on." } : undefined);
+				const end: StepEnd | undefined = step.end ?? (cut ? CUT_OFF : left ? LEFT : undefined);
 				if (end !== undefined || Date.now() - looked > LOOK_MS) {
 					looked = Date.now();
-					if (await this.switched()) {
-						turn.stop("switched");
+					if (turn.abort.signal.aborted || (await this.#makesRoom(turn))) {
 						await turn.ended;
+						await this.#notSent(turn.placed.splice(0), "tooSoon", []);
+						if (this.#running.size > 0) await this.#leave(turn.why);
 						return { ...(step.end ?? CUT_OFF), endsRun: true };
 					}
 				}
@@ -148,57 +145,119 @@ export class Chat {
 					card ??= await cards.raise(step.ask!.card, turn.owner.id);
 					const answer = await cards.answer(card);
 					if (answer !== undefined) turn.settle(step, answer);
-				} else await this.#handOver(turn, [...turn.placed, ...(await this.#stored.waiting())]);
+				} else await this.#handOver(turn, [...turn.placed, ...(await this.#stored.waiting())], signal);
 				await sleep(POLL_MS);
 			}
 		} catch (error) {
-			if (signal?.aborted) turn.stop("stop");
-			if (signal?.aborted || step.ask === undefined) throw error;
-			reportError("rbf.agy: asking for permission", error, BACKGROUND_CONTEXT);
-			turn.settle(step, "unreadable");
-			return step.end;
+			if (signal?.aborted) {
+				await this.#stop(turn);
+				throw error;
+			}
+			reportError("rbf.agy: waiting for a step", error, BACKGROUND_CONTEXT);
+			if (step.ask !== undefined && step.ask.answered === undefined) turn.settle(step, "unreadable");
+			if (step.end === undefined) step.left = true;
+			return step.end ?? (turn.state === undefined ? LEFT : CUT_OFF);
 		} finally {
 			if (card !== undefined && (step.ask!.answered === "closed" || step.ask!.answered === "unreadable")) await cards.withdraw(card);
 		}
 	}
 
-	runEnded() {
-		if (this.#live) this.#turn!.stop("stop");
+	async #stop(turn: Turn): Promise<void> {
+		turn.stop("stop");
+		await this.#notSent(turn.placed.splice(0), "tooSoon", []);
+	}
+
+	runEnded(stopped: boolean) {
+		if (this.#live) this.#turn!.stop(stopped ? "stop" : "restarted");
 		this.#stored.runEnded();
 	}
 
-	switched(): Promise<boolean> {
+	/** Stops AGY once Tom picked another provider's model, or when the plugin can't find out: it must not start beside AGY. */
+	async #makesRoom(turn: Turn): Promise<boolean> {
+		const why = await this.#switched().then(
+			(yes) => (yes ? "switched" : undefined),
+			(error: unknown) => {
+				reportError("rbf.agy: looking up the picked model", error, BACKGROUND_CONTEXT);
+				return "restarted" as const;
+			},
+		);
+		if (why !== undefined) turn.stop(why);
+		return why !== undefined;
+	}
+
+	/** `false` when all there is to answer is what AGY has or refused, or when the plugin can't tell whether AGY must leave first. */
+	async mayAsk(isAgy: () => Promise<boolean>): Promise<boolean> {
+		try {
+			// The model Roam is about to ask can be the one from before the pick.
+			const left = this.#provider !== "" && (await this.#switched());
+			if (left) await this.#leave();
+			return (!left && (await isAgy())) || !(await this.#closesCut());
+		} catch (error) {
+			// Without AGY here, a failed look must not cost Tom another model's answer.
+			if (this.#agy === undefined) throw error;
+			reportError("rbf.agy: looking up the picked model", error, BACKGROUND_CONTEXT);
+			await this.#leave("restarted");
+			await this.#notSent((await this.roam.asWorker((ctx) => this.#stored.past(ctx))).waiting, "noStart", []);
+			return false;
+		}
+	}
+
+	/** Says that a turn was cut off by the end of its worker, when another provider's model comes next. Whether that model has nothing to answer. */
+	async #closesCut(): Promise<boolean> {
+		const { cut, answered } = await this.roam.asWorker((ctx) => this.#stored.tail(ctx));
+		if (!cut && !answered) return false;
+		const past = await this.roam.asWorker((ctx) => this.#stored.past(ctx));
+		await this.#cutOff(past.last);
+		if (answered) await this.#stored.refuse(past.waiting.map((message) => ({ message, reason: "unknownOutcome", about: [] })));
+		return answered;
+	}
+
+	#switched(): Promise<boolean> {
 		return this.roam.asWorker(async (ctx) => {
 			const { model } = await (await this.#stored.conversation(ctx)).agent(ctx);
 			return model !== undefined && model.provider !== this.#provider;
 		});
 	}
 
-	/** Stops AGY, and what it left running, before another provider's model gets the conversation. */
-	async leave(): Promise<void> {
+	/** Stops AGY, and what it left running. */
+	async #leave(why: StoppedBy = "switched"): Promise<void> {
 		if (this.#live) {
-			this.#turn!.stop("switched");
+			this.#turn!.stop(why);
 			await this.#turn!.ended;
 		}
 		const cut = this.#running.size > 0 || this.#agy?.waking === true;
-		await this.#close();
-		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, "stopped", "switched");
+		const [state, reason] = (await this.#close()) ? (["stopped", why] as const) : (["unknown", "unconfirmed"] as const);
+		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, state, reason);
 	}
 
-	/** The worker is closing, so nothing can be stored: the next worker finds a turn that never ended. */
 	async end(): Promise<void> {
 		if (this.#live) this.#turn!.state = "unknown";
 		await this.#close();
 	}
 
-	async #close(): Promise<void> {
-		const agy = this.#agy;
-		this.#agy = undefined;
+	/** Stops work AGY started by itself, which no run shows yet. */
+	#stopOwnWork(): void {
+		if (!this.#agy?.waking) return;
+		this.#agy.abandonWake();
+		this.#agy.stopAbandonedWake();
 		this.#running.clear();
 		this.roam.busy();
-		if (agy === undefined) return;
-		await agy.close().catch((error: unknown) => reportError("rbf.agy: closing AGY", error, BACKGROUND_CONTEXT));
-		log("closed", { pid: agy.child.pid ?? null });
+	}
+
+	/** Resolves once AGY has ended, with whether it stopped its work first. */
+	async #close(): Promise<boolean> {
+		this.#running.clear();
+		const agy = this.#agy;
+		if (agy === undefined) return true;
+		const closing = agy.close();
+		this.roam.busy();
+		const outcome = await closing.catch((error: unknown) => reportError("rbf.agy: closing AGY", error, BACKGROUND_CONTEXT));
+		if (this.#agy === agy) {
+			this.#agy = undefined;
+			log("closed", { pid: agy.child.pid ?? null });
+			this.roam.busy();
+		}
+		return outcome?.classification === "clean";
 	}
 
 	/** Sends what waits, or says why not. `undefined`: there is nothing to show, and the answer ends as it is. */
@@ -209,13 +268,10 @@ export class Chat {
 			await this.#end(before, "unknown", "restarted");
 		}
 		const { model, signal, context } = request;
-		const past = await this.roam.asWorker((ctx) => this.#stored.past(model.provider, ctx));
+		const past = await this.roam.asWorker((ctx) => this.#stored.past(ctx));
 		const { last } = past;
-		const cut = last !== undefined && last.state === undefined;
-		if (cut) {
-			await this.#stored.store(OutcomeEntry, { turn: last.turn, state: "unknown", reason: "restarted" });
-			this.#stored.owe(last.turn, "restarted");
-		} else if (last !== undefined && last.reason !== "stop" && !past.drawn.some(({ turn, reason }) => turn === last.turn && reason === last.reason)) this.#stored.owe(last.turn, last.reason);
+		const cut = await this.#cutOff(last);
+		if (!cut && last !== undefined && last.reason !== "stop" && !past.drawn.some(({ turn, reason }) => turn === last.turn && reason === last.reason)) this.#stored.owe(last.turn, last.reason);
 		// They're about the turn before, so they go above this answer.
 		if (!again) await this.#stored.drawOwed();
 
@@ -231,14 +287,13 @@ export class Chat {
 			return this.#stored.refuse(nots);
 		};
 		const tooSoon = async () => {
+			this.#stopOwnWork();
 			await refuse("tooSoon");
 			throw new Stopped();
 		};
 
 		if (cut || last?.state === "unknown" || before?.state === "unknown") return refuse("unknownOutcome");
 		if (past.missed) return refuse("missedMessages");
-		going = await sift(going, nots, (message) => checkMessage(message, request.owner));
-		if (going.length === 0) return this.#stored.refuse(nots);
 		const harness = this.roam.harness();
 		let at: Location | undefined;
 		let env: ExecutionEnv | undefined;
@@ -251,6 +306,8 @@ export class Chat {
 		}
 		if (at === undefined || env === undefined) return refuse("noStart");
 		if (env.id !== "node:local") return refuse("machine", this.roam.machineName(at) ?? "another machine");
+		going = await sift(going, nots, (message) => checkMessage(message, request.owner));
+		if (going.length === 0) return this.#stored.refuse(nots);
 
 		let agy: AcpOwner;
 		try {
@@ -276,13 +333,26 @@ export class Chat {
 		await this.#stored.refuse(nots.splice(0));
 
 		const turn = new Turn(agy, request.owner, this.#running);
+		if (await this.#makesRoom(turn)) {
+			await this.#leave(turn.why);
+			return refuse("tooSoon");
+		}
 		await this.#stored.sent(turn.id, going, joins ? agy.heldPair() : { model: model.id, effort: effort ?? null });
+		if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext" });
 		if (signal?.aborted) {
 			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop" });
 			return tooSoon();
 		}
-		if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext", heard: false });
 		return this.#start(turn, this.#prompt(turn, going), going);
+	}
+
+	/** Whether AGY's last turn has no outcome, because its worker ended first. Then it gets one. */
+	async #cutOff(last: Past["last"]): Promise<boolean> {
+		if (last === undefined || last.state !== undefined) return false;
+		await this.#stored.store(OutcomeEntry, { turn: last.turn, state: "unknown", reason: "restarted" });
+		this.#stored.owe(last.turn, "restarted");
+		void this.roam.withdrawOld();
+		return true;
 	}
 
 	async #showOwnWork(agy: AcpOwner, owner: Owner): Promise<Turn> {
@@ -299,32 +369,36 @@ export class Chat {
 	}
 
 	/** Gives AGY messages in the middle of its turn, once it's between two steps. A refused one leaves AGY at work. */
-	async #handOver(turn: Turn, waiting: readonly Waiting[]): Promise<void> {
+	async #handOver(turn: Turn, waiting: readonly Waiting[], signal: AbortSignal | undefined): Promise<void> {
 		if (waiting.length === 0) return;
 		const nots: Not[] = [];
 		const checked = await sift(waiting, nots, (message) => checkMessage(message, turn.owner));
 		const going = await sift(checked, nots, (message) => checkCommand(message, turn.agy));
+		// Look after the messages are read: Tom picks the other model before he writes to it.
+		if (await this.#makesRoom(turn)) return;
 		await this.#stored.refuse(nots);
 		turn.placed = turn.placed.filter((message) => going.includes(message));
-		if (going.length === 0 || turn.asking || turn.abort.signal.aborted || !turn.agy.handOverReady()) return;
+		if (going.length === 0 || turn.asking || signal?.aborted || turn.abort.signal.aborted || turn.agy.diverged || !turn.agy.handOverReady()) return;
 		// Let go first: AGY's turn could end while `sent` is being stored, and the message then starts AGY's next one.
 		turn.agy.release();
+		let sent: Waiting[] = [];
 		try {
-			await this.#stored.sent(turn.id, going, turn.agy.heldPair());
-		} catch (error) {
-			this.#goOn(turn);
-			throw error;
+			sent = await this.#stored.sent(turn.id, going, turn.agy.heldPair());
+		} finally {
+			if (sent.length === 0) this.#goOn(turn);
 		}
+		if (sent.length === 0) return;
 		turn.placed = [];
-		if (!turn.abort.signal.aborted) turn.handed.push(...going.flatMap(({ submission }) => (submission === undefined ? [] : [submission])));
-		void this.#run(turn, this.#prompt(turn, going), going);
+		if (signal?.aborted) turn.stop("stop");
+		void this.#run(turn, this.#prompt(turn, sent), sent);
 	}
 
 	/** Shows the rest of a turn that was let go for a message AGY didn't take. */
 	#goOn(turn: Turn): void {
 		turn.agy.showReleased();
 		if (turn.agy.waking) void this.#run(turn, this.#attach(turn), []);
-		else void this.#end(turn, "finished", null);
+		else if (turn.agy.state === "idle") void this.#end(turn, "finished", null);
+		else void this.#end(turn, "unknown", "lost");
 	}
 
 	async #open(folder: string, signal: AbortSignal | undefined): Promise<AcpOwner> {
@@ -372,7 +446,7 @@ export class Chat {
 		// Roam shows one card for each step call, so a second question about a step needs a call of its own.
 		if (step === undefined || step.end !== undefined || step.left || step.ask !== undefined) {
 			const { kind, title, command } = asked;
-			step = turn.add(asked.toolCallId, step?.call ?? callOf({ kind, title, rawInput: { CommandLine: command } }));
+			step = turn.add(asked.toolCallId, step?.call ?? callOf({ kind, title, rawInput: { ...Object.fromEntries(asked.parameters), CommandLine: command } }));
 		}
 		return new Promise((done) => {
 			step.ask = new Ask(cardOf(asked), (answer) => {
@@ -389,7 +463,7 @@ export class Chat {
 	async #speaksUp(agy: AcpOwner): Promise<void> {
 		// `takesPrompt` is false when a turn already shows them.
 		if (this.#agy !== agy || !agy.takesPrompt) return;
-		if (await this.switched()) await this.leave();
+		if (await this.#switched()) await this.#leave();
 		else await this.#stored.wake();
 	}
 
@@ -408,8 +482,14 @@ export class Chat {
 		tool: (update) => turn.tool(update),
 	});
 
-	#prompt = (turn: Turn, going: readonly Waiting[]) => () =>
-		turn.agy.prompt(going.map(typed).join("\n\n"), this.#handlers(turn), { signal: turn.abort.signal, cancelGraceMs: STOP_GRACE_MS });
+	#prompt = (turn: Turn, going: readonly Waiting[]) => async (): Promise<AcpPromptResult> => {
+		const { agy, abort } = turn;
+		if (abort.signal.aborted && agy.state === "released" && !agy.working) {
+			await agy.stopReleased();
+			return { stopReason: "cancelled", diverged: agy.diverged, usage: undefined, unsent: true };
+		}
+		return agy.prompt(going.map(typed).join("\n\n"), this.#handlers(turn), { signal: abort.signal, cancelGraceMs: STOP_GRACE_MS });
+	};
 
 	#attach = (turn: Turn) => async (): Promise<AcpPromptResult> => {
 		let stopReason = "end_turn";
@@ -426,19 +506,29 @@ export class Chat {
 
 	async #run(turn: Turn, work: () => Promise<AcpPromptResult>, going: readonly Waiting[]): Promise<void> {
 		const { agy } = turn;
+		let end: [TurnState, OutcomeReason | null];
 		try {
 			const result = await work();
-			if (!result.released) await this.#end(turn, ...endOf(result, turn.why));
+			if (result.released) return;
+			if (result.unsent) await this.#notSent(going, "tooSoon", []);
+			end = endOf(result, turn.why);
 		} catch (error) {
 			const joined = agy.state === "released";
 			if (error instanceof AcpRpcError && (joined || (isAcpUpFrontRefusal(error) && agy.state === "idle"))) {
 				const about = [oneLine(error.wireMessage ?? "", 200).replace(/\.$/, "")];
 				if (joined) this.#goOn(turn);
-				turn.handed = turn.handed.filter((each) => !going.some(({ submission }) => submission === each));
-				await this.#stored.refuse(going.map((message) => ({ message, reason: "refused", about }))).catch((failed: unknown) => reportError("rbf.agy: a refusal wasn't stored", failed, BACKGROUND_CONTEXT));
+				await this.#notSent(going, "refused", about);
 				if (!joined) await this.#end(turn, "finished", "refused");
-			} else await this.#end(turn, "unknown", error instanceof AcpCancelTimeoutError ? "unconfirmed" : "lost");
+				return;
+			}
+			if ((error instanceof AcpLostError || error instanceof AcpCancelTimeoutError) && error.unsent) await this.#notSent(going, turn.abort.signal.aborted ? "tooSoon" : "unknownOutcome", []);
+			end = ["unknown", error instanceof AcpCancelTimeoutError ? "unconfirmed" : "lost"];
 		}
+		await this.#end(turn, ...end);
+	}
+
+	async #notSent(going: readonly Waiting[], reason: RefusalReason, about: readonly string[]): Promise<void> {
+		await this.#stored.refuse(going.map((message) => ({ message, reason, about }))).catch((error: unknown) => reportError("rbf.agy: a refusal wasn't stored", error, BACKGROUND_CONTEXT));
 	}
 
 	async #end(turn: Turn, state: TurnState, reason: OutcomeReason | null): Promise<void> {
@@ -448,7 +538,8 @@ export class Chat {
 		if (state === "unknown") void this.#close();
 		// AGY ends its commands with a stopped turn.
 		if (state === "stopped") this.#running.clear();
-		await this.#stored.outcome(turn.id, state, reason, turn.handed);
+		if (turn.abort.signal.aborted) await this.#notSent(turn.placed.splice(0), "tooSoon", []);
+		await this.#stored.outcome(turn.id, state, reason);
 		this.roam.busy();
 		turn.show({ over: true });
 		turn.settled();

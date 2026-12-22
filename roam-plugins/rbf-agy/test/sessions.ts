@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, Request, type RequestId, RequestInbox, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, Request, type RequestId, RequestInbox, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
@@ -55,8 +55,10 @@ export function agyInFolders(): string {
 		`${bin}.cjs`,
 		`const { existsSync, readFileSync } = require("node:fs");
 const at = (name) => process.cwd() + "/" + name;
+// The scripted AGY joins what it reads as text, and one read can end inside an "é".
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
-	if (existsSync(at("kill-worker-on-prompt")) && String(chunk).includes('"session/prompt"')) process.kill(process.ppid, "SIGKILL");
+	if (existsSync(at("kill-worker-on-prompt")) && chunk.includes('"session/prompt"')) process.kill(process.ppid, "SIGKILL");
 });
 require(${JSON.stringify(join(process.env.AGY_REPO!, "extensions/test-support/agy-acp-fake.cjs"))})({ log: at("agy.jsonl"), mode: "agy-1.5.14," + (existsSync(at("mode")) ? readFileSync(at("mode"), "utf8") : ""), release: at("release") });
 `,
@@ -188,6 +190,12 @@ export class Session {
 	send = (words: string, { by = this.roam.me, later = false, parts = [] as SendPart[], to = "agent" as "agent" | "people" } = {}) =>
 		this.roam.as(by, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "send")!.submit({ parts: [words, ...parts], whenBusy: later ? "followUp" : "steer", to, requestId: uuidv7() }, ctx)));
 
+	/** Takes back the only message in Roam's queue. Editing it there starts with this too. */
+	takeBack = async () => {
+		const [item] = await this.#inbox();
+		return this.roam.as(this.roam.me, async (ctx) => withTicks((await this.#main(ctx)).main, "send")!.withdraw({ item: item!.id }, ctx));
+	};
+
 	/** A file in the session's folder, as a mention. */
 	file = (name: string) =>
 		this.roam.as(this.roam.me, async (ctx) => {
@@ -197,7 +205,7 @@ export class Session {
 		});
 
 	/** What only the probe plugin can do in this session (see `probe/worker.ts`). */
-	probe = (what: "agent" | "plugin" | "page" | "fork" | "direct") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), JSON.stringify({ what, person: this.roam.me.person }));
+	probe = (what: "agent" | "plugin" | "page" | "fork" | "direct", words = "psst") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), JSON.stringify({ what, words, person: this.roam.me.person }));
 	/** The worker dies once it has the next answer, before Roam stores it. */
 	diesAfterAnswer = () => writeFileSync(join(process.env.RBF_AGY_PROBE!, `${this.id}.die`), "");
 	#probed = (what: "answers" | "requests") => {
@@ -208,6 +216,10 @@ export class Session {
 	requests = () => this.#probed("requests").map((line) => JSON.parse(line) as { model: string; messages: { role: string; content: unknown }[] });
 	compact = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "configure")!.compact({}, ctx)));
 
+	/** The project's right to archive and delete what is in it. */
+	#move = async (ctx: Ctx<PiRoamPrincipal>) => withTicks(await ctx.get(Workspace, { workspace: this.path.split("/")[3] as WorkspaceId }), "move")!;
+	archive = () => this.roam.as(this.roam.me, async (ctx) => void (await (await this.#move(ctx)).archiveWorkspace({ workspace: this.id, archived: true }, ctx)));
+	delete = () => this.roam.as(this.roam.me, async (ctx) => void (await (await this.#move(ctx)).removeWorkspace({ workspace: this.id }, ctx)));
 	stop = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "stop")!.abort(ctx)));
 
 	card = () =>
@@ -255,9 +267,10 @@ export class Session {
 	rows = async () => (await this.entries()).flatMap(rowsOf);
 	sees = (words: string, times = 1) => eventually(`the chat shows "${words}"`, this.rows, (rows) => rows.filter((row) => row.includes(words)).length >= times);
 	/** Tom's messages that aren't in the chat yet. */
-	queued = async () => {
-		const items = ((await this.#view()).docs["pi.inbox"] as unknown as { items: readonly { content?: readonly { text?: string }[] }[] } | undefined)?.items ?? [];
-		return items.flatMap(({ content }) => (content === undefined ? [] : [content.map(({ text: words }) => words ?? "<image>").at(-1)!]));
+	queued = async () => (await this.#inbox()).map(({ content }) => content!.map(({ text: words }) => words ?? "<image>").at(-1)!);
+	#inbox = async () => {
+		const { items = [] } = ((await this.#view()).docs["pi.inbox"] ?? {}) as { items?: readonly { id: number; content?: readonly { text?: string }[] }[] };
+		return items.filter(({ content }) => content !== undefined);
 	};
 	/** What the plugin stored before AGY got something. */
 	sent = async () => (await this.entries()).flatMap((entry) => (SentEntry.is(entry) ? [entry.data] : []));
@@ -269,12 +282,17 @@ export class Session {
 		await this.rests();
 	};
 
-	#log(): { permissionReply?: unknown; in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; result?: unknown } }[] {
+	#log(): { permissionReply?: unknown; in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; id?: unknown; result?: unknown; error?: unknown } }[] {
 		const file = join(this.folder, "agy.jsonl");
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 	}
 	calls = (method: string) => this.#log().flatMap((row) => (row.in?.method === method ? [row.in.params ?? {}] : []));
-	got = () => this.calls("session/prompt").map(({ prompt }) => (prompt as { text: string }[]).map((part) => part.text).join("\n"));
+	got = () => this.calls("session/prompt").map(wordsOf);
+	/** Count with this, not `got`, when AGY asks something: it refuses a message that crosses its question, and gets it again after the answer. */
+	took = () => {
+		const log = this.#log();
+		return log.flatMap((row) => (row.in?.method === "session/prompt" && !log.some(({ out }) => out?.error !== undefined && out.id === row.in!.id) ? [wordsOf(row.in.params ?? {})] : []));
+	};
 	order = () => this.#log().flatMap((row) => (row.in?.method === undefined ? [] : [row.in.method]));
 	log = () => this.#log();
 	gets = (words: string) => eventually(`AGY gets "${words}"`, this.got, (all) => all.some((each) => each.includes(words)));
@@ -295,6 +313,8 @@ export class Session {
 		return state !== undefined && "pid" in state ? (state.pid as number) : undefined;
 	};
 }
+
+const wordsOf = ({ prompt }: Record<string, unknown>) => (prompt as { text: string }[]).map((part) => part.text).join("\n");
 
 function rowsOf(entry: EntryRecord): string[] {
 	if (LineEntry.is(entry)) return [`line: ${text.render(line(entry.data))}`];

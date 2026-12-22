@@ -17,6 +17,8 @@ export type RpcId = number | string;
 
 /** The connection can no longer be trusted or used. `reason` is Pi-written text, never AGY's. */
 export class AcpLostError extends Error {
+	/** As `AcpPromptResult.unsent`. */
+	unsent?: boolean;
 	constructor(readonly reason: string) {
 		super(`AGY ACP link ended: ${reason}`);
 		this.name = "AcpLostError";

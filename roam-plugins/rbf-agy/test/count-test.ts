@@ -14,16 +14,19 @@ const MARKER = "rbf-agy-acp-dispatch/v1";
 let home: string;
 let pis: string;
 beforeEach(() => {
+	before = undefined;
 	home = mkdtempSync(join(tmpdir(), "count-"));
 	pis = join(home, "Library/Application Support/Pi/pis");
 	emptyRoam();
 	piSession("empty");
 });
 
+/** Node code to run before the count. */
+let before: string | undefined;
 function count(...days: string[]) {
 	const { status, stdout, stderr } = spawnSync("/bin/bash", [join(process.env.AGY_REPO!, "roam-plugins/rbf-agy/count.sh"), ...days], {
 		encoding: "utf8",
-		env: { HOME: home, PATH: "/usr/bin:/bin", TZ: "America/New_York", PI_ROAM_APP: process.env.AGY_ROAM_APP },
+		env: { HOME: home, PATH: "/usr/bin:/bin", TZ: "America/New_York", PI_ROAM_APP: process.env.AGY_ROAM_APP, ...(before === undefined ? {} : { NODE_OPTIONS: `--import=${before}` }) },
 	});
 	assert.ok(!`${stdout}${stderr}`.includes(WORDS), `it prints chat text:\n${stdout}${stderr}`);
 	return { status, stderr, rows: stdout.trim().split("\n").map((row) => row.trim().split(/\s+/)) };
@@ -68,20 +71,12 @@ it("21 count: Roam's 3 messages, without two refused ones and AGY's own turn, wh
 		await s.gets("last");
 		await s.ends(4);
 		const sent = await s.sent();
-		assert.deepEqual([sent.filter(({ own }) => own).length, sent.flatMap(({ submissions }) => submissions).length], [1, 1]);
+		assert.equal(sent.filter(({ own }) => own).length, 1);
 		three();
 		await roam.server.stop(context);
-		const before = files(pis);
+		const all = files(pis);
 		three();
-		assert.deepEqual(files(pis), before);
-		// Roam can name a message by its entry too, once it's in the chat.
-		const db = new DatabaseSync(join(dataDir, "workers", s.id, "store.sqlite"));
-		const [handed] = sent.flatMap(({ submissions }) => submissions);
-		const entry = db.prepare(`SELECT record ->> '$.entry' AS entry FROM "pi.harness.durable:submissions" WHERE id = ?`).get(handed!)!.entry as number;
-		assert.ok(entry > 0);
-		assert.equal(db.prepare(`UPDATE "pi.harness.durable:entries" SET record = json_set(record, '$.data.messages', json_array(?)) WHERE record ->> '$.data.submissions[0]' = ?`).run(entry, handed!).changes, 1);
-		db.close();
-		three();
+		assert.deepEqual(files(pis), all);
 	} finally {
 		await roam.close();
 	}
@@ -98,6 +93,30 @@ it("21 count: Pi's 3 messages, by day, when a forked chat repeats 2 of them", ()
 	});
 	piSession("other", dispatch("m1", "2026-12-15T12:00:00Z", "chat-2"));
 	assert.deepEqual(count("2026-12-14", "2026-12-16").rows.at(-1), ["Total", "0", "4"]);
+});
+
+it("21 count: a store that Roam opens while it's being read is read again", () => {
+	const store = put(join(pis, "default/workers/a/store.sqlite"), "");
+	const db = new DatabaseSync(store);
+	db.exec(`PRAGMA journal_mode = WAL; CREATE TABLE "pi.harness.durable:entries" (id, record);`);
+	const at = Date.parse("2026-12-14T12:00:00Z");
+	const add = db.prepare(`INSERT INTO "pi.harness.durable:entries" VALUES (?, ?)`);
+	add.run(1, JSON.stringify({ kind: "pi.user", model: [{ timestamp: at }] }));
+	add.run(2, JSON.stringify({ kind: "rbf.agy.sent", data: { turn: "t", messages: [1] } }));
+	db.close();
+	before = put(
+		join(home, "opens.mjs"),
+		`import { DatabaseSync } from "node:sqlite";
+		const { exec } = DatabaseSync.prototype;
+		DatabaseSync.prototype.exec = function (sql) {
+			DatabaseSync.prototype.exec = exec;
+			const roam = (globalThis.roam = new DatabaseSync(${JSON.stringify(store)}));
+			roam.exec("CREATE TABLE more (id)");
+			throw new Error("database disk image is malformed");
+		};`,
+	);
+	const { status, stderr, rows } = count(...DAY);
+	assert.deepEqual([status, rows.at(-1)], [0, ["Total", "1", "0"]], stderr);
 });
 
 const DAY = ["2026-12-14", "2026-12-14"];

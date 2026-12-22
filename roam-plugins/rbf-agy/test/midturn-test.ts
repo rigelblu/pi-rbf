@@ -29,10 +29,10 @@ it("13 waiting messages: AGY gets two during a command, in order and once each",
 		await s.send(words);
 		assert.ok((await reaches(s, words, from)) < 1_000);
 	}
-	assert.deepEqual((await s.rows()).slice(1), ["step: make"]);
+	assert.deepEqual((await s.rows()).slice(1), ["step: make", "me: use pnpm", "me: and lint"]);
 	await s.ends();
 	assert.deepEqual(s.got(), [works(4_000), "use pnpm", "and lint"]);
-	assert.deepEqual((await s.rows()).slice(1), ["step: make", "output: [ran] built", "me: use pnpm", "me: and lint", "text: Built. Got: use pnpm | and lint"]);
+	assert.deepEqual((await s.rows()).slice(1), ["step: make", "me: use pnpm", "me: and lint", "output: [ran] built", "text: Built. Got: use pnpm | and lint"]);
 	assert.deepEqual(await s.outcomes(), ["finished"]);
 	await s.send("next");
 	await s.ends(2);
@@ -99,7 +99,7 @@ it("13 waiting messages: AGY ends before it could take one, and gets it next", a
 	assert.deepEqual(await s.outcomes(), ["finished", "finished"]);
 });
 
-it("27 stop then send: AGY already got the waiting message", async () => {
+it("27 stop then send: AGY got a message in the middle of its turn", async () => {
 	const s = await roam.session();
 	await s.send(works(9_000));
 	await s.sees("step: make");
@@ -107,8 +107,9 @@ it("27 stop then send: AGY already got the waiting message", async () => {
 	await s.gets("use pnpm");
 	await s.stop();
 	await s.ends();
-	await s.sees(`line: ${text("stopHeard")}`);
+	await s.sees(`line: ${text("stop")}`);
 	assert.equal((await s.rows()).filter((row) => row.startsWith("line")).length, 1);
+	assert.equal((await s.rows()).filter((row) => row === "me: use pnpm").length, 1);
 	assert.deepEqual(await s.queued(), []);
 	await s.send("use pnpm, please");
 	await s.ends(2);
@@ -176,6 +177,18 @@ it("34 AGY says no: a message that would join its turn, and then Tom stops", asy
 	assert.deepEqual(await s.outcomes(), ["stopped stop"]);
 });
 
+it("34 AGY says no: a message that would join its turn, after Tom has pressed Stop", async () => {
+	const s = await roam.session();
+	await s.send(play(["refuse", 600], ["start", "a", "make"], ["wait", 9_000]));
+	await s.sees("step: make");
+	await s.send("use pnpm");
+	await s.gets("use pnpm");
+	await s.stop();
+	await s.ends();
+	await s.sees(`line: ${text("stop")}`);
+	assert.deepEqual((await s.rows()).filter((row) => row.startsWith("line")), [`line: ${text("tooSoon")}`, `line: ${text("stop")}`]);
+});
+
 it("29 pick mid-turn: another AGY model starts with the next message", async () => {
 	const s = await roam.session();
 	const set = () => s.log().flatMap(({ in: call }) => (call?.method === "session/set_config_option" ? [`${call.params!.value}`] : call?.method === "session/prompt" ? ["prompt"] : []));
@@ -225,15 +238,15 @@ it("29 pick mid-turn: a command AGY left running ends before the other model get
 	assert.deepEqual(await s.outcomes(), ["finished", "stopped switched"]);
 });
 
-it("29 pick mid-turn: AGY speaks up after another provider was picked, and is closed", async () => {
-	const s = await roam.session();
+for (const mode of ["", "cancel-timeout"]) it(`29 pick mid-turn: AGY speaks up after another provider was picked, and is closed${mode && `, in ${mode}`}`, async () => {
+	const s = await roam.session({ mode });
 	await s.send(play(["start", "a", "make"], ["text", "Meanwhile."], ["wait", 1_000], ["end", "end_turn"], ["wait", 1_500], ["done", "a", "built"], ["text", "It's built."]));
 	await s.ends();
 	await s.pickOther();
 	await gone(s);
-	await s.sees(`line: ${text("switched")}`);
+	await s.sees(`line: ${text("unconfirmed")}`);
 	await pause(300);
-	assert.deepEqual([others(s), (await s.rows()).filter((row) => row.startsWith("own"))], [0, []]);
+	assert.deepEqual([others(s), (await s.rows()).filter((row) => row.startsWith("own")), await s.outcomes()], [0, [], ["finished", "unknown unconfirmed"]]);
 });
 
 it("29 pick mid-turn: a message still waiting goes to the model Tom picked", async () => {
@@ -244,8 +257,36 @@ it("29 pick mid-turn: a message still waiting goes to the model Tom picked", asy
 		await s.send("use pnpm");
 		await (reached ? s.gets("use pnpm") : eventually("the message waits", s.queued, (all) => all.length === 1));
 		await s.pickOther();
+		if (reached) {
+			// AGY has it, so the other model must not start on it too.
+			await s.sees(`line: ${text("switched")}`);
+			await s.rests();
+			await pause(300);
+			assert.deepEqual([others(s), (await s.rows()).filter((row) => row === "me: use pnpm").length, await s.queued()], [0, 1, []]);
+			await s.send("your turn");
+		}
 		await s.sees("text: Other");
 		await s.rests();
 		assert.deepEqual([others(s), s.got().length, await s.outcomes(), s.pids().filter(alive)], [1, reached ? 2 : 1, ["stopped switched"], []]);
+		if (!reached) continue;
+		assert.match(JSON.stringify(s.requests().at(-1)!.messages), /use pnpm.*your turn/);
+		await s.pickAgy();
+		await s.send("back");
+		await s.sees(`line: ${text("missedMessages")}`);
+		assert.equal(s.got().length, 2);
 	}
+});
+
+it("13 waiting messages: one placed as AGY's process goes away is refused below the line that says so", async () => {
+	const s = await roam.session();
+	await s.send(play(["text", "Looking."], ["wait", 800], ["start", "a", "ls"], ["wait", 100], ["done", "a", "a.txt"], ["text", "One file."], ["wait", 9_000]));
+	await eventually("text streams", s.live, (live) => live !== "");
+	await s.send("use pnpm");
+	await s.sees("me: use pnpm");
+	process.kill(s.pids()[0]!, "SIGKILL");
+	await s.ends();
+	await s.sees(`line: ${text("lost")}`);
+	const rows = await s.rows();
+	assert.equal(s.got().length, 1);
+	assert.ok(rows.indexOf(`line: ${text("lost")}`) < rows.indexOf(`line: ${text("unknownOutcome")}`), JSON.stringify(rows));
 });

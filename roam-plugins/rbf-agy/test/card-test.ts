@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, it } from "node:test";
 import { context, page } from "./roam.ts";
-import { agyInFolders, type PlayStep, play, Roam, type Session, text } from "./sessions.ts";
+import { agyInFolders, eventually, type PlayStep, play, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
 let w: Awaited<ReturnType<typeof page>>;
@@ -83,6 +83,47 @@ it("16 card text: a long command, whole, in the chat and in the Inbox", async ()
 	assert.deepEqual(w.browser.errors, []);
 });
 
+/** The height each word or line break starts at, and how many lines it's drawn over. */
+const heights = (start: string) =>
+	w.browser.evaluate(`(() => {
+		const code = [...document.querySelectorAll("[data-agy-asks]")].find((each) => each.checkVisibility() && each.textContent.startsWith(${JSON.stringify(start)}));
+		const words = [...code.children].filter((each) => each.textContent.trim() !== "");
+		const row = Math.min(...words.map((each) => each.getBoundingClientRect().height));
+		return words.map((each) => ({ word: each.textContent, top: Math.round(each.getBoundingClientRect().top), rows: Math.round(each.getBoundingClientRect().height / row) }));
+	})()`) as Promise<{ word: string; top: number; rows: number }[]>;
+
+it("16 card text: six lines draw as six, and a flag at the end of a line moves down whole", async () => {
+	const six = ["cd web", "npm ci", "npm run lint", "npm run build", "npm test", "echo done"];
+	// Line after line gets longer, so in some the flag comes where the card ends.
+	const flags = Array.from({ length: 40 }, (_, nth) => `${"npm ".repeat(nth)}ci --no-audit`);
+	const s = await roam.session();
+	await s.send(play(["start", "a", "six"], ["ask", "a", { rawInput: { CommandLine: six.join("\n") } } as never], ["start", "b", "flags"], ["ask", "b", { rawInput: { CommandLine: flags.join("\n") } } as never]));
+	const places = (request: string) => [["chat", s.path], ["Inbox", inbox(request)]] as const;
+	const first = await s.card();
+	for (const [place, path] of places(first.request)) {
+		await w.open(path);
+		await w.sees("Allow");
+		const words = await heights(six[0]!);
+		assert.deepEqual([...Map.groupBy(words, ({ top }) => top).values()].map((line) => line.map(({ word }) => word).join(" ")), six, place);
+		await w.shot(`16-six-lines-${place}`);
+	}
+	await s.answer(first.request, true);
+	const second = await eventually("the second card", s.cards, (cards) => cards.length === 1 && cards[0]!.request !== first.request);
+	for (const [place, path] of places(second[0]!.request)) {
+		await w.open(path);
+		await w.sees("Allow");
+		const words = await heights(flags[0]!);
+		const flagged = words.flatMap((each, nth) => (each.word === "--no-audit" ? [{ ...each, moved: each.top > words[nth - 1]!.top }] : []));
+		assert.equal(flagged.length, flags.length);
+		assert.ok(flagged.every(({ rows }) => rows === 1), `${place}: a flag is split`);
+		assert.ok(flagged.some(({ moved }) => moved) && flagged.some(({ moved }) => !moved), `${place}: no flag comes where the card ends`);
+		await w.shot(`16-flags-${place}`);
+	}
+	await s.answer(second[0]!.request, false);
+	await s.ends();
+	assert.deepEqual(w.browser.errors, []);
+});
+
 it("16 card text: a file change", async () => {
 	const s = await roam.session();
 	const file = `/Users/someone/src/shop/${"a-long-folder-name/".repeat(9)}notes.md`;
@@ -135,6 +176,7 @@ for (const [name, steps, plugin] of stops) {
 		await w.sees("Start of conversation");
 		await s.stop();
 		await s.ends();
+		await w.sees(plugin === 1 ? text("stop") : "\nStopped");
 		await w.shot(`27-stop-${name.replaceAll(" ", "-")}`);
 		assert.deepEqual([await count(text("stop")), await count("\nStopped")], [plugin, 1 - plugin]);
 	});
@@ -202,7 +244,7 @@ it("24 works by itself: the page says so, and its card can be answered", async (
 	assert.deepEqual(w.browser.errors, []);
 });
 
-it("27 stop then send: the page after AGY already got the waiting message", async () => {
+it("27 stop then send: the page after AGY got a message in the middle of its turn", async () => {
 	const s = await roam.session();
 	await s.send(play(["start", "a", "make"], ["wait", 9_000]));
 	await s.sees("step: make");
@@ -210,10 +252,10 @@ it("27 stop then send: the page after AGY already got the waiting message", asyn
 	await s.send("use pnpm");
 	await s.gets("use pnpm");
 	await w.sees("use pnpm");
-	await w.shot("27-already-had-it-1-sent");
+	await w.shot("27-midturn-1-sent");
 	await s.stop();
-	await w.sees(text("stopHeard"));
-	await w.shot("27-already-had-it-2-stopped");
+	await w.sees(text("stop"));
+	await w.shot("27-midturn-2-stopped");
 	assert.equal(await count("\nStopped"), 0);
 	assert.deepEqual(w.browser.errors, []);
 });

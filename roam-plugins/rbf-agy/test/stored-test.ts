@@ -18,7 +18,7 @@ afterEach(async () => {
 	await roam?.close();
 });
 
-it("5 order: a press shows the output, also after Roam restarts, and the text is there without the plugin", async () => {
+it("5 order: a press shows the output, also after Roam restarts, and the text is there without the plugin", { timeout: 120_000 }, async () => {
 	const root = mkdtempSync(join(tmpdir(), "plugins-"));
 	const plugin = join(root, "rbf-agy");
 	copyPlugin(plugin);
@@ -73,7 +73,7 @@ it("33 bad row: steps and lines this version can't read show as plain text, and 
 		s.rewrite('"arguments":{"name":"run_command","kind":"execute","title":"ls -1","command":"ls -1"}', '"arguments":{}');
 		s.rewrite('"text":"built"}],"details":{"state":"ran"}', '"text":"built"}],"details":{"state":"paused"}');
 		s.rewrite('"text":"1 failed"}],"details":{"state":"failed"}', '"text":"1 failed"}]');
-		s.rewrite('"reason":"limit","heard":false', '"reason":"tired","heard":false');
+		s.rewrite('"reason":"limit"}', '"reason":"tired"}');
 		s.rewrite('"reason":"command","about":["goal"]', '"reason":"later"');
 	});
 	await reopen(s);

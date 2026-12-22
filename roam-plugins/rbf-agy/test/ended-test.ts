@@ -99,6 +99,50 @@ it("18 no leftovers: AGY ends with its worker, closed or killed", async () => {
 	assert.ok(Date.now() - killed < 5_000);
 });
 
+for (const how of ["archive", "delete"] as const) {
+	it(`18 no leftovers: AGY ends when Tom ${how}s the session`, async () => {
+		const s = await roam.session({ mode: "ignore-eof" });
+		await s.send(LONG);
+		await s.sees("step: make");
+		const from = Date.now();
+		await s[how]();
+		await gone(s);
+		assert.ok(Date.now() - from < 5_000);
+	});
+}
+
+it("18 no leftovers: Roam keeps the worker until AGY has ended", async () => {
+	const s = await roam.session({ mode: "cancel-timeout,ignore-eof" });
+	await s.send(LONG);
+	await s.sees("step: make");
+	await s.stop();
+	await s.sees(`line: ${text("unconfirmed")}`);
+	const left = await eventually("the worker or AGY ends", async () => [(await s.workerPid()) !== undefined, s.pids().some(alive)], ([worker, agy]) => !worker || !agy);
+	assert.deepEqual(left, [true, false]);
+});
+
+it("29 pick mid-turn: the other model waits until an AGY that ignores the stop is gone", async () => {
+	const s = await roam.session({ mode: "cancel-timeout,ignore-eof" });
+	await s.send(LONG);
+	await s.sees("step: make");
+	await s.send("your turn", { later: true });
+	await s.pickOther();
+	await s.sees("text: Other");
+	assert.deepEqual(s.pids().filter(alive), []);
+	assert.deepEqual(await s.outcomes(), ["unknown unconfirmed"]);
+});
+
+it("29 pick mid-turn: a command AGY left running, when AGY doesn't end by itself", async () => {
+	const s = await roam.session({ mode: "ignore-eof" });
+	await s.send(play(["start", "a", "serve"], ["text", "It's up."], ["wait", 1_000], ["end", "end_turn"], ["wait", 9_000]));
+	await s.ends();
+	await s.pickOther();
+	await s.send("your turn");
+	await s.sees("text: Other");
+	assert.deepEqual([s.pids().filter(alive), await s.outcomes()], [[], ["finished", "unknown unconfirmed"]]);
+	await s.sees(`line: ${text("unconfirmed")}`);
+});
+
 it("27 stop then send: while a command runs", async () => {
 	const s = await roam.session();
 	await s.send(LONG);

@@ -60,34 +60,36 @@ function reading(file, read) {
  * A read-only connection to a store in WAL mode never holds up Roam's writes. But SQLite makes two files beside a store
  * that nobody has open, so that one is read as it lies there, and again if Roam opened it meanwhile.
  */
-function inStore(store) {
-	const inUse = existsSync(`${store}-wal`);
+function inStore(store, again = 3) {
+	const isInUse = () => existsSync(`${store}-wal`);
+	const inUse = isInUse();
 	const file = pathToFileURL(store);
 	if (!inUse) file.searchParams.set("immutable", "1");
-	const db = new DatabaseSync(file, { readOnly: true, timeout: 5_000 });
+	let db;
 	try {
+		db = new DatabaseSync(file, { readOnly: true, timeout: 5_000 });
 		db.exec("BEGIN");
 		const found = messagesIn(db);
-		if (inUse || !existsSync(`${store}-wal`)) return found;
+		if (inUse || !isInUse()) return found;
+	} catch (error) {
+		if (isInUse() === inUse) throw error;
 	} finally {
-		db.close();
+		db?.close();
 	}
-	return inStore(store);
+	if (again === 0) throw new Error("Roam opens and closes it all the time");
+	return inStore(store, again - 1);
 }
 
 function messagesIn(db) {
 	const entries = '"pi.harness.durable:entries"';
-	const named = db.prepare(`SELECT record ->> '$.data.turn' AS turn, record -> '$.data.messages' AS messages, record -> '$.data.submissions' AS submissions FROM ${entries} WHERE record ->> '$.kind' = ?`);
-	const placed = db.prepare(`SELECT record ->> '$.entry' AS entry FROM "pi.harness.durable:submissions" WHERE id = ?`);
+	const named = db.prepare(`SELECT record ->> '$.data.turn' AS turn, record -> '$.data.messages' AS messages FROM ${entries} WHERE record ->> '$.kind' = ?`);
 	const written = db.prepare(`SELECT record ->> '$.model[0].timestamp' AS at FROM ${entries} WHERE id = ?`);
-	// A message that waited in Roam's queue is named by its submission, and once it's in the chat it can be named by its entry too.
-	const idsOf = ({ messages, submissions }) => [...JSON.parse(messages), ...JSON.parse(submissions).map((id) => placed.get(id)?.entry ?? id)];
 	const sent = new Map();
 	for (const row of named.all("rbf.agy.sent")) {
 		// The turn's id is a UUIDv7, which starts with the time.
-		for (const id of idsOf(row)) sent.set(id, written.get(id)?.at ?? parseInt(row.turn.replaceAll("-", "").slice(0, 12), 16));
+		for (const id of JSON.parse(row.messages)) sent.set(id, written.get(id)?.at ?? parseInt(row.turn.replaceAll("-", "").slice(0, 12), 16));
 	}
-	for (const row of named.all("rbf.agy.refused")) for (const id of idsOf(row)) sent.delete(id);
+	for (const row of named.all("rbf.agy.refused")) for (const id of JSON.parse(row.messages)) sent.delete(id);
 	return sent;
 }
 
