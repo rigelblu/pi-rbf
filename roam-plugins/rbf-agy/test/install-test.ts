@@ -63,6 +63,11 @@ it("31 install: ok for each file, and the plugin loads in Roam", async () => {
 	}
 });
 
+it("31 install: the README names the versions install.sh was tested with", () => {
+	const readme = readFileSync(join(REPO, "roam-plugins/rbf-agy/README.md"), "utf8");
+	assert.ok(readme.includes(`Last tested with Roam ${constant("TESTED_ROAM")} and AGY ${constant("TESTED_AGY")}.`));
+});
+
 it("31 install: --check names an edited, a missing and an extra file, and changes nothing", () => {
 	install();
 	appendFileSync(join(plugin, "lib/agy-native.ts"), " ");

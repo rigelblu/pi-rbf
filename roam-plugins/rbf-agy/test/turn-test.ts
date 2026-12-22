@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
 import { STEP_TOOL } from "../contract.ts";
+import { look } from "./look.ts";
 import { eventually, pause, play, Roam, text } from "./sessions.ts";
 
 let roam: Roam;
@@ -10,6 +11,8 @@ beforeEach(async () => {
 	roam ??= await Roam.start({ script: ["Other here.", callAnswer(STEP_TOOL, { name: "x", kind: "x", title: "x" }), "Other again."] });
 });
 after(() => roam?.close());
+
+const count = (words: string, one: string) => words.split(one).length - 1;
 
 it("3 change model: AGY gets the new model and effort before the next message", async () => {
 	const s = await roam.session();
@@ -38,6 +41,25 @@ it("4 live text: a piece shows before AGY sends the last, and thinking shows abo
 	assert.deepEqual(await s.outcomes(), []);
 	await s.ends();
 	assert.deepEqual((await s.rows()).slice(1), ["thinking: Weighing it.", "text: One. Two. Three."]);
+});
+
+it("4 live text: the page shows the first piece while AGY writes, and what it thought above it", async () => {
+	const s = await roam.session();
+	const w = await look(s);
+	try {
+		await w.sees("Start of conversation");
+		await s.send(play(["think", "Weighing it."], ["text", "One. "], ["wait", 2_500], ["text", "Two. "], ["text", "Three."]));
+		// Tom's message holds each word once.
+		await eventually("the first piece shows", async () => count(await w.words(), "One."), (times) => times === 2);
+		assert.equal(count(await w.words(), "Three."), 1);
+		assert.deepEqual(await s.outcomes(), []);
+		await w.shot("4-live-text");
+		await w.sees("One. Two. Three.");
+		const words = await w.words();
+		assert.ok(words.lastIndexOf("Thought", words.indexOf("One. Two. Three.")) > 0, words);
+	} finally {
+		await w.close();
+	}
 });
 
 it("5 order: text AGY wrote before a step stays above it, while the step runs and after", async () => {
@@ -149,6 +171,38 @@ it("14 come back: AGY's first message goes alone after another provider answered
 	await s.send("again");
 	await s.ends(2);
 	assert.equal((await s.rows()).filter((row) => row.includes(text("newContext"))).length, 1);
+});
+
+it("14 come back: Roam's search finds a word of AGY's first piece of text", async () => {
+	const s = await roam.session();
+	await s.send(play(["text", "The zanzibar module is first."], ["start", "a", "ls"], ["done", "a", "a.txt"], ["text", "One file."]));
+	await s.ends();
+	const w = await look(s);
+	try {
+		await w.press("Search");
+		await w.browser.wait(`!!document.querySelector("input[role=combobox]")`);
+		await w.browser.type("input[role=combobox]", "zanzibar");
+		await w.sees("Search messages for “zanzibar”");
+		await w.browser.enter();
+		await w.browser.wait(`/Errands · Project\\s+The zanzibar module is first\\./.test(document.body.innerText)`);
+		await w.shot("14-search");
+	} finally {
+		await w.close();
+	}
+});
+
+it("14 come back: a forked conversation gets an AGY chat of its own", async () => {
+	const s = await roam.session();
+	await s.send("one");
+	await s.ends();
+	s.probe("fork");
+	await s.gets("psst");
+	await s.send("two");
+	await s.ends(2);
+	const [first, forked, second] = s.calls("session/prompt").map(({ sessionId }) => sessionId);
+	assert.deepEqual(s.got(), ["one", "psst", "two"]);
+	assert.deepEqual([s.calls("session/new").length, first === forked, first === second], [2, false, true]);
+	assert.ok((await s.rows()).every((row) => !row.includes("psst")));
 });
 
 it("14 come back: another model that calls AGY's step tool gets an error", async () => {

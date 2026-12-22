@@ -53,7 +53,7 @@ env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$T/home" TMPDIR="$T/tmp" LANG=en
 code=${PIPESTATUS[0]}
 set -e
 # Check the output too: Node exits 0 when a test is skipped or the name matches none, and prints a ✔ for each file with no match.
-grep '^[✔✖] ' "$T/out.txt" | grep -Ev -- '(-test|/real-agy)\.ts \(' | grep -q "^✔ ${1:-}" || fail "No test passed for \"${1:-}\"."
+grep '^[✔✖] ' "$T/out.txt" | grep -Ev -- '(-test|/real-agy)\.ts \(' | grep -Eq "^✔ (${1:-.})" || fail "No test passed for \"${1:-}\"."
 grep -Eq '^ℹ skipped 0' "$T/out.txt" || fail "Some tests were skipped."
 ! grep -q "log-marker-21" "$T/out.txt" || fail "A log holds chat text."
 echo "Pictures, if any: $SHOTS"

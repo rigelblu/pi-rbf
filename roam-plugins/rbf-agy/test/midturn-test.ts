@@ -14,12 +14,10 @@ after(() => roam?.close());
 
 const works = (ms: number) => play(["start", "a", "make"], ["wait", ms], ["done", "a", "built"], ["text", "Built. "]);
 const gone = (s: Session) => eventually("AGY's process ends", () => s.pids().filter(alive), (left) => left.length === 0);
-/** How long AGY takes to get it. */
 const reaches = async (s: Session, words: string, from = Date.now()) => {
 	await s.gets(words);
 	return Date.now() - from;
 };
-/** The requests another provider's model got. */
 const others = (s: Session) => s.requests().filter(({ model }) => model === "faux-1").length;
 
 it("13 waiting messages: AGY gets two during a command, in order and once each", async () => {

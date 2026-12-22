@@ -17,7 +17,7 @@ import { line, messages, refusal } from "../messages.ts";
 import { Box } from "./probe/contract.ts";
 import { addAgy, PLUGIN, REAL_LIST } from "./roam.ts";
 
-export type Person = Extract<PiRoamPrincipal, { kind: "person" }>;
+type Person = Extract<PiRoamPrincipal, { kind: "person" }>;
 type Pick = { readonly provider: ProviderId; readonly model: string; readonly effort?: ModelThinkingLevel };
 
 export const text = messages.in(undefined);
@@ -89,7 +89,7 @@ export class Roam {
 	}
 
 	/** `edits` go into a copy of the plugin, each a file, its words and the new ones. With a `sharedRoot`, the plugin is what lies in there. */
-	static async start({ edits = [], script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly edits?: readonly Edit[]; readonly sharedRoot?: string } = {}): Promise<Roam> {
+	static async start({ edits = [], script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly edits?: readonly Edit[]; readonly sharedRoot?: string; readonly dataDir?: string } = {}): Promise<Roam> {
 		process.env.RBF_AGY_BIN = agyInFolders();
 		process.env.RBF_AGY_PROBE = mkdtempSync(join(tmpdir(), "probes-"));
 		// Roam takes no plugin that lies inside another.
@@ -185,8 +185,8 @@ export class Session {
 		return ctx.get(AgentKind.contract, { workspace: this.id, thing: idOf(AgentKind, row!)! });
 	}
 
-	send = (words: string, { by = this.roam.me, later = false, parts = [] as SendPart[] } = {}) =>
-		this.roam.as(by, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "send")!.submit({ parts: [words, ...parts], whenBusy: later ? "followUp" : "steer", requestId: uuidv7() }, ctx)));
+	send = (words: string, { by = this.roam.me, later = false, parts = [] as SendPart[], to = "agent" as "agent" | "people" } = {}) =>
+		this.roam.as(by, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "send")!.submit({ parts: [words, ...parts], whenBusy: later ? "followUp" : "steer", to, requestId: uuidv7() }, ctx)));
 
 	/** A file in the session's folder, as a mention. */
 	file = (name: string) =>
@@ -197,7 +197,7 @@ export class Session {
 		});
 
 	/** What only the probe plugin can do in this session (see `probe/worker.ts`). */
-	probe = (what: "agent" | "plugin" | "direct") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), what);
+	probe = (what: "agent" | "plugin" | "page" | "fork" | "direct") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), JSON.stringify({ what, person: this.roam.me.person }));
 	/** The worker dies once it has the next answer, before Roam stores it. */
 	diesAfterAnswer = () => writeFileSync(join(process.env.RBF_AGY_PROBE!, `${this.id}.die`), "");
 	#probed = (what: "answers" | "requests") => {
@@ -205,13 +205,11 @@ export class Session {
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
 	};
 	directAnswers = () => this.#probed("answers");
-	/** What Roam gave each model, one row for each request. */
 	requests = () => this.#probed("requests").map((line) => JSON.parse(line) as { model: string; messages: { role: string; content: unknown }[] });
 	compact = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "configure")!.compact({}, ctx)));
 
 	stop = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "stop")!.abort(ctx)));
 
-	/** The card a step waits on. */
 	card = () =>
 		eventually("a card waits for an answer", () => this.cards(), (cards) => cards.length > 0).then((cards) => cards[0]!);
 	cards = () =>
@@ -264,7 +262,6 @@ export class Session {
 	/** What the plugin stored before AGY got something. */
 	sent = async () => (await this.entries()).flatMap((entry) => (SentEntry.is(entry) ? [entry.data] : []));
 	outcomes = async () => (await this.entries()).flatMap((entry) => (OutcomeEntry.is(entry) ? [[entry.data.state, entry.data.reason].filter(Boolean).join(" ")] : []));
-	/** Waits until Roam's run is over. */
 	rests = async () => void (await eventually("Roam's run ends", this.#live, ({ run }) => run === undefined));
 	/** Waits until AGY's turns are over, and Roam has drawn all they showed. */
 	ends = async (times = 1) => {
@@ -276,11 +273,8 @@ export class Session {
 		const file = join(this.folder, "agy.jsonl");
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 	}
-	/** What AGY was sent, by ACP method. */
 	calls = (method: string) => this.#log().flatMap((row) => (row.in?.method === method ? [row.in.params ?? {}] : []));
-	/** The messages AGY got. */
 	got = () => this.calls("session/prompt").map(({ prompt }) => (prompt as { text: string }[]).map((part) => part.text).join("\n"));
-	/** The order AGY got its calls in. */
 	order = () => this.#log().flatMap((row) => (row.in?.method === undefined ? [] : [row.in.method]));
 	log = () => this.#log();
 	gets = (words: string) => eventually(`AGY gets "${words}"`, this.got, (all) => all.some((each) => each.includes(words)));

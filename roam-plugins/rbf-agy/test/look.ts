@@ -24,7 +24,6 @@ export async function look(s: Session) {
 		opened,
 		draws: (expected: readonly string[]) => eventually("the page's steps", lines, (seen) => JSON.stringify(seen) === JSON.stringify(expected)),
 		expanded: (nth: number) => evaluate<string>(`${line(nth)}.getAttribute("aria-expanded")`),
-		/** Opens a step and says what's under it. */
 		openStep: async (nth: number) => {
 			await evaluate(`${line(nth)}.click()`);
 			return opened(nth);
@@ -35,7 +34,6 @@ export async function look(s: Session) {
 			const places = parts.map((part) => words.lastIndexOf(part));
 			assert.deepEqual(places, places.toSorted((a, b) => a - b), words);
 		},
-		/** How the page draws these words. */
 		styleOf: (words: string) =>
 			evaluate<{ color: string; size: number }>(
 				`(() => { const { color, fontSize } = getComputedStyle([...document.querySelectorAll("p")].findLast((each) => each.textContent === ${JSON.stringify(words)})); return { color, size: parseFloat(fontSize) }; })()`,

@@ -38,6 +38,7 @@ const shown = () =>
 			found[model] = Object.keys(thinkingLevelMap).filter((level) => thinkingLevelMap[level] !== null);
 			assert.equal(reasoning, (found[model] as string[]).length > 0);
 		}
+		assert.equal(rows.length, Object.keys(found).length);
 		return found;
 	});
 

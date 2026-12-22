@@ -8,7 +8,7 @@ const LIST_BYTES = 256 * 1024;
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const EFFORT = /^(.+)-(low|medium|high|xhigh|max)$/;
 
-export type AgyModel = { readonly id: string; readonly name: string; readonly efforts: readonly string[] };
+type AgyModel = { readonly id: string; readonly name: string; readonly efforts: readonly string[] };
 export type Listing =
 	| { readonly kind: "listed"; readonly models: readonly AgyModel[] }
 	| { readonly kind: "failed"; readonly reason: "notInstalled" | "signedOut" | "noList"; readonly details: string };

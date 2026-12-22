@@ -98,6 +98,47 @@ it("19 someone else: only the owner's messages reach AGY, in his session and in 
 	}
 });
 
+it("19 someone else: what people say to each other stays out of Tom's message", async () => {
+	const ann = await roam.guest("Ann");
+	const s = await roam.session();
+	const whisper = "Between us: he means the old build.";
+	await s.send(whisper, { by: ann, to: "people" });
+	await s.send("first");
+	await s.ends();
+	await s.send(whisper, { by: ann, to: "people" });
+	await s.send(play(["start", "a", "make"], ["wait", 1_500], ["done", "a", "built"]));
+	await s.sees("step: make");
+	await s.send(whisper, { by: ann, to: "people" });
+	await s.send("second");
+	await s.ends(2);
+	// Roam did attach it: another provider's model reads it with the message.
+	const chats = (await s.entries()).filter(({ data }) => (data as { chat?: { messages: number } } | null)?.chat?.messages === 1);
+	assert.equal(chats.length, 3);
+	assert.deepEqual([s.got().length, s.got()[0], s.got()[2]], [3, "first", "second"]);
+	assert.ok(!JSON.stringify(s.log()).includes("Between us"));
+});
+
+it("19 someone else: a page or widget can't send in Tom's name", async () => {
+	const s = await roam.session();
+	await s.send("one");
+	await s.ends();
+	s.probe("page");
+	await s.sees("line: Only ");
+	await s.rests();
+	await answers(s, ["one"]);
+});
+
+it("15 refused: a message over 256 KiB, counted in bytes", async () => {
+	const s = await roam.session();
+	const fits = "é".repeat(128 * 1024);
+	await s.send(`${fits}a`);
+	await s.sees(`line: ${text("size")}`);
+	await s.send(fits);
+	await s.ends();
+	// The scripted AGY logs a long text as its length.
+	assert.deepEqual(s.got(), [`<${fits.length} chars>`]);
+});
+
 it("30 failed start: the message typed again goes alone", async () => {
 	const s = await roam.session();
 	s.set("broken");

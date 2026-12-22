@@ -15,7 +15,6 @@ import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed,
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
 const LET_GO_MS = 700;
-/** How long AGY has to confirm a stop. */
 const STOP_GRACE_MS = 3_000;
 /** Keep this above STOP_GRACE_MS: a message sent right after Stop waits here for the stop to be confirmed. */
 const ENDING_MS = 4_000;
@@ -57,7 +56,6 @@ export class Chat {
 	readonly #stored: Stored;
 	#agy: AcpOwner | undefined;
 	#turn: Turn | undefined;
-	/** The provider Roam asked last. */
 	#provider = "";
 	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
 	readonly #running = new Map<string, StepCall>();
@@ -169,7 +167,6 @@ export class Chat {
 		this.#stored.runEnded();
 	}
 
-	/** Whether Tom picked another provider's model. */
 	switched(): Promise<boolean> {
 		return this.roam.asWorker(async (ctx) => {
 			const { model } = await (await this.#stored.conversation(ctx)).agent(ctx);

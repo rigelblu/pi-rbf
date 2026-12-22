@@ -24,6 +24,8 @@ export const messages = agyPlugin.messages({
 		startedEditing: "Started editing",
 		didntEdit: "Didn't edit",
 		failed: "Failed",
+		showMore: "Show more",
+		showLess: "Show less",
 		itself: (words: string) => words,
 
 		wake: "AGY continued on its own.",

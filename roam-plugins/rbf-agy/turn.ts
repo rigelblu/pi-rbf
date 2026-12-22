@@ -11,15 +11,16 @@ const OUTPUT_BYTES = 64 * 1024;
 /** Starts the id of every step call the plugin makes. A later worker knows a cut off step by it. */
 export const STEP_ID = "agy-";
 export const CUT_OFF: StepEnd = { state: "unknown", output: "Not known if it finished." };
-export const NOT_RUN = {
+const NOT_RUN = {
 	no: "You said no. AGY didn't run it.",
 	late: "AGY's request was rejected after 15 minutes without an answer.",
 	unreadable: "AGY sent a request Roam can't show safely, so it was rejected.",
 };
+const NOT_CHANGED = "You said no. AGY didn't change it.";
 
 export type StepCall = { name: string; kind: string; title: string; command?: string; file?: string };
 export type StepEnd = { readonly state: StepState; readonly output: string };
-export type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
+type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
 type Shown = { readonly text: string } | { readonly thinking: string } | { readonly step: Step } | { readonly over: true };
 
 export type Card = Static<typeof Approval.input> & { readonly why: string };
@@ -110,7 +111,9 @@ export class Turn {
 	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. */
 	settle(step: Step, answer: CardAnswer) {
 		step.ask!.settle(answer);
-		if (answer in NOT_RUN) this.end(step, { state: "no", output: NOT_RUN[answer as keyof typeof NOT_RUN] });
+		if (!(answer in NOT_RUN)) return;
+		const edit = answer === "no" && step.call.kind === "edit" && step.call.file !== undefined;
+		this.end(step, { state: "no", output: edit ? NOT_CHANGED : NOT_RUN[answer as keyof typeof NOT_RUN] });
 	}
 
 	async next(signal: AbortSignal | undefined): Promise<Shown | undefined> {

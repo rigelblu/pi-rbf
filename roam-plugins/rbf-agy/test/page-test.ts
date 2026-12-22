@@ -33,7 +33,7 @@ it("1 first screen: one click to Connected, then Coding on AGY", async () => {
 	await shot("1-first-screen-2-all-providers");
 	await press("AGY");
 	await sees("Connected");
-	await sees("6 models");
+	await sees("Connected\nGlobal\nAGY\n6 models\nAdd more providers");
 	await shot("1-first-screen-3-connected");
 	await press("Continue");
 	await sees("Session defaults\nGlobal\nModel\nGemini Carbon\n(AGY)");

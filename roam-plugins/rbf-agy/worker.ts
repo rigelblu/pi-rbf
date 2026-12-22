@@ -193,7 +193,6 @@ export default defineFacet((host, self) => {
 
 type Block = { type: "text"; text: string } | { type: "thinking"; thinking: string };
 
-/** Writes one answer as pi-ai's events, block by block in the order AGY sent them. */
 function writer(model: Model<Api>, events: ReturnType<typeof createAssistantMessageEventStream>): Answer & { failed(error: unknown): void } {
 	const blocks: AssistantMessage["content"] = [];
 	const at = () => blocks.length - 1;
