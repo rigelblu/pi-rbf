@@ -22,8 +22,8 @@ export const STEP_TOOL = "agy_step";
 export type StepState = "ran" | "failed" | "no" | "left" | "unknown";
 
 export type TurnState = "finished" | "stopped" | "unknown";
-export type OutcomeReason = "limit" | "declined" | "refused" | "stop" | "switched" | "unconfirmed" | "lost" | "restarted" | "odd";
-export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "lost" | "restarted" | "odd";
+export type OutcomeReason = "limit" | "declined" | "refused" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
+export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
 export type RefusalReason =
 	| "signIn"
 	| "noStart"
@@ -41,11 +41,11 @@ export type RefusalReason =
 
 // Tom's sessions store these names and fields. Changing one orphans what is already there.
 export const ChatEntry = agyPlugin.entry<{ session: string; folder: string }>("chat");
-/** `messages` are entries of the chat. `submissions` were still in Roam's queue, and got their entry later or never. `own`: AGY started this work by itself. */
-export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; submissions: number[]; model: string; effort: string | null; own: boolean }>("sent");
+/** AGY has a message when one of these names it, and no `RefusedEntry` does. `own`: AGY started this work by itself. */
+export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; model: string; effort: string | null; own: boolean }>("sent");
 export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null }>("outcome");
-/** `heard`: AGY already had a message that Stop gave back to Tom. */
-export const LineEntry = agyPlugin.entry<{ turn: string; reason: LineReason; heard: boolean }>("line");
+export const LineEntry = agyPlugin.entry<{ turn: string; reason: LineReason }>("line");
+/** `submissions` were still in Roam's queue, and get their entry later or never. */
 export const RefusedEntry = agyPlugin.entry<{ messages: number[]; submissions: number[]; reason: RefusalReason; about: string[] }>("refused");
 export const WakeEntry = agyPlugin.entry<Record<string, never>>("wake");
 
@@ -63,7 +63,7 @@ export const Approval = agyPlugin.request("approval", {
 	notice: false,
 	lasts: APPROVAL_MS,
 	// Roam's Inbox leaves this out, so the card's own title is in its description.
-	title: messages.message("agy"),
+	title: messages.message("card"),
 	describe: ({ kind, what, more }) => [messages.in(undefined)(kind), what, ...more].join("\n"),
 	waiting: "Waiting for you",
 });

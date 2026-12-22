@@ -81,6 +81,20 @@ it("11 steps: the page while a step runs, when AGY goes on without it, and when 
 	}
 });
 
+it("11 steps: the page says how much of a long output is left out", async () => {
+	const s = await roam.session();
+	w = await look(s);
+	await s.send("[big]");
+	await s.ends();
+	for (const seen of ["live", "reopened"]) {
+		await w.draws(["Ran yes"]);
+		assert.match(await w.openStep(0), /\[522 KB left out\]\s+x{100}/);
+		await w.shots(`11-steps-left-out-${seen}`);
+		await w.open(s.path);
+	}
+	assert.deepEqual(w.browser.errors, []);
+});
+
 it("11 steps: the page after Stop cut a step off", async () => {
 	const s = await roam.session();
 	w = await look(s);

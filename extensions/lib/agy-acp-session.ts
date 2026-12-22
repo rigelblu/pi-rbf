@@ -96,6 +96,8 @@ export interface AcpPromptResult {
 	released?: boolean;
 	/** `cancelled` by Esc with no reply from AGY to say it stopped (nothing was open to answer): the turn's outcome is unknown, not stopped. */
 	unconfirmed?: boolean;
+	/** AGY never got the message: the turn was stopped or lost before it was sent, or AGY refused it after Esc. */
+	unsent?: boolean;
 	/** AGY's reply, when Esc was answered by one: to the message, or to the earlier turn's prompt the message was joining. `end_turn` there means the cancel came too late to stop anything. */
 	repliedWith?: string;
 	/** The AGY turn that reply, or `stopReason` when it is AGY's reply, closes: rows of later turns are not that reply's to settle. Absent for a result that is not AGY's word on a turn. */
@@ -173,6 +175,8 @@ export class AcpStartError extends Error {
 	}
 }
 export class AcpCancelTimeoutError extends Error {
+	/** As `AcpPromptResult.unsent`. */
+	unsent?: boolean;
 	constructor() {
 		super(ACP_COPY.cancelTimeout);
 		this.name = "AcpCancelTimeoutError";
@@ -978,7 +982,7 @@ export class AcpOwner {
 			this.newReleased(wake.prompt, wake.buffer);
 		}
 		const rel = this._state === "released" ? this.rel : undefined;
-		if (this._state !== "idle" && !rel) throw new AcpLostError("not idle");
+		if (this._state !== "idle" && !rel) throw Object.assign(new AcpLostError("not idle"), { unsent: true });
 		if (!options?.compaction) this.dropCounts = false;
 		const blocks = promptBlocks(input), images = blocks.some(b => b.type === "image");
 		const signal = options?.signal, cancelGraceMs = options?.cancelGraceMs ?? 3000;
@@ -1072,6 +1076,7 @@ export class AcpOwner {
 			req.then(() => { const r = endResult; if (r) done(() => resolve(r)); }, error => {
 				if (settled) return;
 				if (cancelling && stopAccepting) {
+					if (error instanceof AcpRpcError && (error.code === -32602 || error.code === -32603)) sent = false;
 					// Refused after Esc: the turn it was to take over may still be open, and only that prompt's reply says AGY stopped.
 					if (this.rel === rel && rel?.prompt) { rel.onPromptReply = stopAccepting; return; }
 					return heldEnd() ? stopAccepting!({ stopReason: heldEnd()!.stopReason }, heldEnd()!.turn) : stopUnconfirmed!();
@@ -1120,7 +1125,7 @@ export class AcpOwner {
 				this.armed = true;
 				this.move("accepting", "idle");
 				this.move("prompting", "idle");
-				done(() => resolve({ stopReason: "cancelled", diverged: this._diverged, usage: undefined, ...(unconfirmed ? { unconfirmed } : {}), ...(repliedWith !== undefined ? { repliedWith, turn: turn ?? this.turnCounter++ } : {}) }));
+				done(() => resolve({ stopReason: "cancelled", diverged: this._diverged, usage: undefined, ...(unconfirmed ? { unconfirmed } : {}), ...(sent ? {} : { unsent: true }), ...(repliedWith !== undefined ? { repliedWith, turn: turn ?? this.turnCounter++ } : {}) }));
 			};
 			stopAccepting = (value, turn) => stopWith(false, isObject(value) && typeof value.stopReason === "string" ? value.stopReason : undefined, turn);
 			stopUnconfirmed = () => stopWith(true);
@@ -1145,7 +1150,11 @@ export class AcpOwner {
 			if (rel?.buffer.some(f => f.kind === "request")) void answerThenSend();
 			else send();
 		}
-		return await result;
+		try { return await result; }
+		catch (error) {
+			if (!sent && (error instanceof AcpLostError || error instanceof AcpCancelTimeoutError)) error.unsent = true;
+			throw error;
+		}
 	}
 
 	/** Marks the owner unusable without touching the child (an uncertain outcome, a failed save). */

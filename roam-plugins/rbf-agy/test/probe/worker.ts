@@ -14,10 +14,10 @@ export default defineFacet((host, self) => {
 		const harness = object.registry(SessionHarness);
 		const { session, host: worker } = object.registry(WorkerRuntime).value;
 		const tasks = `${process.env.RBF_AGY_PROBE}/${session}`;
-		const act = async ({ what, person }: { what: string; person: PersonId }, ctx: Context) => {
+		const act = async ({ what, words, person }: { what: string; words: string; person: PersonId }, ctx: Context) => {
 			const open = harness.value!;
 			const author = { agent: { kind: "agent" as const, session, name: "Otto" }, plugin: { kind: "plugin" as const, plugin: "rbf.agy-probe" as never, name: "Probe" } };
-			const input = { text: "psst", requestId: uuidv7(), whenBusy: "steer" as const };
+			const input = { text: words, requestId: uuidv7(), whenBusy: "steer" as const };
 			if (what === "agent" || what === "plugin") return void (await open.submit(undefined, { ...input, author: author[what] }, ctx));
 			const tom = { ...input, author: { kind: "person" as const, person, name: "Tom" } };
 			if (what === "page") return void (await open.submit(undefined, { ...tom, entry: { kind: probe.id("page"), data: {} } }, ctx));

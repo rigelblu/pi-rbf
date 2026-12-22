@@ -33,8 +33,7 @@ const ANSWERS: Record<string, CardAnswer> = { resolved: "yes", declined: "no", e
 type Desk = {
 	raise(card: Card, to: string, call: { readonly conversationId: ConversationId; readonly callId: string; readonly taskId: TaskId }): Promise<RequestId>;
 	withdraw(request: RequestId): Promise<void>;
-	/** Cards a worker left open when it died. */
-	withdrawOld(): Promise<void>;
+	withdrawOld: Roam["withdrawOld"];
 };
 
 const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
@@ -69,10 +68,15 @@ const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 
 export default defineFacet((host, self) => {
 	const chats = new Map<ConversationId, Chat>();
+	const began = Date.now();
 	const calls = new Map<string, { id: ConversationId; provider: string; context: Context }>();
 	let roam: Roam | undefined;
 	let session: SessionId | undefined;
 	let old: Promise<void> | undefined;
+	const chatOf = (id: ConversationId): Chat | undefined => {
+		if (roam !== undefined && !chats.has(id)) chats.set(id, new Chat(id, roam));
+		return chats.get(id);
+	};
 	const failed = (error: unknown) => reportError("rbf.agy: withdrawing a request", error, BACKGROUND_CONTEXT);
 	const desk: Desk = {
 		// Not Roam's `raiseAsAgents`: a Stop would cut it off, and leave a card nobody withdraws.
@@ -86,8 +90,14 @@ export default defineFacet((host, self) => {
 		withdrawOld: () =>
 			(old ??= roam!
 				.asWorker(async (ctx) => (await (await ctx.get(SessionRequests, { session: session! })).page({ closed: false, limit: 100 }, ctx)).rows)
-				.then((rows) => Promise.all(rows.filter(({ type }) => type === Approval.name).map(({ request }) => desk.withdraw(request))))
-				.then(() => {}, failed)),
+				.then((rows) => Promise.all(rows.filter(({ type, raisedAt }) => type === Approval.name && raisedAt < began).map(({ request }) => desk.withdraw(request))))
+				.then(
+					() => {},
+					(error: unknown) => {
+						old = undefined;
+						failed(error);
+					},
+				)),
 	};
 
 	contribute(host, agyPlugin.id("turns"), (object) => {
@@ -104,6 +114,7 @@ export default defineFacet((host, self) => {
 			busy: () => {
 				if (!closing) busy.set([...chats.values()].filter((chat) => chat.busy).length);
 			},
+			withdrawOld: desk.withdrawOld,
 			machineName: ({ machine }) => {
 				const thing = [...(held.value?.things.values() ?? [])].flat().find((each) => each.thing === machine && each.implements === Machine.name);
 				return (thing as InterfaceHeld<typeof Machine> | undefined)?.ref.name.value;
@@ -128,10 +139,9 @@ export default defineFacet((host, self) => {
 		await options?.onPayload?.({ [TURN_MARK]: mark }, model);
 		const call = calls.get(mark);
 		calls.delete(mark);
-		if (call === undefined || roam === undefined) throw new Error("AGY answers only messages typed in a session.");
-		const { id, provider, context } = call;
-		const chat = chats.get(id) ?? new Chat(id, roam);
-		chats.set(id, chat);
+		const chat = call && chatOf(call.id);
+		if (chat === undefined) throw new Error("AGY answers only messages typed in a session.");
+		const { provider, context } = call!;
 		await chat.answer(
 			{
 				context,
@@ -172,17 +182,22 @@ export default defineFacet((host, self) => {
 			tools: [stepTool(chats, desk)],
 			hooks: [
 				hook(GenerationTask, {
-					beforeRequest: async (_request, { conversationId }) => {
-						const chat = chats.get(conversationId);
-						if (await chat?.switched()) await chat!.leave();
-						return undefined;
+					beforeRequest: async (_request, api, context) => {
+						if ((await chatOf(api.conversationId)?.mayAsk(() => isAgy(api, context))) !== false) return undefined;
+						const signal = context.abortSignal!;
+						await new Promise<void>((done, failed) => {
+							signal.addEventListener("abort", () => done());
+							roam!.harness()!.durable.abortTask(api.taskId, BACKGROUND_CONTEXT).catch(failed);
+							if (signal.aborted) done();
+						});
+						throw new Stopped();
 					},
 					beforeProviderRequest: async ({ payload }, api, context) => {
 						const mark = (payload as { [TURN_MARK]?: unknown } | undefined)?.[TURN_MARK];
-						if (typeof mark === "string") calls.set(mark, { id: api.conversationId, provider: (await api.agent(context)).model?.provider ?? "", context });
+						if (typeof mark === "string") calls.set(mark, { id: api.conversationId, provider: (await isAgy(api, context)) ? (await api.agent(context)).model!.provider : "", context });
 						return undefined;
 					},
-					onRunEnd: (_end, { conversationId }) => chats.get(conversationId)?.runEnded(),
+					onRunEnd: (end, { conversationId }) => chats.get(conversationId)?.runEnded(end.kind === "unanswered" && end.reason === "aborted"),
 				}),
 				// Compaction would send AGY a prompt Tom didn't type.
 				hook(CompactionTask, { beforeCompact: async (_compaction, api, context) => ((await isAgy(api, context)) ? { kind: "decline" } : undefined) }),

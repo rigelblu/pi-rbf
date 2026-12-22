@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, beforeEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import { build } from "esbuild";
 import { STEP_TOOL } from "../contract.ts";
+import type { AcpToolUpdate } from "../lib/agy-acp-session.ts";
+import type * as TurnCode from "../turn.ts";
 import { look } from "./look.ts";
 import { eventually, pause, play, Roam, text } from "./sessions.ts";
 
@@ -116,6 +122,58 @@ it("11 steps: an output over 64 KB keeps its end, and says how much was left out
 	const output = (await s.rows()).find((row) => row.startsWith("output"))!;
 	assert.match(output, /^output: \[ran\] \[522 KB left out\]\nx+$/);
 	assert.ok(output.length < 65_700);
+});
+
+/** Node runs no TypeScript whose constructors declare fields, so this builds it first. */
+async function turnCode() {
+	const outfile = join(tmpdir(), "turn.mjs");
+	await build({ entryPoints: [join(import.meta.dirname, "../turn.ts")], bundle: true, packages: "external", platform: "node", format: "esm", outfile });
+	return (await import(outfile)) as typeof TurnCode;
+}
+
+it("4 live text: waiting for AGY's next words leaves nothing behind on Roam's stop signal", async () => {
+	const { Turn } = await turnCode();
+	const turn = new Turn({} as never, { id: "", name: "" }, new Map());
+	const { signal } = new AbortController();
+	for (const words of ["One. ", "Two."]) {
+		const next = turn.next(signal);
+		turn.show({ text: words });
+		assert.deepEqual(await next, { text: words });
+	}
+	assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+it("11 steps: a step that ended keeps its end, and an open question about it closes", async () => {
+	const { Ask, Turn } = await turnCode();
+	const turn = new Turn({} as never, { id: "", name: "" }, new Map());
+	turn.tool({ toolCallId: "a", kind: "execute", title: "make" } as AcpToolUpdate);
+	const step = turn.steps.get("a")!;
+	const heard: string[] = [];
+	turn.asks.add((step.ask = new Ask({} as never, (answer) => heard.push(answer))));
+	turn.tool({ toolCallId: "a", status: "completed", rawOutput: { output: "built" } } as unknown as AcpToolUpdate);
+	assert.deepEqual([turn.asking, heard], [false, ["closed"]]);
+	turn.settle(step, "no");
+	assert.deepEqual(step.end, { state: "ran", output: "built" });
+});
+
+it("34 AGY says no: it reports other settings in the middle of a turn, and nothing goes to that chat anymore, as in Pi", async () => {
+	const s = await roam.session();
+	await s.send("[diverge]");
+	await s.sees(`line: AGY reported different settings for this turn. The task may have run. Review its results before sending again.`);
+	assert.deepEqual(await s.outcomes(), ["unknown diverged"]);
+	assert.ok((await s.rows()).some((row) => row.startsWith("text: ")));
+	await s.send("carry on");
+	await s.sees(`line: ${text("unknownOutcome")}`);
+	assert.deepEqual(s.got(), ["[diverge]"]);
+});
+
+it("11 steps: a file change AGY asks about without announcing it first still names its file", async () => {
+	const s = await roam.session();
+	const file = "/src/notes.md";
+	await s.send(play(["ask", "a", { name: "write_to_file", kind: "edit", title: "Write a file", rawInput: { TargetFile: file } } as never], ["wait", 300]));
+	await s.answer((await s.card()).request, false);
+	await s.ends();
+	assert.deepEqual((await s.rows()).slice(1, 3), [`step: ${file}`, `output: [no] You said no. AGY didn't change it.`]);
 });
 
 it("11 steps: AGY goes on while a command runs, and the output comes as a new row", async () => {

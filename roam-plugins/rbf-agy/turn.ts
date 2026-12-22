@@ -1,6 +1,5 @@
 // One AGY turn: what AGY says and does, in the order Roam shows it, and AGY's questions to Tom.
 import { type RequestId, type Static, uuidv7 } from "@earendil-works/pi-roam/v1";
-import type { SubmissionId } from "@earendil-works/pi-roam/v1/worker";
 import type { Approval, OutcomeReason, StepState, TurnState } from "./contract.ts";
 import { ACP_DEFINITE_STOP_REASONS, type AcpOwner, type AcpPromptResult, type AcpToolUpdate } from "./lib/agy-acp-session.ts";
 import { inertText, type ParsedPermissionRequest, parameterLine } from "./lib/agy-native.ts";
@@ -11,6 +10,7 @@ const OUTPUT_BYTES = 64 * 1024;
 /** Starts the id of every step call the plugin makes. A later worker knows a cut off step by it. */
 export const STEP_ID = "agy-";
 export const CUT_OFF: StepEnd = { state: "unknown", output: "Not known if it finished." };
+export const LEFT: StepEnd = { state: "left", output: "Still running. AGY carried on." };
 const NOT_RUN = {
 	no: "You said no. AGY didn't run it.",
 	late: "AGY's request was rejected after 15 minutes without an answer.",
@@ -18,6 +18,8 @@ const NOT_RUN = {
 };
 const NOT_CHANGED = "You said no. AGY didn't change it.";
 
+/** Tom, his pick of another provider's model, or something that went wrong in Roam. */
+export type StoppedBy = "stop" | "switched" | "restarted";
 export type StepCall = { name: string; kind: string; title: string; command?: string; file?: string };
 export type StepEnd = { readonly state: StepState; readonly output: string };
 type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
@@ -56,13 +58,11 @@ export class Turn {
 	readonly asks = new Set<Ask>();
 	/** Messages Roam put in the chat between two steps, before AGY could get them. */
 	placed: Waiting[] = [];
-	/** Messages AGY got while they were still in Roam's queue. */
-	handed: SubmissionId[] = [];
 	readonly shown: Shown[] = [];
 	/** The step whose call Roam is running. */
 	step: Step | undefined;
 	state: TurnState | undefined;
-	why: "stop" | "switched" = "stop";
+	why: StoppedBy = "stop";
 	/** Its outcome is stored. */
 	ended: Promise<void>;
 	settled!: () => void;
@@ -104,8 +104,10 @@ export class Turn {
 	}
 
 	end(step: Step, end: StepEnd) {
+		if (step.end !== undefined) return;
 		step.end = end;
 		this.running.delete(step.agyId);
+		step.ask?.settle("closed");
 	}
 
 	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. */
@@ -119,14 +121,17 @@ export class Turn {
 	async next(signal: AbortSignal | undefined): Promise<Shown | undefined> {
 		while (this.shown.length === 0 && signal?.aborted !== true) {
 			await new Promise<void>((wake) => {
-				this.#wake = wake;
-				signal?.addEventListener("abort", () => wake(), { once: true });
+				this.#wake = () => {
+					signal?.removeEventListener("abort", this.#wake);
+					wake();
+				};
+				signal?.addEventListener("abort", this.#wake);
 			});
 		}
 		return signal?.aborted === true ? undefined : this.shown.shift();
 	}
 
-	stop(why: "stop" | "switched") {
+	stop(why: StoppedBy) {
 		if (this.abort.signal.aborted) return;
 		this.why = why;
 		this.abort.abort();
@@ -138,9 +143,9 @@ export class Turn {
 	}
 }
 
-/** `why`: who stopped it, if it was stopped. */
-export function endOf({ stopReason, unconfirmed }: AcpPromptResult, why: Turn["why"]): [TurnState, OutcomeReason | null] {
+export function endOf({ stopReason, unconfirmed, diverged }: AcpPromptResult, why: Turn["why"]): [TurnState, OutcomeReason | null] {
 	if (unconfirmed) return ["unknown", "unconfirmed"];
+	if (diverged) return ["unknown", "diverged"];
 	if (!(stopReason in ACP_DEFINITE_STOP_REASONS)) return ["unknown", "odd"];
 	if (stopReason === "cancelled") return ["stopped", why];
 	if (stopReason === "end_turn") return ["finished", null];
