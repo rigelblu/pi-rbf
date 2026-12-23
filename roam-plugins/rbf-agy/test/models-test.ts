@@ -10,7 +10,7 @@ import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import { type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { Agy } from "../contract.ts";
 import { messages } from "../messages.ts";
-import { listModels, parseModels } from "../models.ts";
+import { listModels } from "../models.ts";
 import { context, LISTS, MISSING, namesOf, PLUGIN, REAL_LIST, type Script, scriptedAgy, SIGNED_OUT, withAgy } from "./roam.ts";
 import { agyInFolders } from "./sessions.ts";
 
@@ -62,8 +62,10 @@ it("2 models: scripted, AGY 1.6.2's list", async () => {
 	assert.ok(!Object.keys(models).some((id) => id.includes("claude")));
 });
 
-it("2 models: the names drop the effort and keep the Orchestrators'", () => {
-	const names = parseModels(REAL_LIST).map(({ name }) => name).sort();
+it("2 models: the names drop the effort and keep the Orchestrators'", async () => {
+	scriptedAgy(LISTS);
+	const listing = await listModels();
+	const names = listing.kind === "listed" ? listing.models.map(({ name }) => name).sort() : listing;
 	assert.deepEqual(names, ["Gemini Carbon", "Gemini Helium", "Gemini Hydrogen", "Gemini Neon", "Orchestrator (Carbon)", "Orchestrator (Neon)"]);
 });
 
@@ -85,10 +87,10 @@ const problems: [string, Script | undefined, "notInstalled" | "signedOut" | "noL
 	["signed out", SIGNED_OUT, "signedOut", /^$/],
 	["not answering", { ...LISTS, seconds: 30 }, "noList", /no answer in 10 seconds/],
 	["a crash", { err: "panic: \u001b[31mboom\u001b[0m\n", code: 2 }, "noList", /^panic: boom$/],
-	["a format it doesn't know", { out: "Gemini Neon, high\n" }, "noList", /can't read: Gemini Neon, high/],
-	["an empty list", {}, "noList", /no Gemini model/],
+	["a format it doesn't know", { out: "Gemini Neon, high\n" }, "noList", /^Invalid .*: Gemini Neon, high$/],
+	["an empty list", {}, "noList", /is empty/],
 	["only other companies' models", { out: "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n" }, "noList", /no Gemini model/],
-	["a model listed twice", { out: "gemini-a-low\tA (Low)\ngemini-a-low\tA (Low)\n" }, "noList", /listed twice/],
+	["a model listed twice", { out: "gemini-a-low\tA (Low)\ngemini-a-low\tA (Low)\n" }, "noList", /^Invalid or ambiguous .*: gemini-a-low\tA \(Low\)$/],
 ];
 for (const [name, script, reason, details] of problems) {
 	it(`10 no agy: ${name}`, async () => {
