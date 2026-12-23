@@ -57,7 +57,7 @@ it("31 install: ok for each file, and the plugin loads in Roam", async () => {
 	scriptedAgy(SIGNED_OUT);
 	const server = await testServer({ plugins: [plugin] }, context);
 	try {
-		await withAgy(server, async (ref) => assert.equal(ref.info.value.providerName, "AGY"));
+		await withAgy(server, async (ref) => assert.equal(ref.info.value.providerName, "Antigravity (harness)"));
 	} finally {
 		await server.close(context);
 	}

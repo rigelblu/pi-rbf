@@ -30,8 +30,8 @@ It runs on a Mac, and only in sessions that work on that Mac.
    It copies the plugin to `~/.config/pi/plugins/rbf-agy/`. Each file's line starts with `ok`, and the last line starts with `Installed in`
 3. Open Roam. If it was open, press the gear, then **Plugins**, then **Apply**
 4. Add AGY once:
-   - **On a new Roam:** under *Pick a model provider*, press **All model providers**, then **AGY**, then **Continue**
-   - **On a Roam you already use:** go to **Home**, press **Models**, then **Add provider**, then **AGY**. Then look at **Session defaults** on that page: Roam may have picked an AGY model for new sessions
+   - **On a new Roam:** under *Pick a model provider*, press **All model providers**, then **Antigravity (harness)**, then **Continue**
+   - **On a Roam you already use:** go to **Home**, press **Models**, then **Add provider**, then **Antigravity (harness)**. Then look at **Session defaults** on that page: Roam may have picked an AGY model for new sessions
 
 **It works when** Roam shows how many models AGY has, and a message to one of them gets an answer. That message counts toward your AGY plan.
 
@@ -44,8 +44,8 @@ AGY decides this itself, from `toolPermission` in `~/.gemini/antigravity-cli/set
 
 ## 🟠⋯ When it fails
 
-- **AGY isn't in the list** → press the gear, then **Plugins**. Under *Plugins not loaded* it says why `rbf.agy` didn't load
-- **AGY has no models** → press the gear, then **Model provider**, then **AGY**. It says why, for example that AGY isn't signed in. Fix that, then press **Refresh models** there
+- **Antigravity (harness) isn't in the list** → press the gear, then **Plugins**. Under *Plugins not loaded* it says why `rbf.agy` didn't load
+- **AGY has no models** → press the gear, then **Model provider**, then **Antigravity (harness)**. It says why, for example that AGY isn't signed in. Fix that, then press **Refresh models** there
 - **A message wasn't sent** → the red line under it says why, and what to do
 - **The chat says that earlier AGY work has an unknown outcome** → AGY or Roam was cut off in the middle of a task. Check what changed and what still runs, then start a new session. This chat sends AGY nothing more, so no work is done twice
 - **Roam was updated and the plugin stopped loading** → take the plugin out, and use AGY in Pi meanwhile

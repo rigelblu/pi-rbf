@@ -60,7 +60,7 @@ export default defineFacet((host, self) => {
 			return {
 				info: object.derive([models.catalog], ([catalog]) => ({
 					providerType: AGY_TYPE,
-					providerName: "AGY",
+					providerName: "Antigravity (harness)",
 					method: "api_key" as const,
 					status: "signedIn" as const,
 					catalog,
