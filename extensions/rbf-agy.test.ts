@@ -24,20 +24,40 @@ describe("family effort resolution", () => {
 			expect(() => resolveAgySelection(m, level)).toThrow(/model or effort/);
 		expect(() => resolveAgySelection(toAgyProviderModel({ id: "agy-select-model", name: "Retired AGY entry", variants: {}, fixed: "agy-select-model" }), "high")).toThrow(/Open \/model/);
 	});
-	it("does not infer effort capabilities from a future model suffix", () => {
-		const m = toAgyProviderModel(parseAgyCatalogue("gemini-future-model-high\tFuture model (High)")[0]);
-		expect(m.id).toBe("gemini-future-model-high");
-		expect(m.reasoning).toBe(false);
-		expect(resolveAgySelection(m, "high")).toEqual({ nativeModel: "gemini-future-model-high" });
+	it("reads the effort from the end of any Gemini name, max and minimal included, and leaves max out of the display name", () => {
+		const models = parseAgyCatalogue("gemini-future-model-max\tFuture model (Max)\ngemini-future-model-minimal\tFuture model (Minimal)\ngemini-future-model-high\tFuture model (High)");
+		expect(models).toHaveLength(1);
+		const m = toAgyProviderModel(models[0]);
+		expect(m).toMatchObject({ id: "gemini-future-model", name: "Future model (AGY agent)", reasoning: true });
+		for (const level of ["minimal", "high", "max"]) expect(resolveAgySelection(m, level)).toEqual({ nativeModel: `gemini-future-model-${level}`, nativeEffort: level });
 	});
-	it("offers only exact listed variants from the evidenced current families", () => {
+	it("leaves minimal out of the display name when it is the first row", () => {
+		expect(parseAgyCatalogue("gemini-future-model-minimal\tFuture model (Minimal)")[0].name).toBe("Future model");
+	});
+	it("refuses a saved effort entry that names another model's row", () => {
+		const m = toAgyProviderModel(parseAgyCatalogue("gemini-foo-high\tFoo (High)")[0]);
+		expect(() => resolveAgySelection({ ...m, thinkingLevelMap: { high: "gemini-bar-high" } }, "high")).toThrow(AGY_COPY.unsupported);
+	});
+	it("keeps a row whose whole name after gemini- is an effort word as one model Pi can select", () => {
+		const m = toAgyProviderModel(parseAgyCatalogue("gemini-high\tGemini High")[0]);
+		expect(m).toMatchObject({ id: "gemini-high", reasoning: false });
+		expect(resolveAgySelection(m, "off")).toEqual({ nativeModel: "gemini-high" });
+	});
+	it("offers only the efforts AGY lists for a model", () => {
 		const m = toAgyProviderModel(parseAgyCatalogue("gemini-4-argon-low\tArgon Low")[0]);
 		expect(resolveAgySelection(m, "low").nativeModel).toBe("gemini-4-argon-low");
 		expect(() => resolveAgySelection(m, "high")).toThrow();
-		// A row of a family AGY has not been seen to offer stays a single model, whatever its suffix says.
-		const x = toAgyProviderModel(parseAgyCatalogue("gemini-future-model-xhigh\tFuture xhigh")[0]);
-		expect(x.id).toBe("gemini-future-model-xhigh");
-		expect(x.reasoning).toBe(false);
+	});
+	it.each([
+		["first", ["gemini-foo\tFoo", "gemini-foo-high\tFoo (High)"]],
+		["last", ["gemini-foo-high\tFoo (High)", "gemini-foo\tFoo"]],
+	])("drops a bare row listed %s when its name has effort rows, and keeps every other model", (_, rows) => {
+		const models = parseAgyCatalogue([...rows, "gemini-4-neon-high\tGemini Neon (High)", "gemini-pro-orchestrator\tOrchestrator (Carbon)"].join("\n"));
+		expect(models).toEqual([
+			{ id: "gemini-foo", name: "Foo", variants: { high: "gemini-foo-high" } },
+			{ id: "gemini-4-neon", name: "Gemini Neon", variants: { high: "gemini-4-neon-high" } },
+			{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", variants: {}, fixed: "gemini-pro-orchestrator" },
+		]);
 	});
 	// Decisions 2026-11-22, the model catalogue for AGY 1.5.14. The list is the saved output of the real `agy models` (23 rows).
 	describe("AGY 1.5.14's model list", () => {
@@ -86,6 +106,19 @@ describe("family effort resolution", () => {
 		for (const level of ["low", "medium", "high"]) expect(resolveAgySelection(carbon, level)).toEqual({ nativeModel: `gemini-4-carbon-${level}`, nativeEffort: level });
 		expect(() => resolveAgySelection(carbon, "xhigh")).toThrow(/model or effort/);
 		for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]) expect(resolveAgySelection(toAgyProviderModel(models.find(m => m.id === id)!), undefined)).toEqual({ nativeModel: id });
+	});
+	it("shows each of AGY 1.6.2's Gemini models once, with the efforts AGY lists for it", () => {
+		const models = parseAgyCatalogue(readFileSync(join(import.meta.dirname, "test-support/fixtures/agy-models-1.6.2.txt"), "utf8")).map(toAgyProviderModel);
+		const shown = Object.fromEntries(models.map(m => [m.id, [m.name, ...Object.entries(m.thinkingLevelMap as Record<string, string | null>).filter(([, v]) => v !== null).map(([k]) => k)]]));
+		expect(shown).toEqual({
+			"gemini-4-neon": ["Gemini Neon (AGY agent)", "low", "medium", "high", "xhigh"],
+			"gemini-4-carbon": ["Gemini Carbon (AGY agent)", "low", "medium", "high"],
+			"gemini-helium": ["Gemini Helium (AGY agent)", "low", "medium", "high", "xhigh"],
+			"gemini-4-hydrogen": ["Gemini Hydrogen (AGY agent)", "low", "medium", "high", "xhigh"],
+			"gemini-pro-orchestrator-neon": ["Orchestrator (Neon) (AGY agent)"],
+			"gemini-pro-orchestrator": ["Orchestrator (Carbon) (AGY agent)"],
+		});
+		expect(resolveAgySelection(models.find(m => m.id === "gemini-helium")!, "medium")).toEqual({ nativeModel: "gemini-helium-medium", nativeEffort: "medium" });
 	});
 	it.each(["", "bad", "x\tName\textra", "x\tOne\nx\tTwo", "x\tName\u001b[2J", "x\t", "../id\tName"])("rejects malformed or ambiguous metadata %j", raw => {
 		expect(() => parseAgyCatalogue(raw)).toThrow();
@@ -3083,7 +3116,7 @@ describe("pi-21.3 ACP error copies", () => {
 	});
 
 	it("uses the brief's wording for the lines it names, character for character", () => {
-		expect(ACP_COPY.unsupported).toBe("AGY cannot change to this setting in the same conversation. Your message was not sent. Select the previous setting to continue, or use /new.");
+		expect(ACP_COPY.unsupported).toBe("AGY doesn't offer this model or effort. Your message was not sent. Pick another in /model.");
 		expect(ACP_COPY.notConfirmed).toBe("AGY could not confirm this setting. Your message was not sent. Select a supported setting and send again, or use /new.");
 		expect(ACP_COPY.lostBeforeSend).toBe("AGY could not verify the conversation with this setting. Your message was not sent. Use /new to start a new conversation.");
 		expect(ACP_COPY.changeCancelled).toBe("AGY change cancelled. Your message was not sent.");
