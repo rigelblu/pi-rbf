@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.34.0 (2026-12-23)
+## 🟠⋯ Added for End Users
+- 2026-12-23 - feat | use AGY in Pi Roam: add **Antigravity (harness)** as a model provider, on Roam's first screen or later under Models, pick a Gemini model and effort, and give it real work in a session. You see each command it runs with its output. When AGY asks first, you allow or decline from the chat or the Inbox. A message you send while AGY works reaches it at its next step, and Stop stops it. A file named with `@` goes to AGY as its path. When a message isn't sent, the chat says why. Not in it yet: images, `/compact`, the context meter, the question form and the subagent list. Install it with `bash roam-plugins/rbf-agy/install.sh`; AGY in Pi needs no new copy for this. Tested with Roam 1.10.0 and AGY 1.6.3. The real AGY has not yet shown an approval card in Roam: only a scripted one has (#pi-80)
+
+---
+
 # 🔵⋯ v0.33.17 (2026-12-23)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-23 - fix | use any Gemini model AGY lists, at any effort it offers, as soon as AGY adds it. Gemini Helium now works, at low, medium, high or xhigh, where v0.33.16 listed it and refused every message. The four `gemini-helium-*` rows in `/model` become one `gemini-helium`, with the effort set by Shift+Tab. A model or effort AGY doesn't offer now says `AGY doesn't offer this model or effort. Your message was not sent. Pick another in /model.` After installing, start Pi, wait for `Model catalogs refreshed.` in `/model`, then restart Pi once more to clear the old rows (#pi-82)
