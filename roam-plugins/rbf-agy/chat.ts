@@ -59,6 +59,7 @@ export class Chat {
 	#agy: AcpOwner | undefined;
 	#turn: Turn | undefined;
 	#provider = "";
+	#agyMachine: string | undefined;
 	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
 	readonly #running = new Map<string, StepCall>();
 
@@ -306,7 +307,8 @@ export class Chat {
 		}
 		if (at === undefined || env === undefined) return refuse("noStart");
 		if (env.id !== "node:local") return refuse("machine", this.roam.machineName(at) ?? "another machine");
-		going = await sift(going, nots, (message) => checkMessage(message, request.owner));
+		this.#agyMachine = at.machine;
+		going = await sift(going, nots, (message) => checkMessage(message, request.owner, this.#agyMachine));
 		if (going.length === 0) return this.#stored.refuse(nots);
 
 		let agy: AcpOwner;
@@ -327,7 +329,7 @@ export class Chat {
 			await this.#close();
 			return refuse("noStart");
 		}
-		going = await sift(going, nots, (message) => checkCommand(message, agy));
+		going = await sift(going, nots, (message) => checkCommand(message, agy, this.#agyMachine));
 		if (going.length === 0) return this.#stored.refuse(nots);
 		if (signal?.aborted) return tooSoon();
 		await this.#stored.refuse(nots.splice(0));
@@ -372,8 +374,8 @@ export class Chat {
 	async #handOver(turn: Turn, waiting: readonly Waiting[], signal: AbortSignal | undefined): Promise<void> {
 		if (waiting.length === 0) return;
 		const nots: Not[] = [];
-		const checked = await sift(waiting, nots, (message) => checkMessage(message, turn.owner));
-		const going = await sift(checked, nots, (message) => checkCommand(message, turn.agy));
+		const checked = await sift(waiting, nots, (message) => checkMessage(message, turn.owner, this.#agyMachine));
+		const going = await sift(checked, nots, (message) => checkCommand(message, turn.agy, this.#agyMachine));
 		// Look after the messages are read: Tom picks the other model before he writes to it.
 		if (await this.#makesRoom(turn)) return;
 		await this.#stored.refuse(nots);
@@ -488,7 +490,7 @@ export class Chat {
 			await agy.stopReleased();
 			return { stopReason: "cancelled", diverged: agy.diverged, usage: undefined, unsent: true };
 		}
-		return agy.prompt(going.map(typed).join("\n\n"), this.#handlers(turn), { signal: abort.signal, cancelGraceMs: STOP_GRACE_MS });
+		return agy.prompt(going.map((message) => typed(message, this.#agyMachine)).join("\n\n"), this.#handlers(turn), { signal: abort.signal, cancelGraceMs: STOP_GRACE_MS });
 	};
 
 	#attach = (turn: Turn) => async (): Promise<AcpPromptResult> => {

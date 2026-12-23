@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, it } from "node:test";
+import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { PNG, play, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
@@ -41,6 +42,36 @@ it("15 refused: a picture", async () => {
 	await s.send("look at ", { parts: [await s.file("a.png")] });
 	await s.sees("line: AGY can't take images in Roam yet. Your message was not sent.");
 	await answers(s, []);
+});
+
+it("35 named file: AGY gets its full path, never its text, as in Pi", async () => {
+	const s = await roam.session();
+	for (const name of ["a.txt", "b c.txt"]) writeFileSync(join(s.folder, name), "words-in-the-file");
+	await s.send("compare ", { parts: [await s.file("a.txt"), " with ", await s.file("b c.txt"), ", please"] });
+	await s.ends();
+	await answers(s, [`compare @${join(s.folder, "a.txt")} with @"${join(s.folder, "b c.txt")}", please`]);
+	assert.ok(!JSON.stringify(s.log()).includes("words-in-the-file"));
+	// Roam did attach the text, for another provider's model.
+	assert.equal((JSON.stringify(await s.entries()).match(/"outcome":"expanded"/g) ?? []).length, 2);
+	await s.send(play(["start", "a", "make"], ["wait", 1_500], ["done", "a", "built"]));
+	await s.sees("step: make");
+	await s.send("and ", { parts: [await s.file("a.txt")] });
+	await s.ends(3);
+	assert.equal(s.got().at(-1), `and @${join(s.folder, "a.txt")}`);
+});
+
+it("35 named file: what AGY can't open by its path keeps the text Roam adds", async () => {
+	const s = await roam.session();
+	const odd = 'a "b"\nc.txt';
+	writeFileSync(join(s.folder, odd), "words-in-the-file");
+	const elsewhere = { kind: "mention", type: "pi.files.file", subject: { machine: await roam.box(), path: "/srv/far.txt" }, label: "far.txt" } as SendPart;
+	await s.send("read ", { parts: [await s.file(odd)] });
+	await s.ends();
+	await s.send("read ", { parts: [elsewhere] });
+	await s.ends(2);
+	const [here, far] = s.got();
+	assert.ok(here!.startsWith(`read @${odd}\n<mention `) && here!.includes("words-in-the-file"), here);
+	assert.ok(far!.startsWith("read @far.txt\n<mention ") && far!.includes("/srv/far.txt"), far);
 });
 
 it("15 refused: one of AGY's own commands", async () => {

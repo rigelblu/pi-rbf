@@ -9,6 +9,7 @@ This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. 
 - You see each command AGY runs, with its output
 - When AGY asks before it runs something, you answer in the chat or in the Inbox
 - Only your own messages go to AGY. A picture, a command like `/goal`, and other people's messages are refused, and the chat says why
+- A file you name with `@` goes to AGY as its path, as in Pi. AGY opens it itself
 
 It runs on a Mac, and only in sessions that work on that Mac.
 
