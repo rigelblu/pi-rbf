@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.33.17 (2026-12-23)
+## 🟠⋯ Fixed for End Users
+- 2026-12-23 - fix | use any Gemini model AGY lists, at any effort it offers, as soon as AGY adds it. Gemini Helium now works, at low, medium, high or xhigh, where v0.33.16 listed it and refused every message. The four `gemini-helium-*` rows in `/model` become one `gemini-helium`, with the effort set by Shift+Tab. A model or effort AGY doesn't offer now says `AGY doesn't offer this model or effort. Your message was not sent. Pick another in /model.` After installing, start Pi, wait for `Model catalogs refreshed.` in `/model`, then restart Pi once more to clear the old rows (#pi-82)
+
+---
+
 # 🔵⋯ v0.33.16 (2026-12-19)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-19 - fix | get out of an AGY chat that has ended after an unconfirmed stop without restarting Pi: `/new`, `/clear`, `/resume`, `/fork`, and `/clone` now leave the chat cleanly so you can switch to another model right away, where v0.33.15 silently blocked leaving. AGY stays locked for the rest of the Pi process until you restart Pi, and both the ended chat and any new chat now say `AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.` instead of promising `/new` gives you AGY. The `Earlier AGY work` widget adds `Restart Pi to use AGY again.` while AGY is sealed, and `/compact` in the dead chat shows its restart notice (#pi-79)
