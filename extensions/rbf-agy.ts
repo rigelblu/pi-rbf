@@ -10,14 +10,8 @@ const FORK_COPY = {
 	oldAgy: (v: string) => `AGY can't carry on from this point: it ran on AGY ${v}, and carrying on from it needs 1.6.0 or later. Your message was not sent. Use /new to start a new conversation.`,
 	old: "AGY can't carry on from this point: it was saved before Pi could go back in AGY chats. Your message was not sent. Use /new to start a new conversation.",
 } as const;
-export { AGY_PROVIDER } from "./lib/agy-native.js";
+export { AGY_PROVIDER, parseAgyCatalogue, type AgyCatalogueModel } from "./lib/agy-native.js";
 export const AGY_API = "rbf-agy";
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const EFFORTS = LEVELS.slice(1).join("|");
-const EFFORT_ROW = new RegExp(`^(gemini-.+)-(${EFFORTS})$`);
-const EFFORT_IN_NAME = new RegExp(`\\s*\\((${EFFORTS})\\)\\s*$`, "i");
-// Decisions 2026-11-22 (Tom): only Gemini models go through pi-21, because Google's ACP docs offer third-party models only to some IDE clients. Done in code, so no setting brings Claude or GPT-OSS back.
-const isGeminiId = (id: unknown): id is string => typeof id === "string" && id.startsWith("gemini-");
 const COMPATIBILITY_LIMIT = 1000000000; // suppress host compaction; never a displayed native capacity
 const UNPRICED = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /** A message typed into a chat the CLI route started (Decisions 2026-11-22: the route is deleted, and its chats are refused, never continued). */
@@ -37,43 +31,6 @@ export const AGY_COPY = {
 	stopUnknownRefusal: "AGY stop could not be verified. Commands it started may still be running. Your message was not sent. Restart Pi to use AGY, or switch to another model.",
 	stopUnknownRestart: "Restart Pi to use AGY again.",
 } as const;
-export interface AgyCatalogueModel {
-	id: string;
-	name: string;
-	variants: Record<string, string>;
-	fixed?: string;
-}
-export function parseAgyCatalogue(text: string): AgyCatalogueModel[] {
-	if (Buffer.byteLength(text) > 256 * 1024 || !text.trim())
-		throw new Error("AGY model catalogue is empty or too large");
-	const rows = text.trimEnd().split(/\r?\n/);
-	if (rows.length > 512)
-		throw new Error("AGY model catalogue is too large");
-	const seen = new Set<string>();
-	const models = new Map<string, AgyCatalogueModel>();
-	for (const line of rows) {
-		const cols = line.split("\t");
-		const [id, name] = cols;
-		if (cols.length !== 2 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(id) || !name?.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) || seen.has(id))
-			throw new Error("Invalid or ambiguous AGY model catalogue");
-		seen.add(id);
-		if (!isGeminiId(id))
-			continue; // every row is still validated above; only Gemini rows reach Pi's model list
-		const [, family, effort] = id.match(EFFORT_ROW) ?? [];
-		if (!family) {
-			if (!models.has(id))
-				models.set(id, { id, name, variants: {}, fixed: id });
-			continue;
-		}
-		let model = models.get(family);
-		if (!model || model.fixed) {
-			model = { id: family, name: name.replace(EFFORT_IN_NAME, ""), variants: {} };
-			models.set(family, model);
-		}
-		model.variants[effort] = id;
-	}
-	return [...models.values()];
-}
 export function toAgyProviderModel(m: AgyCatalogueModel): AgyModelConfig {
 	const thinkingLevelMap: Record<string, string | null> = Object.fromEntries(LEVELS.map(level => [level, m.variants[level] ?? null]));
 	// maxTokens: 0 marks no host-enforced output limit, disabling isRecoverableLength's context_edit/auto-compaction trigger on stopReason: "length".
@@ -109,7 +66,7 @@ import { VERSION, getAgentDir, parseArgs, BorderedLoader, FooterComponent, Think
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Editor, Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
-import { AGY_EXECUTABLE, AGY_PROVIDER, MIN_PI_VERSION, BOUNDS, parseVersion, versionAtLeast, sanitizeDisplayText, type ControllerTracer } from "./lib/agy-native.js";
+import { AGY_EXECUTABLE, AGY_PROVIDER, LEVELS, MIN_PI_VERSION, BOUNDS, isGeminiId, parseAgyCatalogue, parseVersion, versionAtLeast, sanitizeDisplayText, type AgyCatalogueModel, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_COMPACTION, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";

@@ -1,5 +1,5 @@
 // The AGY pieces the ACP route shares: the bounds it uses, the executable and Pi-version floor, version parsing,
-// the clean-stop outcome type, the display sanitizer, and the rules for reading a permission request.
+// the clean-stop outcome type, the display sanitizer, and the rules for reading a permission request and AGY's model list.
 // Pi Roam's plugin copies this file, so it imports nothing from Pi.
 import { isDeepStrictEqual } from "node:util";
 
@@ -395,4 +395,50 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 		allowOptionId,
 		rejectOptionId,
 	};
+}
+
+export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const EFFORTS = LEVELS.slice(1).join("|");
+const EFFORT_ROW = new RegExp(`^(gemini-.+)-(${EFFORTS})$`);
+const EFFORT_IN_NAME = new RegExp(`\\s*\\((${EFFORTS})\\)\\s*$`, "i");
+// Decisions 2026-11-22 (Tom): only Gemini models go through pi-21, because Google's ACP docs offer third-party models only to some IDE clients. Done in code, so no setting brings Claude or GPT-OSS back.
+export const isGeminiId = (id: unknown): id is string => typeof id === "string" && id.startsWith("gemini-");
+
+export interface AgyCatalogueModel {
+	id: string;
+	name: string;
+	variants: Record<string, string>;
+	fixed?: string;
+}
+
+export function parseAgyCatalogue(text: string): AgyCatalogueModel[] {
+	if (Buffer.byteLength(text) > 256 * 1024 || !text.trim())
+		throw new Error("AGY model catalogue is empty or too large");
+	const rows = text.trimEnd().split(/\r?\n/);
+	if (rows.length > 512)
+		throw new Error("AGY model catalogue is too large");
+	const seen = new Set<string>();
+	const models = new Map<string, AgyCatalogueModel>();
+	for (const line of rows) {
+		const cols = line.split("\t");
+		const [id, name] = cols;
+		if (cols.length !== 2 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(id) || !name?.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) || seen.has(id))
+			throw new Error("Invalid or ambiguous AGY model catalogue", { cause: line });
+		seen.add(id);
+		if (!isGeminiId(id))
+			continue; // every row is still validated above; only Gemini rows reach Pi's model list
+		const [, family, effort] = id.match(EFFORT_ROW) ?? [];
+		if (!family) {
+			if (!models.has(id))
+				models.set(id, { id, name, variants: {}, fixed: id });
+			continue;
+		}
+		let model = models.get(family);
+		if (!model || model.fixed) {
+			model = { id: family, name: name.replace(EFFORT_IN_NAME, ""), variants: {} };
+			models.set(family, model);
+		}
+		model.variants[effort] = id;
+	}
+	return [...models.values()];
 }
