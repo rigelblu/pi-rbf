@@ -13,11 +13,11 @@ const FORK_COPY = {
 export { AGY_PROVIDER } from "./lib/agy-native.js";
 export const AGY_API = "rbf-agy";
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-// AGY 1.5.14 (Decisions 2026-11-22): Neon and Hydrogen are families that also list xhigh. A family offers only the efforts its own `agy models` rows list, so Argon, Flash and the rest keep xhigh null. AGY 1.5.16 (Decisions 2026-11-24) lists Carbon.
-const CURRENT_FAMILIES = new Set(["gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]);
+const EFFORTS = LEVELS.slice(1).join("|");
+const EFFORT_ROW = new RegExp(`^(gemini-.+)-(${EFFORTS})$`);
+const EFFORT_IN_NAME = new RegExp(`\\s*\\((${EFFORTS})\\)\\s*$`, "i");
 // Decisions 2026-11-22 (Tom): only Gemini models go through pi-21, because Google's ACP docs offer third-party models only to some IDE clients. Done in code, so no setting brings Claude or GPT-OSS back.
 const isGeminiId = (id: unknown): id is string => typeof id === "string" && id.startsWith("gemini-");
-const EVIDENCED_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const COMPATIBILITY_LIMIT = 1000000000; // suppress host compaction; never a displayed native capacity
 const UNPRICED = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /** A message typed into a chat the CLI route started (Decisions 2026-11-22: the route is deleted, and its chats are refused, never continued). */
@@ -59,24 +59,18 @@ export function parseAgyCatalogue(text: string): AgyCatalogueModel[] {
 		seen.add(id);
 		if (!isGeminiId(id))
 			continue; // every row is still validated above; only Gemini rows reach Pi's model list
-		const match = id.match(/^(.*)-(low|medium|high|xhigh|max)$/);
-		const grouped = !!match && CURRENT_FAMILIES.has(match[1]) && EVIDENCED_EFFORTS.has(match[2]);
-		const key = grouped ? match![1] : id;
-		if (grouped) {
-			let family = models.get(key);
-			if (!family) {
-				family = { id: key, name: name.replace(/\s*\((low|medium|high|xhigh)\)\s*$/i, ""), variants: {} };
-				models.set(key, family);
-			}
-			if (family.fixed)
-				throw new Error("Ambiguous AGY model family");
-			family.variants[match![2]] = id;
+		const [, family, effort] = id.match(EFFORT_ROW) ?? [];
+		if (!family) {
+			if (!models.has(id))
+				models.set(id, { id, name, variants: {}, fixed: id });
+			continue;
 		}
-		else {
-			if (models.has(key))
-				throw new Error("Ambiguous AGY model family");
-			models.set(key, { id, name, variants: {}, fixed: id });
+		let model = models.get(family);
+		if (!model || model.fixed) {
+			model = { id: family, name: name.replace(EFFORT_IN_NAME, ""), variants: {} };
+			models.set(family, model);
 		}
+		model.variants[effort] = id;
 	}
 	return [...models.values()];
 }
@@ -102,7 +96,7 @@ export function resolveAgySelection(model: AgyModelConfig, level: string | undef
 		return { nativeModel: model.id };
 	}
 	const variant = level ? (model.thinkingLevelMap as Record<string, string | null> | undefined)?.[level] : undefined;
-	if (typeof variant !== "string" || !EVIDENCED_EFFORTS.has(level!) || !CURRENT_FAMILIES.has(model.id) || variant !== `${model.id}-${level}`)
+	if (variant !== `${model.id}-${level}`)
 		throw new Error(AGY_COPY.unsupported);
 	return { nativeModel: variant, nativeEffort: level };
 }

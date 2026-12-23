@@ -7,7 +7,7 @@ import { BOUNDS, canFork, type CleanupOutcome } from "./agy-native.js";
 
 // Wording is the brief's copy table (12_design-experience.md). A line that is not the table's own is marked: where it comes from, or that it is not in the table.
 export const ACP_COPY = {
-	unsupported: "AGY cannot change to this setting in the same conversation. Your message was not sent. Select the previous setting to continue, or use /new.",
+	unsupported: "AGY doesn't offer this model or effort. Your message was not sent. Pick another in /model.",
 	notConfirmed: "AGY could not confirm this setting. Your message was not sent. Select a supported setting and send again, or use /new.",
 	lostBeforeSend: "AGY could not verify the conversation with this setting. Your message was not sent. Use /new to start a new conversation.",
 	changeCancelled: "AGY change cancelled. Your message was not sent.",
