@@ -146,15 +146,19 @@ export class Roam {
 
 	inbox = (who = this.me) => this.as(who, async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx));
 
+	/** A second machine. */
+	box = () =>
+		this.server.host.root(async (ctx) => (await makeThing(await ctx.get(Things, {}), Box, { workspace: this.home, name: "Build box", input: {}, by: { kind: "person", person: this.me.person } }, ctx)).thing, context);
+
 	/** A session on AGY, in a project with its own folder. */
 	async session({ mode = "", effort = "low", other = false, box = false, by: who = this.me }: { mode?: string; effort?: ModelThinkingLevel; other?: boolean; box?: boolean; by?: Person } = {}): Promise<Session> {
 		const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-")));
 		writeFileSync(join(folder, "mode"), mode);
 		const by = { kind: "person", person: who.person } as const;
 		const model = other ? { provider: this.other, model: ids.model("faux-1"), thinking: "off" as const } : { provider: this.agy, model: ids.model("gemini-4-neon"), thinking: effort };
+		const machine = box ? { machine: await this.box() } : {};
 		return this.server.host.root(async (ctx) => {
 			const things = await ctx.get(Things, {});
-			const machine = box ? { machine: (await makeThing(things, Box, { workspace: this.home, name: "Build box", input: {}, by }, ctx)).thing } : {};
 			const project = await makeWorkspace(things, Project, { workspace: this.home, name: "Project", input: { folder: ids.folder(folder), ...machine }, by }, ctx);
 			const { workspace } = await makeWorkspace(things, SessionWorkspace, { workspace: project.workspace, name: "Errands", input: { model }, by }, ctx);
 			return new Session(this, sessionOf(workspace), folder, `/w/${this.home}/${project.workspace}/${workspace}`);
