@@ -29,14 +29,14 @@ it("1 first screen: one click to Connected, then Coding on AGY", async () => {
 	const { press, sees, shot, words } = await providers();
 	await shot("1-first-screen-1");
 	await press("All model providers");
-	await sees("AGY");
+	await sees("Antigravity (harness)\nAGY (harness)");
 	await shot("1-first-screen-2-all-providers");
-	await press("AGY");
+	await press("Antigravity (harness)");
 	await sees("Connected");
-	await sees("Connected\nGlobal\nAGY\n6 models\nAdd more providers");
+	await sees("Connected\nGlobal\nAntigravity (harness)\n6 models\nAdd more providers");
 	await shot("1-first-screen-3-connected");
 	await press("Continue");
-	await sees("Session defaults\nGlobal\nModel\nGemini Carbon\n(AGY)");
+	await sees("Session defaults\nGlobal\nModel\nGemini Carbon\n(Antigravity (harness))");
 	await shot("1-first-screen-4-session-defaults");
 	await press("Continue");
 	await w!.browser.wait(`!!document.querySelector('[contenteditable="true"], textarea')`);
@@ -76,9 +76,9 @@ it("10 no agy: the first screen, with AGY missing", async () => {
 	process.env.RBF_AGY_BIN = MISSING;
 	const { press, sees, shot } = await providers();
 	await press("All model providers");
-	await sees("AGY");
-	await press("AGY");
-	await sees("Connected\nGlobal\nAGY\nNo models available");
+	await sees("Antigravity (harness)");
+	await press("Antigravity (harness)");
+	await sees("Connected\nGlobal\nAntigravity (harness)\nNo models available");
 	await shot("10-no-agy-first-screen");
 });
 

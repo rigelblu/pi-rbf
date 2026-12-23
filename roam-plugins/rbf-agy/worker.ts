@@ -158,7 +158,7 @@ export default defineFacet((host, self) => {
 			kind: Agy.name,
 			load: async () => ({
 				id: AGY_TYPE,
-				name: "AGY",
+				name: "Antigravity (harness)",
 				auth: { apiKey: { name: "AGY's own sign-in", resolve: async () => undefined } },
 				getModels: () => [],
 				streamSimple: stream,
