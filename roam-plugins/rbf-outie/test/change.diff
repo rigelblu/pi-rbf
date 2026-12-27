@@ -1,0 +1,18 @@
+diff --git a/a/src/limit.ts b/b/src/limit.ts
+index 4cfcf1c..cfbd616 100644
+--- a/a/src/limit.ts
++++ b/b/src/limit.ts
+@@ -1,8 +1,11 @@
+ import { clock } from "./clock.ts";
+ 
+-const LIMIT = 10;
++const LIMIT = 25;
+ 
+ export function allowed(hits: number[]) {
+-	const recent = hits.filter((at) => clock.now() - at < 60_000);
++	const since = clock.now() - 60_000;
++	const recent = hits.filter((at) => at > since);
+ 	return recent.length < LIMIT;
+ }
++
++export const left = (hits: number[]) => Math.max(0, LIMIT - hits.length);

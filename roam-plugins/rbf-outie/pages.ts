@@ -1,0 +1,358 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type AddressInfo, createServer as createTwin, type Server as Listener } from "node:net";
+import { basename, extname, join, sep } from "node:path";
+import { pipeline } from "node:stream";
+import { fileURLToPath } from "node:url";
+import type { SessionId } from "@earendil-works/pi-roam/v1";
+import { inner, inside, SAVED, sized } from "./inside.ts";
+import type { Sight } from "./picture.ts";
+
+const HTML = "text/html; charset=utf-8";
+const TEXT = "text/plain; charset=utf-8";
+const SCRIPT = "text/javascript; charset=utf-8";
+const PDF = "application/pdf";
+const TYPES: Readonly<Record<string, string>> = {
+	".html": HTML, ".htm": HTML, ".js": SCRIPT, ".mjs": SCRIPT, ".css": "text/css; charset=utf-8", ".txt": TEXT, ".json": "application/json", ".pdf": PDF,
+	".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".heic": "image/heic",
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+	".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".aac": "audio/aac", ".aiff": "audio/aiff", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
+	".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
+};
+
+const SHOWN = new Set(["document", "iframe", "script", "style", "image", "font", "audio", "video"]);
+const SEEN = new Set(["image", "audio", "video"]);
+const NESTED = new Set(["object", "embed"]);
+const SITE = "!site";
+/** The largest page to read whole, which only a page needs: its text is changed on the way. */
+const LARGEST = 50_000_000;
+
+const SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads";
+const LOOPBACK = ["localhost", "127.0.0.1"];
+/** Roam's page has one of this Mac's two names for itself, the outie the other: two origins, so neither can read the other. `web.tsx` picks by the same rule. */
+const otherName = (name: string) => (name === "localhost" ? "127.0.0.1" : "localhost");
+
+/** The outie's own few words, in the look of pane.py's "Nothing to answer right now" page. */
+const quiet = (words: string) =>
+	`<!doctype html><meta name="color-scheme" content="light dark"><style>html,body{height:100%;margin:0;background:light-dark(#fff,#1e1e1e)}body{display:flex;align-items:center;justify-content:center;text-align:center;font:13px system-ui;color:color-mix(in srgb,CanvasText 64%,transparent)}p{padding:24px}a{color:light-dark(#0d47a1,#bbdefb)}</style><p>${words}</p>`;
+
+/** A web address posted as it is: an app on this Mac fills the outie, a website gets a link, since most refuse to be framed. */
+const sitePage = (url: string) => {
+	const { href, hostname } = new URL(url);
+	const safe = href.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+	return LOOPBACK.includes(hostname)
+		? `<!doctype html><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}</style><iframe src="${safe}"></iframe>`
+		: quiet(`<a href="${safe}" target="_blank" rel="noopener">Open ${hostname} in your browser</a>`);
+};
+
+const picturePage = (name: string) =>
+	`<!doctype html><body style="margin:0;text-align:center"><img style="max-width:100%;max-height:100vh" src="${encodeURIComponent(name)}">`;
+
+/** What a browser shows for a sound or a video by itself, as a page. */
+const playerPage = (name: string, kind: string) =>
+	`<!doctype html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#000"><${kind} controls autoplay style="max-width:100%;max-height:100vh" src="${encodeURIComponent(name)}"></${kind}>`;
+
+const plain = (path: string) => {
+	try {
+		return decodeURIComponent(path);
+	} catch {
+		return path;
+	}
+};
+
+export async function bodyOf(req: IncomingMessage): Promise<any> {
+	let text = "";
+	req.setEncoding("utf8");
+	for await (const chunk of req) {
+		text += chunk;
+		if (text.length > 1_000_000) throw new Error("too long");
+	}
+	return JSON.parse(text);
+}
+
+/** The port once the server is up. End it by `signal`: a server that's closed as it starts tells neither that it's up nor that it failed. */
+async function starts(server: Listener, port: number, at: string, signal: AbortSignal): Promise<number> {
+	signal.throwIfAborted();
+	server.listen(port, at);
+	await once(server, "listening", { signal });
+	signal.throwIfAborted();
+	return (server.address() as AddressInfo).port;
+}
+
+/**
+ * Takes a port at both addresses that `localhost` means, `127.0.0.1` and `::1`. A browser asks at `::1` first, and another program may have the same number there: it
+ * would answer in the outie's place. `close` ends both, also while they start.
+ */
+export function listen(server: Server): { readonly port: Promise<string>; readonly close: () => void } {
+	const ending = new AbortController();
+	const { signal } = ending;
+	// Leave a listener for errors on each: one can come later, as with too many open files, and an error that nothing hears ends Roam's server.
+	const twin = createTwin((line) => server.emit("connection", line)).on("error", () => {});
+	server.on("error", () => {});
+	const close = () => {
+		ending.abort();
+		twin.close();
+		server.close();
+		server.closeAllConnections();
+	};
+	const start = async (): Promise<string> => {
+		for (let tries = 1; ; tries++) {
+			const port = await starts(server, 0, "127.0.0.1", signal);
+			const failed = await starts(twin, port, "::1", signal).then(() => undefined, (error: NodeJS.ErrnoException) => error);
+			signal.throwIfAborted();
+			// A Mac without `::1`: there `localhost` is only the one.
+			if (failed === undefined || failed.code === "EADDRNOTAVAIL" || failed.code === "EAFNOSUPPORT") return `:${port}`;
+			if (failed.code !== "EADDRINUSE" || tries === 10) throw failed;
+			await new Promise((free) => server.close(free));
+			signal.throwIfAborted();
+		}
+	};
+	const port = start();
+	port.catch(close);
+	return { port, close };
+}
+
+const missing = () => Object.assign(new Error("no such file"), { code: "ENOENT" });
+/** What the disk says of a name that no file can have, too. */
+const MISSING = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "ELOOP", "ERR_INVALID_ARG_VALUE"]);
+
+/** The part of a file that a `Range` asks for, both ends included, or undefined when it lies past the file's end. */
+function pieceOf(range: string | undefined, size: number): { from: number; to: number; whole: boolean } | undefined {
+	const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec(range ?? "") ?? [];
+	if (!first && !last) return { from: 0, to: size - 1, whole: true };
+	const from = first ? Number(first) : Math.max(0, size - Number(last));
+	const to = first && last ? Math.min(Number(last), size - 1) : size - 1;
+	return from > to ? undefined : { from, to, whole: false };
+}
+
+/**
+ * Turns the file names a page shows into addresses here. `folders` is where the post lies, as its address has it and as the disk has it. `beneath`: the folder
+ * in there that this page is in, when a link led to it.
+ */
+function readdressed(text: string, root: string, folders: readonly string[], within: boolean, beneath: string): string {
+	const nested = `${root}!in/`;
+	const base = within ? nested : root;
+	const here = (to: string, base: string) => {
+		const path = to.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
+		const folder = folders.find((each) => path.startsWith(each));
+		return folder === undefined ? path : base + path.slice(folder.length);
+	};
+	const TAGS = /<(img|image|video|audio|source|script|link|iframe|object|embed)\b(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^"'>]+)*(?:>|$)/gi;
+	const ATTRIBUTES = /(\s([\w:-]+)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+	const URLS = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]+))\s*\)/gi;
+	return text
+		.replace(TAGS, (tag: string, kind: string) =>
+			tag.replace(ATTRIBUTES, (all, head, name, double, single, bare) => {
+				if (!/^(?:src|poster|href|xlink:href|data)$/i.test(name)) return all;
+				const to = String(double ?? single ?? bare).trim();
+				const quote = single === undefined ? '"' : "'";
+				const frame = /^(?:iframe|object|embed)$/i.test(kind);
+				// Send a page inside a post to `!in/`, where it has no address of its own: it shows, and the post can't read it.
+				const beside = frame && !within && to !== "" && !/^(?:[a-z][\w+.-]*:|\/|#)/i.test(to);
+				const at = beside ? nested + beneath + to : here(to, frame ? nested : base);
+				return at === to ? all : `${head}${quote}${at}${quote}`;
+			}),
+		)
+		.replace(URLS, (all, double, single, bare) => {
+			const to = double ?? single ?? bare;
+			return all.replace(to, () => here(to, base));
+		});
+}
+
+/** Where a chat's posts are served, and back. */
+export function addresses() {
+	const secret = randomBytes(18);
+	/** The folder or the web address that posts came from, by the key in their address. A page can read its own address, so a web address isn't in it. */
+	const cameFrom = new Map<string, string>();
+	const keyOf = (session: SessionId, from: string) => createHmac("sha256", secret).update(`${session} ${from}`).digest("base64url").slice(0, 24);
+	const from = (session: SessionId, key: string): string | undefined => {
+		const place = cameFrom.get(key);
+		return place !== undefined && key === keyOf(session, place) ? place : undefined;
+	};
+	return {
+		from,
+		of: (base: string, session: SessionId, url: string): string => {
+			const { protocol, search, hash } = new URL(url);
+			const file = protocol === "file:";
+			const place = file ? new URL(".", url).href : url;
+			const key = keyOf(session, place);
+			cameFrom.set(key, place);
+			return `${base}/${key}/${file ? encodeURIComponent(basename(fileURLToPath(url))) + search + hash : SITE}`;
+		},
+		/** The file or the web address behind an address here. Only one of this chat's posts, or a page beside one, has any. */
+		source: (session: SessionId, at: string): string | undefined => {
+			if (!URL.canParse(at, "http://x")) return undefined;
+			const { pathname, search, hash } = new URL(at, "http://x");
+			const [, key = "", ...file] = pathname.split("/");
+			const place = from(session, key);
+			return place?.startsWith("file:") ? place + file.join("/") + search + hash : place;
+		},
+	};
+}
+
+type Post = { readonly n: number; readonly url: string; readonly before: string };
+type Needs = {
+	readonly at: ReturnType<typeof addresses>;
+	readonly newest: (session: SessionId) => Promise<Post | null>;
+	readonly saved: (session: SessionId) => Promise<string>;
+	readonly save: (session: SessionId, key: string, text: string) => Promise<void>;
+	readonly saw: (session: SessionId, sight: Sight) => void;
+	readonly report: (error: unknown) => void;
+};
+
+/** One small web server for each chat that has a post. Its own port makes a chat's posts a web origin of their own: two chats side by side can't read each other. */
+export function postServer({ at, newest, saved, save, saw, report }: Needs) {
+	const servers = new Map<SessionId, ReturnType<typeof listen>>();
+
+	const place = (session: SessionId): Promise<string> => {
+		const now = servers.get(session);
+		if (now !== undefined) return now.port;
+		// Catch here what `hand` lets through: an error that nothing catches ends Roam's server, and with it every chat.
+		const server = createServer((req, res) =>
+			void hand(session, req, res).catch((error) => {
+				report(error);
+				res.destroy();
+			}),
+		);
+		const made = listen(server);
+		servers.set(session, made);
+		made.port.catch(() => void (servers.get(session) === made && servers.delete(session)));
+		return made.port;
+	};
+
+	/** The chat's last 50 posts in order, each as [its number in the chat, its address], the same one twice in a row once. */
+	const wayBack = async (session: SessionId): Promise<string> => {
+		const post = await newest(session);
+		const all: string[] = post === null ? [] : [...JSON.parse(post.before), post.url];
+		const posts = all.map((url, i) => {
+			const { pathname, search, hash } = new URL(at.of("", session, url), "http://x");
+			return [(post?.n ?? 0) - all.length + 1 + i, pathname + search + hash] as const;
+		});
+		return JSON.stringify(posts.filter(([, each], i) => each !== posts[i + 1]?.[1]));
+	};
+
+	const pageOf = async (session: SessionId, root: string, text: string, folders: readonly string[], within: boolean, beneath: string): Promise<string> => {
+		const shown = readdressed(text, root, folders, within, beneath);
+		const first = within ? inner : inside(root, await saved(session), await wayBack(session));
+		const doctype = /^\s*<!doctype[^>]*>/i.exec(shown)?.[0] ?? "";
+		return doctype + first + shown.slice(doctype.length);
+	};
+
+	/** What a page saves, or says of its size. */
+	const take = async (session: SessionId, what: string, req: IncomingMessage): Promise<number> => {
+		if (what !== "!clicks" && what !== "!sight") return 404;
+		if (req.headers["sec-fetch-site"] !== "same-origin") return 403;
+		const said = await bodyOf(req).catch(() => null);
+		if (what === "!clicks") {
+			const [key, text] = Array.isArray(said) ? said : [];
+			if (typeof key !== "string" || typeof text !== "string" || !SAVED.test(key) || key.length > 200 || text.length > 100_000) return 400;
+			await save(session, key, text);
+		} else {
+			if (![said?.width, said?.height].every((each) => Number.isInteger(each) && each >= 200 && each <= 4000)) return 400;
+			saw(session, { width: said.width, height: said.height, dark: said.dark === true });
+		}
+		return 204;
+	};
+
+	/** Hands a chat's page one of its posts, or what a post shows. */
+	const hand = async (session: SessionId, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+		const [name = "", port = ""] = (req.headers.host ?? "").split(":");
+		let root = "";
+		let within = false;
+		const head = (type: string) => ({
+			"content-type": type,
+			"cache-control": "no-store",
+			"referrer-policy": "no-referrer",
+			"x-content-type-options": "nosniff",
+			"cross-origin-opener-policy": "same-origin",
+			"content-security-policy": within
+				? `${SANDBOX}; frame-ancestors http://${name}:${port} http://${otherName(name)}:*`
+				: `frame-ancestors http://${otherName(name)}:*`,
+		});
+		const send = (status: number, type = "text/plain", body: string | Buffer = "") => void res.writeHead(status, head(type)).end(body);
+		const page = async (text: string, folders: readonly string[] = [], beneath = "") => pageOf(session, root, text, folders, within, beneath);
+		try {
+			if (!LOOPBACK.includes(name) || port !== `${req.socket.localPort}`) return send(404);
+			const { pathname } = new URL(req.url ?? "", "http://x");
+			const [, key = "", ...rest] = plain(pathname).split("/");
+			const from = at.from(session, key);
+			if (from === undefined) return send(404);
+			root = `/${key}/`;
+			within = rest[0] === "!in";
+			const what = rest.slice(within ? 1 : 0).join("/");
+			if (req.method === "POST") return send(await take(session, what, req));
+
+			const dest = String(req.headers["sec-fetch-dest"]);
+			const site = req.headers["sec-fetch-site"];
+			if (dest === "document" && site !== "none") return send(403, HTML, quiet("This page shows beside its chat, in Pi Roam"));
+			if (req.method !== "GET" || !(SHOWN.has(dest) || (within && NESTED.has(dest)))) return send(403);
+			if (SEEN.has(dest) && site === "same-origin") {
+				res.setHeader("location", `http://${otherName(name)}:${port}${req.url}`);
+				return send(307);
+			}
+			if (what === "!size") return send(200, SCRIPT, sized(root));
+			if (!from.startsWith("file:")) return what === SITE ? send(200, HTML, await page(sitePage(from))) : send(404);
+
+			// Never wait for a file with a call that ends in `Sync`: all chats share this process, and a file in a cloud folder can take long to come.
+			const folder = await realpath(fileURLToPath(from));
+			const file = join(folder, what);
+			const path = file.startsWith(folder + sep) ? await realpath(file) : "";
+			if (!path.startsWith(folder + sep)) throw missing();
+			const about = await stat(path);
+			if (!about.isFile()) throw missing();
+			const alone = dest === "document" || dest === "iframe" || NESTED.has(dest);
+			const type = TYPES[extname(path).toLowerCase()] ?? (alone ? TEXT : "application/octet-stream");
+			const { size } = about;
+			if (type === HTML) {
+				if (size > LARGEST) throw new Error(`a page of ${size} bytes`);
+				const beneath = pathname.slice(root.length, pathname.lastIndexOf("/") + 1).replaceAll("'", "%27");
+				return send(200, HTML, await page(await readFile(path, "utf8"), [new URL(from).pathname, folder + sep], beneath));
+			}
+			if (alone && type === PDF) return send(200, HTML, await page(quiet("A PDF doesn't show here. ⌥⇧O opens this page in your browser")));
+			if (alone && !within && type.startsWith("image/")) return send(200, HTML, await page(picturePage(basename(what))));
+			const [plays] = /^(?:video|audio)(?=\/)/.exec(type) ?? [];
+			if (alone && plays !== undefined) return send(200, HTML, await page(playerPage(basename(what), plays)));
+			if (within && dest === "font") res.setHeader("access-control-allow-origin", "null");
+			if (size === 0) return send(200, type);
+
+			const piece = pieceOf(req.headers.range, size);
+			if (piece === undefined) {
+				res.setHeader("content-range", `bytes */${size}`);
+				return send(416);
+			}
+			const { from: start, to: end, whole } = piece;
+			// The browser may have hung up while this waited for the file.
+			if (res.destroyed) return;
+			res.writeHead(whole ? 200 : 206, {
+				...head(type),
+				"accept-ranges": "bytes",
+				"content-length": end - start + 1,
+				...(whole ? {} : { "content-range": `bytes ${start}-${end}/${size}` }),
+			});
+			// Ignore the error: a browser cuts a file short when you go on.
+			pipeline(createReadStream(path, { start, end }), res, () => {});
+		} catch (error) {
+			const { code } = error as NodeJS.ErrnoException;
+			const gone = code !== undefined && MISSING.has(code);
+			const words = quiet(gone ? "This page's file isn't on this Mac now" : "Your outie couldn't show this page");
+			// Leave out the disk's own words: they hold the name, and a post picks it.
+			if (!gone) report(code === undefined ? error : new Error(`a page's file: ${code}`));
+			// Send it as a post like any other, so two fingers still lead back to the one before.
+			send(gone ? 404 : 500, HTML, await page(words).catch(() => words));
+		}
+	};
+
+	return {
+		place,
+		forget: (session: SessionId) => {
+			servers.get(session)?.close();
+			servers.delete(session);
+		},
+		close: () => {
+			for (const { close } of servers.values()) close();
+		},
+	};
+}

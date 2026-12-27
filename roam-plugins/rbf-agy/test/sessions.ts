@@ -58,6 +58,9 @@ const at = (name) => process.cwd() + "/" + name;
 // The scripted AGY joins what it reads as text, and one read can end inside an "é".
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
+	// "[run] <command>" plays an agent that runs one: in its own folder, with what it said in run.log. No quotes and no backslashes in it.
+	const [, run] = (chunk.includes('"session/prompt"') && /\\[run\\] ([^"\\\\]+)/.exec(chunk)) || [];
+	if (run) { const { status, stdout, stderr } = require("node:child_process").spawnSync("/bin/sh", ["-c", run], { encoding: "utf8" }); require("node:fs").appendFileSync(at("run.log"), JSON.stringify({ run, code: status, out: stdout, err: stderr }) + "\\n"); }
 	if (existsSync(at("kill-worker-on-prompt")) && chunk.includes('"session/prompt"')) process.kill(process.ppid, "SIGKILL");
 });
 require(${JSON.stringify(join(process.env.AGY_REPO!, "extensions/test-support/agy-acp-fake.cjs"))})({ log: at("agy.jsonl"), mode: "agy-1.5.14," + (existsSync(at("mode")) ? readFileSync(at("mode"), "utf8") : ""), release: at("release") });
@@ -90,8 +93,8 @@ export class Roam {
 		this.server = server;
 	}
 
-	/** `edits` go into a copy of the plugin, each a file, its words and the new ones. With a `sharedRoot`, the plugin is what lies in there. */
-	static async start({ edits = [], script = ["Other here."], ...rest }: { readonly idleMs?: number; readonly script?: readonly string[]; readonly edits?: readonly Edit[]; readonly sharedRoot?: string; readonly dataDir?: string } = {}): Promise<Roam> {
+	/** With a `sharedRoot`, the plugin is what lies in there. */
+	static async start({ edits = [], script = ["Other here."], plugins = [], ...rest }: { readonly plugins?: readonly string[]; readonly idleMs?: number; readonly script?: readonly string[]; readonly edits?: readonly Edit[]; readonly sharedRoot?: string; readonly dataDir?: string } = {}): Promise<Roam> {
 		process.env.RBF_AGY_BIN = agyInFolders();
 		process.env.RBF_AGY_PROBE = mkdtempSync(join(tmpdir(), "probes-"));
 		// Roam takes no plugin that lies inside another.
@@ -109,7 +112,7 @@ export class Roam {
 				writeFileSync(file, words.replace(from, () => to));
 			}
 		}
-		return Roam.in(await testServer({ plugins: [...(rest.sharedRoot === undefined ? [agy] : []), TEST_MODEL_PROVIDER, probe], ...rest }, context), script);
+		return Roam.in(await testServer({ plugins: [...(rest.sharedRoot === undefined ? [agy] : []), TEST_MODEL_PROVIDER, probe, ...plugins], ...rest }, context), script);
 	}
 
 	static async in(server: TestServer, script: readonly string[] = ["Other here."]): Promise<Roam> {
