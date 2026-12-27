@@ -1,0 +1,1 @@
+import { colour } from "./part.js"; document.querySelector("#module").style.background = colour;

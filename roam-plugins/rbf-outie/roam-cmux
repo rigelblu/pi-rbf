@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Answers in cmux's place inside a Pi Roam chat: hands pane.py's question and this command's parent processes to rbf.outie, and prints its answer.
+Each command of an agent asks here a few times. So it loads only what it needs, and not Python's own web client: that takes longer than the answer."""
+import json, os, sys
+
+notes = os.path.expanduser("~/.local/state/rbf-outie")
+blocked = False  # an agent's sandbox keeps this command from Roam
+try:
+    notes = [os.path.join(notes, name) for name in os.listdir(notes) if name.endswith(".json")]
+except OSError as error:
+    notes, blocked = [], isinstance(error, PermissionError)
+
+if notes:
+    import ctypes, socket
+
+    # Ask macOS about single programs, by its libproc.h and sysctl.h, and not `ps`: that reads the command line of every program there is, which took three
+    # quarters of the time a command waits here.
+    mac = ctypes.CDLL(None)
+
+    class Short(ctypes.Structure):
+        """`proc_bsdshortinfo`: the one kind that also tells about root's programs, like the `login` above each terminal."""
+        _fields_ = [("pid", ctypes.c_uint32), ("parent", ctypes.c_uint32), ("group", ctypes.c_uint32), ("status", ctypes.c_uint32), ("name", ctypes.c_char * 16), ("rest", ctypes.c_uint32 * 8)]
+
+    short = Short()
+
+    def about(pid):
+        """A program's parent, and up to 15 letters of its name."""
+        found = mac.proc_pidinfo(pid, 13, ctypes.c_uint64(0), ctypes.byref(short), ctypes.sizeof(short)) == ctypes.sizeof(short)
+        return (short.parent, short.name) if found else (0, b"")
+
+    def command(pid):
+        size = ctypes.c_size_t(1 << 20)
+        room = ctypes.create_string_buffer(size.value)
+        if mac.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, room, ctypes.byref(size), None, ctypes.c_size_t(0)):
+            return []
+        # How many words there are, the program's path, some zeros, the words.
+        words = room[4 : size.value].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+        return words[: int.from_bytes(room[:4], sys.byteorder)]
+
+    def shown_by():
+        """Above an agent in herdr is herdr's server, and above that whoever started it, maybe in another chat. What counts is the terminal that shows its pane."""
+        import subprocess
+
+        pane = os.environ.get("HERDR_PANE_ID") or os.environ.get("RBF_HERDR_PANE")
+        if not pane:
+            return []  # asked without one, herdr names the pane that has its focus, maybe in another chat
+        herdr = os.environ.get("HERDR_BIN_PATH") or os.path.expanduser("~/.local/bin/herdr")
+        try:
+            said = subprocess.run([herdr, "pane", "current", "--pane", pane], capture_output=True, text=True, timeout=5).stdout
+            attached = [b"terminal", b"attach", json.loads(said)["result"]["pane"]["terminal_id"].encode()]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+            return []
+        every = (ctypes.c_int * (mac.proc_listallpids(None, 0) + 100))()
+        count = max(0, mac.proc_listallpids(every, ctypes.sizeof(every)))
+        herdrs = [(pid, command(pid)) for pid in every[:count] if about(pid)[1].startswith(b"herdr")]
+        return [pid for pid, words in herdrs if any(words[i : i + 3] == attached for i in range(len(words)))]
+
+    pids, left = [], [os.getpid()]
+    while left:
+        pid = left.pop()
+        if pid <= 1 or pid in pids:
+            continue
+        parent, name = about(pid)
+        if name == b"herdr" and command(pid)[-1:] == [b"server"]:
+            left += shown_by()
+        else:
+            pids.append(pid)
+            left.append(parent)
+
+    words = [word for i, word in enumerate(sys.argv[1:]) if word not in ("--json", "--id-format") and sys.argv[i] != "--id-format"]
+    try:
+        here = os.getcwd()
+    except OSError:
+        here = "/"  # the agent's folder is gone
+    patience = 5 if words == ["whoami"] else 40  # keep it the same as `PATIENCE` in commands.ts
+    asked = json.dumps({"words": words, "pids": pids, "here": here}).encode()
+
+for note in notes:
+    try:
+        with open(note) as f:
+            at = json.load(f)
+        try:
+            os.kill(at["pid"], 0)
+        except PermissionError:
+            pass  # a sandbox, or another program has the number now: the connection tells
+        host, _, path = at["url"].removeprefix("http://").partition("/")
+        with socket.create_connection(tuple(host.split(":")), timeout=patience) as s:
+            s.sendall(f"POST /{path} HTTP/1.0\r\nHost: {host}\r\nContent-Length: {len(asked)}\r\n\r\n".encode() + asked)
+            head, _, body = b"".join(iter(lambda: s.recv(65536), b"")).partition(b"\r\n\r\n")
+        said = json.loads(body) if b" 200 " in head.split(b"\r\n")[0] else None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        blocked = blocked or isinstance(error, PermissionError)
+        continue
+    if said:
+        # Write the picture here and not in Roam, so an agent can put it only where the agent may write.
+        if said.get("png"):
+            import base64
+
+            with open(words[words.index("--out") + 1], "wb") as f:
+                f.write(base64.b64decode(said["png"]))
+        sys.stdout.write(said["out"])
+        sys.stderr.write(said["err"])
+        sys.exit(said["code"])
+if blocked:
+    sys.stderr.write("a sandbox keeps this command from Pi Roam\n")
+    sys.exit(3)  # keep it the same as in the skill's outie.py
+sys.exit("this isn't a Pi Roam chat")

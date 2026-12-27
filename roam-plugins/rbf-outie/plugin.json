@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.outie",
+	"version": "0.1.0",
+	"title": "Outie",
+	"description": "Shows each agent's outie beside its chat: the pages it makes with the pi-agent-outie skill, as in cmux."
+}

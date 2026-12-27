@@ -1,0 +1,1 @@
+document.querySelector("#script").style.background = "#a37";
