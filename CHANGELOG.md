@@ -6,6 +6,16 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.35.0 (2026-12-28)
+## 🟠⋯ Added for End Users
+- 2026-12-28 - feat | approve or decline Codex's mid-turn filesystem and network permission requests in Pi: every path and network flag Codex asks for shows in full above a dialog with `Yes, grant for this turn`, `Yes, grant for this session` and `No, continue without permissions`. A request on its own row reads `permissions` in the transcript. Declining lets the turn carry on without them, where v0.34.0 refused every permission request. Tested only against a scripted Codex: Codex 0.180.0 keeps its permission tool off by default (#pi-90.1)
+- 2026-12-28 - feat | pick Codex efforts beyond Pi's `max`, such as `ultra` and `persistent` on gpt-6.3-astra, with `/effort-codex`. Pi asks Codex which efforts each model offers, so new ones show up without an update. The footer shows `• ultra`, the choice follows its branch across resume, and picking a different `/thinking` level hands control back to Pi. A model that doesn't offer the effort refuses the message with nothing sent. The Luna models offer none (#pi-90.2)
+- 2026-12-28 - feat | see Codex's automatic approval review in Pi: the policy notice names the reviewer, as in `Codex: approval on-request (auto_review), sandbox workspaceWrite.`, a status line reads `Codex auto-reviewing command…` while a review runs, and a denied, timed-out or stopped review, or a Codex guardian warning, shows as a warning. A command Codex says needs a person's approval offers only `Yes` and `No, tell Codex what to do instead`. A question Codex withdraws closes its dialog without a reply (#pi-90.3)
+
+Needs Codex CLI 0.180.0 or newer for these; older Codex CLIs back to 0.157.1 still work without them. Update only `rbf-codex.ts` and fully restart Pi.
+
+---
+
 # 🔵⋯ v0.34.0 (2026-12-23)
 ## 🟠⋯ Added for End Users
 - 2026-12-23 - feat | use AGY in Pi Roam: add **Antigravity (harness)** as a model provider, on Roam's first screen or later under Models, pick a Gemini model and effort, and give it real work in a session. You see each command it runs with its output. When AGY asks first, you allow or decline from the chat or the Inbox. A message you send while AGY works reaches it at its next step, and Stop stops it. A file named with `@` goes to AGY as its path. When a message isn't sent, the chat says why. Not in it yet: images, `/compact`, the context meter, the question form and the subagent list. Install it with `bash roam-plugins/rbf-agy/install.sh`; AGY in Pi needs no new copy for this. Tested with Roam 1.10.0 and AGY 1.6.3. The real AGY has not yet shown an approval card in Roam: only a scripted one has (#pi-80)
