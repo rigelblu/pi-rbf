@@ -45,7 +45,7 @@ const footer=()=>({session:{state:{model:{provider:"codex-harness"}}}});
 const render=(f:any,w=80)=>proto.render.call(f,w);
 beforeEach(()=>{initTheme();originalRender=proto.render;originalMouse=proto.handleMouse;delete proto[KEY];proto.render=()=>["/workspace","$0.000 0.0%/1000M (auto)                         codex • medium"];delete proto.handleMouse;});
 afterEach(()=>{for(const c of cleanups.reverse())c();cleanups=[];unpatchFooterComponent();proto.render=originalRender;if(originalMouse)proto.handleMouse=originalMouse;else delete proto.handleMouse;delete proto[KEY];});
-const install=(get=()=>({tokens:50000,contextWindow:200000}) as any,service?:()=>"fast"|"standard"|undefined)=>{const h=installCodexContextFooter(()=>true,get,()=>theme,service);cleanups.push(()=>h.dispose());return h;};
+const install=(get=()=>({tokens:50000,contextWindow:200000}) as any,service?:()=>"fast"|"standard"|undefined,effort?:()=>string|undefined)=>{const h=installCodexContextFooter(()=>true,get,()=>theme,service,effort);cleanups.push(()=>h.dispose());return h;};
 describe("Codex native context footer",()=>{
  it.each(["fast","standard"] as const)("puts %s immediately before the provider/model without a separate row",service=>{
   proto.render=()=>["/workspace","0.0%/1000M (auto)                              (codex-harness) codex • medium"];
@@ -66,6 +66,50 @@ describe("Codex native context footer",()=>{
  it("updates on telemetry without Pi session changes, and never mutates real state",()=>{const f=footer();const before=JSON.stringify(f.session);let s:any;install(()=>s);expect(stripTerminalSequences(render(f)[1])).toContain("context ? (Codex)");s={tokens:50000,contextWindow:200000};expect(stripTerminalSequences(render(f)[1])).toContain("150k left");expect(JSON.stringify(f.session)).toBe(before);});
  it("leaves non-Codex footers unchanged and stale dispose cannot remove replacement",()=>{const f=footer();const base=proto.render.call(f,80);const a=install(),b=install(()=>undefined);a.dispose();expect(stripTerminalSequences(render(f)[1])).toContain("context ? (Codex)");f.session.state.model.provider="other";expect(render(f)).toEqual(base);b.dispose();expect(render(f)).toEqual(base);});
  it("clips safely at narrow widths and highlights actual high usage",()=>{const roles:string[]=[];const h=installCodexContextFooter(()=>true,()=>({tokens:190000,contextWindow:200000}),()=>({fg:(r:string,t:string)=>{roles.push(r);return t;},bold:(t:string)=>t}));cleanups.push(()=>h.dispose());for(const w of [12,40,80,120]){const line=stripTerminalSequences(render(footer(),w)[1]);expect(visibleWidth(line)).toBeLessThanOrEqual(w);expect(line).not.toContain("1000M");}expect(roles).toContain("error");});
+ it("effort-codex: replaces built-in effort suffix while preserving trailing ANSI SGR codes and fast prefix",()=>{
+  const sgrLevels=["thinking off","minimal","low","medium","high","xhigh","max"] as const;
+  for(const lvl of sgrLevels){
+   proto.render=()=>["/workspace",`\x1b[2m0.0%/1000M (auto)\x1b[22m                              \x1b[2m(codex-harness) gpt-6.3-astra • ${lvl}\x1b[22m\x1b[0m`];
+   let override:string|undefined="ultra";
+   const h=install(()=>({tokens:67500,contextWindow:475000}),()=>"fast",()=>override);
+   const line=render(footer(),120)[1];
+   expect(line).toContain("\x1b[2m(codex-harness) gpt-6.3-astra • ultra\x1b[22m\x1b[0m");
+   expect(stripTerminalSequences(line)).toContain("fast (codex-harness) gpt-6.3-astra • ultra");
+   expect(stripTerminalSequences(line)).not.toContain(`• ${lvl}`);
+   override=undefined;
+   expect(stripTerminalSequences(render(footer(),120)[1])).toContain(`• ${lvl}`);
+   h.dispose();
+  }
+ });
+ it("effort-codex: preserves narrow-width (provider) drop when effort suffix already fits, and re-renders when clipped",()=>{
+  const spy=vi.fn((w:number)=>w>=512
+   ?["/workspace","0.0%/1000M (auto)                              \x1b[2m(codex-harness) gpt-6.3-astra • max\x1b[22m"]
+   :w>=60
+    ?["/workspace","0.0%/1000M (auto)          \x1b[2mgpt-6.3-astra • max\x1b[22m"]
+    :["/workspace","0.0%/1000M (auto)  \x1b[2mgpt-6.3-astra\x1b[22m"]);
+  proto.render=spy;
+  install(()=>({tokens:50000,contextWindow:200000}),()=>"fast",()=>"ultra");
+  const narrowFit=render(footer(),70)[1];
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(spy).toHaveBeenCalledWith(70);
+  expect(stripTerminalSequences(narrowFit)).toContain("fast gpt-6.3-astra • ultra");
+  expect(stripTerminalSequences(narrowFit)).not.toContain("(codex-harness)");
+  expect(narrowFit).toContain("\x1b[22m");
+
+  spy.mockClear();
+  const clipped=render(footer(),55)[1];
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(spy).toHaveBeenNthCalledWith(2,512);
+  expect(visibleWidth(clipped)).toBeLessThanOrEqual(55);
+ });
+ it("effort-codex: sanitizes control characters, newlines, and $ replacement patterns in effort override",()=>{
+  proto.render=()=>["/workspace","0.0%/1000M (auto)                              \x1b[2m(codex-harness) gpt-6.3-astra • max\x1b[22m"];
+  install(()=>({tokens:50000,contextWindow:200000}),undefined,()=>"ultra\nspoof\x1b[31m$&");
+  const line=render(footer(),120)[1];
+  expect(line).not.toContain("\n");
+  expect(stripTerminalSequences(line)).toContain("• ultra\\u000aspoof\\u001b[31m$&");
+  expect(stripTerminalSequences(line)).not.toContain("• max");
+ });
 });
 
 

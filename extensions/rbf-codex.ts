@@ -33,10 +33,22 @@ export const BOOTSTRAP_MODEL_ID = "codex";
 const LEGACY_ID_PREFIX = "codex-";
 export const ENTRY_TYPE = "rbf-codex-thread/v1";
 export const TURN_ENTRY_TYPE = "rbf-codex-turn/v1";
+export const EFFORT_ENTRY_TYPE = "rbf-codex-effort/v1";
+const PI_BUILT_IN_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const MODEL_SWITCH_THINKING_PAIR_MS = 100;
+
+/** Escape newlines, C0/C1 control characters, ANSI escape starters, and bidi overrides for single-line untrusted display text. */
+export function inertText(text: string): string {
+	return text.replace(
+		/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu,
+		(ch) => { const c = ch.codePointAt(0)!; return c > 0xffff ? `\\u{${c.toString(16)}}` : `\\u${c.toString(16).padStart(4, "0")}`; },
+	);
+}
 export const TOOL_COMMAND = "codex_command";
 export const TOOL_PATCH = "codex_patch";
 export const TOOL_QUESTION = "codex_question";
 export const TOOL_TOOL = "codex_tool";
+export const TOOL_PERMISSIONS = "codex_permissions";
 export const CODEX_FALLBACK_BIN = "/Users/tomhosiawa/.local/bin/codex";
 export const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CLIENT_VERSION = "0.21.12";
@@ -61,6 +73,8 @@ export const COPY = {
 	"codex-version": "Codex CLI 0.157.1 or newer is required. Upgrade Codex and try again.",
 	"codex-fast-version": "Codex CLI 0.166.0 or newer is required for this service choice. Upgrade Codex or choose Codex default with /fast-codex.",
 	"codex-fast-unreadable": "The saved Codex service choice could not be read. Use /fast-codex and choose Codex default, then try again.",
+	"codex-effort-unreadable": "The saved Codex effort choice could not be read. Use /effort-codex and choose Use Pi thinking, then try again.",
+	"codex-effort-unsupported": "This Codex effort is not available for this Codex model. Your message was not sent. Use /effort-codex or /thinking, then send again.",
 	"codex-logged-out": "Codex is not logged in. Run `codex login`, then send again.",
 	"workspace-mismatch": "This conversation's Codex thread belongs to another directory. Start a new Pi conversation here, or reopen it from that directory.",
 	"unsupported-input": "This Codex model accepts plain text only. Remove the image, or pick an image-capable Codex model.",
@@ -110,14 +124,33 @@ export const NOTICE = {
 	compact: "Codex manages its own context; /compact is not needed in a Codex conversation.",
 	interrupted: "Your last Codex request was interrupted when Pi closed. Send it again, or ask Codex what happened.",
 	treeSummary: "Navigated a Codex conversation; Codex keeps its own context.",
-	policy: (approval: string, sandbox: string) => `Codex: approval ${approval}, sandbox ${sandbox}.`,
+	policy: (approval: string, sandbox: string, reviewer?: string) => `Codex: approval ${approval}${reviewer ? ` (${inertText(reviewer)})` : ""}, sandbox ${sandbox}.`,
+	autoReviewOutcome: (statusLabel: string, action: string, risk?: string, rationale?: string) => `Codex auto-review ${statusLabel} ${action}${risk ? ` (${inertText(risk)} risk)` : ""}${rationale ? `: ${inertText(rationale)}` : "."}`,
+	strictReviewRequired: "Codex enabled strict auto-review for the rest of this turn.",
 	mcpStartFailed: (name: string, why: string) => `Codex MCP server ${name} failed to start${why ? `: ${why}` : ""}`,
 	finishedAfterCancel: (exitCode: number | null, command: string) => `Codex's command finished after you cancelled (exit ${exitCode ?? "?"}): ${command}`,
 } as const;
 
 /** The approval dialog, in order; the third choice and Escape both answer `cancel`, which refuses and stops the turn. */
 export const APPROVAL_CHOICES = ["Yes", "Yes for this session", "No, tell Codex what to do instead"] as const;
+export const HUMAN_APPROVAL_CHOICES = ["Yes", "No, tell Codex what to do instead"] as const;
 const APPROVAL_DECISION: Record<string, "accept" | "acceptForSession" | "cancel"> = { Yes: "accept", "Yes for this session": "acceptForSession", "No, tell Codex what to do instead": "cancel" };
+export const PERMISSION_CHOICES = ["Yes, grant for this turn", "Yes, grant for this session", "No, continue without permissions"] as const;
+const PERMISSION_PROMPT_WIDGET = "rbf-codex-permissions-prompt";
+const REVIEW_STATUS_LABEL = { denied: "denied", timedOut: "timed out", aborted: "aborted" } as const;
+const REVIEW_ACTION_LABEL: Record<string, string> = {
+	command: "command",
+	execve: "command",
+	writeStdin: "input",
+	applyPatch: "patch",
+	networkAccess: "network",
+	mcpToolCall: "tool",
+	requestPermissions: "permissions",
+};
+function reviewActionLabel(action: unknown): string {
+	const type = typeof action === "string" ? action : action && typeof action === "object" && !Array.isArray(action) ? (action as Rec).type : undefined;
+	return typeof type === "string" && Object.hasOwn(REVIEW_ACTION_LABEL, type) ? REVIEW_ACTION_LABEL[type] : "action";
+}
 export const OTHER_CHOICE = "Other…";
 /** The cut row's text is this extension's, not Pi's: Pi's bash kills its process tree on abort, Codex keeps the command running (probe 2026-09-14), so the word `aborted` would claim a death that did not happen (Q24). */
 export const ROW_STATUS = { declined: "Declined", cancelled: "Cancelled", aborted: "Cancelled; command still running in Codex", stopped: "Codex stopped" } as const;
@@ -143,6 +176,7 @@ export function humanRequestKind(method: string): "approval" | "input" | undefin
 const HUMAN_REQUESTS: Record<string, RequestKind> = {
 	"item/commandExecution/requestApproval": "commandExecution",
 	"item/fileChange/requestApproval": "fileChange",
+	"item/permissions/requestApproval": "permissions",
 	"item/tool/requestUserInput": "question",
 	"mcpServer/elicitation/request": "elicitation",
 };
@@ -165,6 +199,16 @@ export const Question = Type.Object({ id: Type.String(), header: Type.String(), 
 export const QuestionParams = Type.Object({ itemId: Type.String(), ...AgentFields, questions: Type.Array(Question) });
 /** `arguments` is Codex's object as sent (the `code` of a `js` call, an app connector's fields); `appContext` is read for display only and not persisted. */
 export const ToolCallParams = Type.Object({ itemId: Type.String(), ...AgentFields, server: Type.String(), tool: Type.String(), arguments: Type.Unknown(), display: Type.Optional(Type.Object({ appName: Type.Optional(Type.String()), connectorId: Type.Optional(Type.String()), pluginId: Type.Optional(Type.String()) })) });
+export const PermissionsParams = Type.Object({
+	itemId: Type.String(),
+	...AgentFields,
+	cwd: Type.String(),
+	reason: Type.Optional(Type.String()),
+	permissions: Type.Object({
+		network: Type.Optional(Type.Union([Type.Object({ enabled: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])) }), Type.Null()])),
+		fileSystem: Type.Optional(Type.Unknown()),
+	}),
+});
 export type AgentArgs = { threadId: string; agentPath: string };
 export type CommandArgs = AgentArgs & { itemId: string; command: string; cwd: string };
 export type PatchChangeArg = { path: string; kind: string; movePath?: string; diff: string };
@@ -172,7 +216,8 @@ export type PatchArgs = AgentArgs & { itemId: string; changes: PatchChangeArg[] 
 export type QuestionArg = { id: string; header: string; question: string; options?: { label: string; description: string }[]; isOther?: boolean; isSecret?: boolean };
 export type QuestionArgs = AgentArgs & { itemId: string; questions: QuestionArg[] };
 export type ToolCallArgs = AgentArgs & { itemId: string; server: string; tool: string; arguments: unknown; display?: McpDisplay };
-export type RowKind = "commandExecution" | "fileChange" | "question" | "mcpToolCall";
+export type PermissionsArgs = AgentArgs & { itemId: string; cwd: string; reason?: string; permissions: { network?: { enabled?: boolean | null } | null; fileSystem?: unknown } };
+export type RowKind = "commandExecution" | "fileChange" | "question" | "mcpToolCall" | "permissions";
 /** A server request a row's `execute` answers: an item's approval or question, or computer use's per-app question (an MCP elicitation with no item of its own). */
 export type RequestKind = RowKind | "elicitation";
 
@@ -305,8 +350,96 @@ export function truncateTitle(title: string, width: number): string {
 	return `${title.slice(0, Math.max(1, width - 1))}…`;
 }
 
+function isObj(v: unknown): v is Rec {
+	return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+export function sanitizeGrantedPermissions(raw: unknown): Rec {
+	if (!isObj(raw)) return {};
+	return {
+		...(isObj(raw.fileSystem) ? { fileSystem: raw.fileSystem } : {}),
+		...(isObj(raw.network) ? { network: raw.network } : {}),
+	};
+}
+
+export function formatSpecialPath(v: Rec): string {
+	const kind = typeof v.kind === "string" ? v.kind : "";
+	const subpath = typeof v.subpath === "string" && v.subpath ? `/${inertText(v.subpath)}` : "";
+	switch (kind) {
+		case "root":
+		case "minimal":
+		case "tmpdir":
+		case "slash_tmp":
+			return `special:${kind}`;
+		case "project_roots":
+			return `special:project_roots${subpath}`;
+		case "unknown":
+			return `special:unknown:${inertText(String(v.path ?? ""))}${subpath}`;
+		default:
+			return `special:${inertText(kind || "unknown")}${subpath}`;
+	}
+}
+
+function formatFileSystemPath(p: unknown, cwd?: string): string {
+	if (!isObj(p)) return inertText(String(p ?? ""));
+	if (p.type === "path" && typeof p.path === "string") return inertText(displayPath(p.path, cwd));
+	if (p.type === "glob_pattern" && typeof p.pattern === "string") return inertText(p.pattern);
+	if (p.type === "special" && isObj(p.value)) return formatSpecialPath(p.value);
+	return inertText(JSON.stringify(p) ?? "");
+}
+
+export function formatPermissionLines(params: { reason?: string; cwd?: string; permissions?: Rec; agentPath?: string }): string[] {
+	const agent = agentName(params.agentPath);
+	const cwd = params.cwd || undefined;
+	const lines: string[] = [agent ? `${inertText(agent)}: permissions` : "permissions"];
+	if (typeof params.reason === "string" && params.reason) lines.push(`  Reason: ${inertText(params.reason)}`);
+	const perms = isObj(params.permissions) ? params.permissions : {};
+	const network = isObj(perms.network) ? perms.network : undefined;
+	const networkEnabled = network?.enabled === true;
+	if (networkEnabled) lines.push("  Network: enabled");
+
+	const fs = isObj(perms.fileSystem) ? perms.fileSystem : undefined;
+	const fsLines: string[] = [];
+	const seen = new Set<string>();
+	const addFsLine = (mode: string, formatted: string) => {
+		const key = `${mode}\0${formatted}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		fsLines.push(`    ${mode} ${formatted}`);
+	};
+	if (fs) {
+		if (Array.isArray(fs.entries)) {
+			for (const entry of fs.entries) {
+				if (!isObj(entry)) continue;
+				const mode = entry.access === "read" || entry.access === "write" || entry.access === "deny" ? entry.access : inertText(String(entry.access ?? "unknown"));
+				addFsLine(mode, formatFileSystemPath(entry.path, cwd));
+			}
+		}
+		if (Array.isArray(fs.write)) {
+			for (const p of fs.write) if (typeof p === "string") addFsLine("write", inertText(displayPath(p, cwd)));
+		}
+		if (Array.isArray(fs.read)) {
+			for (const p of fs.read) if (typeof p === "string") addFsLine("read", inertText(displayPath(p, cwd)));
+		}
+		if (fsLines.length && typeof fs.globScanMaxDepth === "number" && Number.isInteger(fs.globScanMaxDepth) && fs.globScanMaxDepth > 0) {
+			fsLines.push(`    (max glob depth: ${fs.globScanMaxDepth})`);
+		}
+	}
+	if (fsLines.length) {
+		lines.push("  Filesystem:");
+		lines.push(...fsLines);
+	}
+	if (!networkEnabled && !fsLines.length) lines.push("  (no permissions requested)");
+	return lines;
+}
+
 export function approvalTitle(kind: RowKind, req: Rec, changes: PatchChangeArg[]): string {
-	const reason = typeof req.reason === "string" && req.reason ? ` — ${req.reason}` : "";
+	const reason = typeof req.reason === "string" && req.reason ? ` — ${inertText(req.reason)}` : "";
+	if (kind === "permissions") return `Codex wants additional permissions${reason}`;
+	if (kind === "commandExecution" && req.kind === "humanCommand") {
+		const command = typeof req.command === "string" && req.command ? inertText(displayCommand(req.command)) : "(pending)";
+		return `Codex requires human approval to run: ${command}${reason}`;
+	}
 	if (kind === "fileChange") return `${changes.length ? `Codex wants to edit: ${patchPathsSummary(changes)}` : "Codex wants to edit files"}${reason}`;
 	const command = typeof req.command === "string" && req.command ? displayCommand(req.command) : "(pending)";
 	const verb = req.kind === "writeStdin" ? "Codex wants to send input to:" : "Codex wants to run:";
@@ -371,7 +504,49 @@ export const BOOTSTRAP_MODEL: ProviderModelConfig = {
 	cost: ZERO_COST,
 };
 
-type CodexModel = { id: string; displayName: string; hidden: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; inputModalities?: string[] };
+type CodexModel = { id: string; displayName: string; hidden: boolean; isDefault?: boolean; supportedReasoningEfforts: { reasoningEffort: string; description?: string }[]; inputModalities?: string[] };
+export type ExtraEffortOption = { id: string; description: string };
+export type EffortCatalog = { byModel: Map<string, ExtraEffortOption[]>; defaultModelId?: string };
+
+export async function listAllModels(client: AppServerClient, signal?: AbortSignal): Promise<CodexModel[]> {
+	const models: CodexModel[] = [];
+	const seenCursors = new Set<string>();
+	let cursor: string | undefined;
+	for (let page = 0; page < 10; page++) {
+		const res = rec(await client.request("model/list", { includeHidden: false, ...(cursor ? { cursor } : {}) }, SETUP_TIMEOUT_MS, signal));
+		if (Array.isArray(res.data)) models.push(...(res.data as CodexModel[]));
+		const next = typeof res.nextCursor === "string" && res.nextCursor ? res.nextCursor : undefined;
+		if (!next || seenCursors.has(next)) break;
+		seenCursors.add(next);
+		cursor = next;
+	}
+	return models;
+}
+
+function buildEffortCatalog(models: CodexModel[]): EffortCatalog {
+	const byModel = new Map<string, ExtraEffortOption[]>();
+	let defaultModelId: string | undefined;
+	for (const m of models) {
+		if (!m || typeof m.id !== "string" || !m.id || m.hidden) continue;
+		if (m.isDefault === true && defaultModelId === undefined) defaultModelId = m.id;
+		const seen = new Set<string>();
+		const extras: ExtraEffortOption[] = [];
+		for (const e of Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : []) {
+			const id = typeof e?.reasoningEffort === "string" ? e.reasoningEffort.trim() : "";
+			if (!id || PI_BUILT_IN_LEVELS.has(id) || seen.has(id)) continue;
+			seen.add(id);
+			extras.push({ id, description: typeof e.description === "string" ? e.description : "" });
+		}
+		byModel.set(m.id, extras);
+	}
+	return { byModel, defaultModelId };
+}
+
+function lookupExtraEfforts(catalog: EffortCatalog, piModelId: string): ExtraEffortOption[] | undefined {
+	const targetId = codexModelId(piModelId) ?? catalog.defaultModelId;
+	if (!targetId) return undefined;
+	return catalog.byModel.get(targetId);
+}
 
 /** Pi model id → the id Codex expects on `turn/start`; the bootstrap row sends none. */
 export function codexModelId(piModelId: string): string | undefined {
@@ -1080,12 +1255,12 @@ export function createShellDisplayOwner<Fact extends { kind: string }>(
 
 // ── the Codex side of one turn, across every streamSimple call and tool execution it spans ──
 type UserInputItem = { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string };
-type TurnItem = { kind: RowKind; threadId: string; agentPath: string; rowOpened: boolean; command?: string; cwd?: string; changes: PatchChangeArg[]; questions: QuestionArg[]; output: string; completed?: Rec; server?: string; tool?: string; arguments?: unknown; appName?: string; displayMetadata?: McpDisplay; answered?: Answer; aborted?: boolean; display?: CodexDisplayCall; /** Display only: Pi called this row's execute, which reports its own ending. */ executed?: boolean };
+type TurnItem = { kind: RowKind; threadId: string; agentPath: string; rowOpened: boolean; command?: string; cwd?: string; changes: PatchChangeArg[]; questions: QuestionArg[]; permissions?: Rec; reason?: string; output: string; completed?: Rec; server?: string; tool?: string; arguments?: unknown; appName?: string; displayMetadata?: McpDisplay; answered?: Answer; aborted?: boolean; display?: CodexDisplayCall; /** Display only: Pi called this row's execute, which reports its own ending. */ executed?: boolean };
 /** A sub-agent Codex announced on this turn; `turnId` is known once its `turn/started` arrives (a live parent re-drives an interrupted child with a new turn on the same thread). */
 type ChildThread = { turnId: string | null; agentPath: string };
 type PendingRequest = { id: number | string; method: string; params: Rec; kind: RequestKind; itemId: string };
 /** What a dialog answered, applied to the request's own row: a question's answers, or a refused approval; an accepted approval, and the app question, leave the row waiting for its item. */
-type Answer = { kind: RequestKind; decision?: string; answers?: Record<string, string>; declined?: boolean };
+type Answer = { kind: RequestKind; decision?: string; scope?: "turn" | "session"; answers?: Record<string, string>; declined?: boolean; resolvedExternally?: boolean };
 type WaitOutcome = { kind: "completed"; item: Rec } | { kind: "request"; req: PendingRequest };
 type Waiter = { itemId: string; resolve: (o: WaitOutcome) => void; reject: (e: Error) => void; onUpdate?: (output: string) => void };
 
@@ -1361,19 +1536,33 @@ function codexFooterRegistry() {
 }
 
 /** Run before badge layout, including when the shell registry was installed first. */
-export function installCodexContextFooter(visible: () => boolean, getSnapshot: () => CodexContextSnapshot | undefined, getTheme: () => Pick<Theme, "fg" | "bold"> | undefined, getService?: () => "fast" | "standard" | undefined) {
+export function installCodexContextFooter(
+	visible: () => boolean,
+	getSnapshot: () => CodexContextSnapshot | undefined,
+	getTheme: () => Pick<Theme, "fg" | "bold"> | undefined,
+	getService?: () => "fast" | "standard" | undefined,
+	getEffortOverride?: () => string | undefined,
+) {
 	const { proto, registry } = codexFooterRegistry();
 	const nativeContext = /(?:\d+(?:\.\d+)?%|\?)\/[\d.]+[kM]?(?: \(auto\))?/;
+	const effortSuffixRe = / • (?:thinking off|minimal|low|medium|high|xhigh|max)((?:\x1b\[[0-9;]*m)*)$/;
 	const hook: AgentFooterHook = {
 		id: "codex-context",
 		render(lines, width) {
 			if (!visible() || this.session?.state?.model?.provider !== PROVIDER_ID || !lines[1]) return lines;
+			let effortOverride: string | undefined;
+			try { effortOverride = getEffortOverride?.(); } catch {}
 			let base = lines;
-			// Tiny native layouts may already clip the placeholder; recover the complete stats first.
-			if (!nativeContext.test(base[1])) base = registry.originalRender.call(this, Math.max(width, 512));
+			// Tiny native layouts may already clip the placeholder or effort suffix; recover the complete stats first.
+			if (!nativeContext.test(base[1]) || (Boolean(effortOverride) && !effortSuffixRe.test(base[1]))) {
+				base = registry.originalRender.call(this, Math.max(width, 512));
+			}
 			const padding = base[1].match(/^(.*?)(\s{2,})(.*)$/);
 			let left = padding ? padding[1] : base[1];
 			let right = padding?.[3] ?? "";
+			if (effortOverride && right && effortSuffixRe.test(right)) {
+				right = right.replace(effortSuffixRe, (_m, sgr) => ` • ${inertText(effortOverride)}${sgr}`);
+			}
 			let service: "fast" | "standard" | undefined;
 			try { service = getService?.(); } catch {}
 			if (service && right) {
@@ -1534,7 +1723,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				if (ctx.mode !== "tui") { ctx.ui.notify("Use /fast-codex in the interactive Pi terminal.", "warning"); return; }
 				if (args.trim()) { ctx.ui.notify("Use /fast-codex without arguments.", "warning"); return; }
 				if (ctx.model?.provider !== PROVIDER_ID) { ctx.ui.notify("Select a codex-harness model before using /fast-codex.", "warning"); return; }
-				if (fastBusy(ctx) || fastPicker) { ctx.ui.notify("Codex is busy. Try /fast-codex after Codex finishes.", "warning"); return; }
+				if (fastBusy(ctx) || fastPicker || effortPicker) { ctx.ui.notify("Codex is busy. Try /fast-codex after Codex finishes.", "warning"); return; }
 				const mode = fastMode(ctx);
 				const current = mode === "unreadable" ? "Codex default" : fastLabels[mode];
 				const choices = [current, ...Object.values(fastLabels).filter(label => label !== current)];
@@ -1544,7 +1733,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				try {
 					const answer = await ctx.ui.select(`Codex fast mode (${mode === "unreadable" ? "Unreadable" : current})`, choices, { signal: picker.signal });
 					if (answer === undefined) return;
-					if (generation !== fastGeneration || session !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId() || provider !== ctx.model?.provider || modelId !== ctx.model?.id || fastBusy(ctx)) {
+					if (generation !== fastGeneration || session !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId() || provider !== ctx.model?.provider || modelId !== ctx.model?.id || fastBusy(ctx) || effortPicker) {
 						ctx.ui.notify("The conversation or model changed. Run /fast-codex again.", "warning"); return;
 					}
 					const selected = (Object.keys(fastLabels) as FastMode[]).find(key => fastLabels[key] === answer);
@@ -1562,6 +1751,180 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 					presentFast(ctx);
 					ctx.ui.notify(selected === "fast" ? "Fast mode requested for this conversation. Higher usage may apply." : selected === "standard" ? "Standard speed requested for this conversation." : "This conversation now uses the Codex default service.", "info");
 				} finally { if (fastPicker === picker) fastPicker = undefined; }
+			},
+		});
+
+		const effortSaveFailures = new Set<string>();
+		let effortGeneration = 0;
+		let effortPicker: AbortController | undefined;
+		let catalogExtraEfforts: EffortCatalog = { byModel: new Map() };
+		const clientExtraEfforts = new WeakMap<AppServerClient, Promise<EffortCatalog>>();
+		function parseEntryTimestamp(ts: unknown): number {
+			if (typeof ts === "number") return ts;
+			if (typeof ts === "string") return Date.parse(ts);
+			return NaN;
+		}
+		function codexEffortOverride(ctx: ExtensionContext): string | "unreadable" | undefined {
+			try {
+				if (effortSaveFailures.has(ctx.sessionManager.getSessionId())) return "unreadable";
+				const branch = ctx.sessionManager.getBranch();
+				for (let i = branch.length - 1; i >= 0; i--) {
+					const entry = branch[i] as { type?: string; customType?: unknown; data?: unknown; timestamp?: unknown };
+					if (entry.type === "thinking_level_change") {
+						if (i > 0) {
+							const prev = branch[i - 1] as { type?: string; timestamp?: unknown };
+							if (prev.type === "model_change") {
+								const t1 = parseEntryTimestamp(prev.timestamp);
+								const t2 = parseEntryTimestamp(entry.timestamp);
+								if (Number.isFinite(t1) && Number.isFinite(t2) && Math.abs(t2 - t1) <= MODEL_SWITCH_THINKING_PAIR_MS) continue;
+							}
+						}
+						return undefined;
+					}
+					if (entry.type === "custom" && typeof entry.customType === "string" && entry.customType.startsWith("rbf-codex-effort/")) {
+						if (entry.customType !== EFFORT_ENTRY_TYPE) return "unreadable";
+						const effort = rec(entry.data).effort;
+						if (effort === null) return undefined;
+						if (typeof effort !== "string" || !effort || effort === "unreadable" || PI_BUILT_IN_LEVELS.has(effort)) return "unreadable";
+						return effort;
+					}
+				}
+				return undefined;
+			} catch { return "unreadable"; }
+		}
+		function presentEffort(ctx: ExtensionContext): void {
+			if (ctx.mode !== "tui") return;
+			ctx.ui.setStatus("rbf-codex-effort", undefined);
+		}
+		function leaveEffort(): void {
+			effortGeneration++;
+			effortPicker?.abort(); effortPicker = undefined;
+			if (state.ctx?.mode === "tui") state.ctx.ui.setStatus("rbf-codex-effort", undefined);
+		}
+		function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+			if (!signal) return promise;
+			if (signal.aborted) return Promise.reject(new AbortedError());
+			return new Promise<T>((resolve, reject) => {
+				const onAbort = () => reject(new AbortedError());
+				signal.addEventListener("abort", onAbort, { once: true });
+				promise.then(
+					(v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+					(e) => { signal.removeEventListener("abort", onAbort); reject(e); },
+				);
+			});
+		}
+		function getClientExtraEfforts(client: AppServerClient, signal?: AbortSignal): Promise<EffortCatalog> {
+			let pending = clientExtraEfforts.get(client);
+			if (!pending) {
+				const fetched = listAllModels(client)
+					.then((models) => {
+						const built = buildEffortCatalog(models);
+						catalogExtraEfforts = built;
+						return built;
+					})
+					.catch((e) => {
+						if (clientExtraEfforts.get(client) === fetched) clientExtraEfforts.delete(client);
+						throw e;
+					});
+				fetched.catch(() => {});
+				clientExtraEfforts.set(client, fetched);
+				pending = fetched;
+			}
+			return raceAbort(pending, signal);
+		}
+		pi.registerCommand("effort-codex", {
+			description: "Choose a Codex reasoning effort beyond Pi's thinking levels for this conversation",
+			handler: async (args, ctx) => {
+				if (ctx.mode !== "tui") { ctx.ui.notify("Use /effort-codex in the interactive Pi terminal.", "warning"); return; }
+				if (args.trim()) { ctx.ui.notify("Use /effort-codex without arguments.", "warning"); return; }
+				if (ctx.model?.provider !== PROVIDER_ID) { ctx.ui.notify("Select a codex-harness model before using /effort-codex.", "warning"); return; }
+				if (fastBusy(ctx) || fastPicker || effortPicker) { ctx.ui.notify("Codex is busy. Try /effort-codex after Codex finishes.", "warning"); return; }
+				const currentOverride = codexEffortOverride(ctx);
+				const generation = effortGeneration, session = ctx.sessionManager.getSessionId(), leaf = ctx.sessionManager.getLeafId();
+				const provider = ctx.model.provider, modelId = ctx.model.id;
+				const isStale = () => generation !== effortGeneration || session !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId() || provider !== ctx.model?.provider || modelId !== ctx.model?.id || fastBusy(ctx) || !!fastPicker;
+				const picker = new AbortController(); effortPicker = picker;
+				try {
+					let extras = lookupExtraEfforts(catalogExtraEfforts, modelId);
+					let fetchFailed = false;
+					if (extras === undefined) {
+						ctx.ui.setStatus("rbf-codex-effort", "Checking Codex efforts…");
+						try {
+							const cwd = realpathSync.native(ctx.sessionManager.getCwd());
+							const client = await ensureClient(cwd, picker.signal);
+							const catalog = await getClientExtraEfforts(client, picker.signal);
+							extras = lookupExtraEfforts(catalog, modelId) ?? [];
+						} catch (e) {
+							if (picker.signal.aborted || e instanceof AbortedError) return;
+							fetchFailed = true;
+							extras = [];
+						} finally {
+							if (effortPicker === picker) ctx.ui.setStatus("rbf-codex-effort", undefined);
+						}
+					}
+					if (picker.signal.aborted) return;
+					if (isStale()) { ctx.ui.notify("The conversation or model changed. Run /effort-codex again.", "warning"); return; }
+					if (fetchFailed) {
+						if (currentOverride === undefined) {
+							ctx.ui.notify("Could not read Codex efforts for this model. Try /effort-codex again, or use /thinking.", "warning"); return;
+						}
+						ctx.ui.notify("Could not read Codex efforts for this model; you can still reset to Use Pi thinking.", "warning");
+					} else if (extras.length === 0 && currentOverride === undefined) {
+						ctx.ui.notify("This Codex model offers no efforts beyond Pi's thinking levels. Use /thinking or /effort.", "warning"); return;
+					}
+					const USE_PI = "Use Pi thinking";
+					const extraEntries = extras.map((o) => ({
+						id: o.id,
+						label: o.description ? `${inertText(o.id)} — ${inertText(o.description)}` : inertText(o.id),
+					}));
+					const labelToEffort = new Map<string, string | null>([[USE_PI, null]]);
+					for (const e of extraEntries) labelToEffort.set(e.label, e.id);
+					let currentLabel: string;
+					let choices: string[];
+					if (currentOverride === undefined) {
+						currentLabel = USE_PI;
+						choices = [USE_PI, ...extraEntries.map((e) => e.label)];
+					} else if (currentOverride === "unreadable") {
+						currentLabel = "Unreadable";
+						choices = [USE_PI, ...extraEntries.map((e) => e.label)];
+					} else {
+						const active = extraEntries.find((e) => e.id === currentOverride);
+						if (active) {
+							currentLabel = inertText(currentOverride);
+							choices = [active.label, USE_PI, ...extraEntries.filter((e) => e.id !== currentOverride).map((e) => e.label)];
+						} else {
+							currentLabel = `${inertText(currentOverride)} — unavailable`;
+							choices = [USE_PI, ...extraEntries.map((e) => e.label)];
+						}
+					}
+					const answer = await ctx.ui.select(`Codex effort (${currentLabel})`, choices, { signal: picker.signal });
+					if (answer === undefined) return;
+					if (isStale()) { ctx.ui.notify("The conversation or model changed. Run /effort-codex again.", "warning"); return; }
+					if (!labelToEffort.has(answer)) return;
+					const selected = labelToEffort.get(answer)!;
+					if (selected === null && currentOverride === undefined) return;
+					if (selected !== null && selected === currentOverride) return;
+					try { pi.appendEntry(EFFORT_ENTRY_TYPE, { effort: selected }); }
+					catch {
+						effortSaveFailures.add(session);
+						try { pi.appendEntry(EFFORT_ENTRY_TYPE, { effort: "unreadable" }); } catch {}
+						presentEffort(ctx);
+						ctx.ui.notify("Could not save the Codex effort choice. Use /effort-codex and choose Use Pi thinking before sending again.", "error"); return;
+					}
+					effortSaveFailures.delete(session);
+					presentEffort(ctx);
+					ctx.ui.notify(
+						selected === null
+							? "This conversation now uses Pi's thinking level."
+							: `Codex effort set to ${inertText(selected)} for this conversation. Pick a different /thinking level or choose Use Pi thinking in /effort-codex to return to Pi levels.`,
+						"info",
+					);
+				} finally {
+					if (effortPicker === picker) {
+						effortPicker = undefined;
+						ctx.ui.setStatus("rbf-codex-effort", undefined);
+					}
+				}
 			},
 		});
 
@@ -1665,6 +2028,36 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 		const notify = (text: string, type: "info" | "warning" | "error" = "info") => {
 			if (state.ctx?.mode === "tui") state.ctx.ui.notify(text, type);
 		};
+		const activeReviews = new Map<string, { action: string; threadId: string }>();
+		function presentReviews(): void {
+			if (state.ctx?.mode !== "tui") return;
+			if (activeReviews.size === 0) {
+				state.ctx.ui.setStatus("rbf-codex-review", undefined);
+				return;
+			}
+			if (activeReviews.size === 1) {
+				const only = activeReviews.values().next().value!;
+				state.ctx.ui.setStatus("rbf-codex-review", `Codex auto-reviewing ${only.action}…`);
+				return;
+			}
+			state.ctx.ui.setStatus("rbf-codex-review", `Codex auto-reviewing (${activeReviews.size})…`);
+		}
+		function clearReviews(threadId?: string): void {
+			if (threadId === undefined) {
+				if (activeReviews.size === 0) return;
+				activeReviews.clear();
+				presentReviews();
+				return;
+			}
+			let removed = false;
+			for (const [id, entry] of activeReviews) {
+				if (entry.threadId === threadId) {
+					activeReviews.delete(id);
+					removed = true;
+				}
+			}
+			if (removed) presentReviews();
+		}
 
 		// ── display observer (pi-42): what this owner saw of each command item, for a shell-count view. None of it may throw into a turn. ──
 		const display = createShellDisplayOwner<CodexDisplayFact>(pi.events, "codex-command", (fact) => fact.kind === "completion" || fact.kind === "not-run" || fact.kind === "lost");
@@ -1775,6 +2168,8 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			private waiter: Waiter | null = null;
 			/** Human requests nobody is waiting to answer yet, in arrival order; any row's `execute` takes the next one (Q25). */
 			private readonly requests: PendingRequest[] = [];
+			readonly resolvedRequests = new Set<number | string>();
+			activeRequest: { id: number | string; abort: AbortController; resolved: boolean } | null = null;
 			private readonly phases = new Map<string, string | null>();
 			ended: { status: string; error?: string } | null = null;
 			private consumer: ((ev: ProjectedEvent) => void) | null = null;
@@ -1816,7 +2211,10 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			dispose(): void {
 				this.unsubscribe();
 				this.client.onExit.delete(this.onExit);
-				for (const req of this.requests.splice(0)) this.client.respondError(req.id, "pi-rbf-codex: the turn did not start");
+				for (const req of this.requests.splice(0)) {
+					if (req.kind === "permissions") this.client.respond(req.id, { permissions: {}, scope: "turn" });
+					else this.client.respondError(req.id, "pi-rbf-codex: the turn did not start");
+				}
 			}
 
 			/** The signal Pi's dialogs take, so a dialog still open when the turn ends is closed. */
@@ -1862,6 +2260,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			private end(end: { status: string; error?: string }): void {
 				if (this.ended) return;
 				this.ended = end;
+				clearReviews();
 				overviewSafe(() => { if (this.overviewGeneration === overviewGeneration) { agents.finish(); flushAgents(); presentAgents(); } });
 				if (this.turnId) this.client.endedTurns.add(this.turnId);
 				for (const child of this.children.values()) if (child.turnId) this.client.endedTurns.add(child.turnId);
@@ -1870,11 +2269,31 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				this.waiter?.reject(new TurnEndedError(end.status));
 				this.waiter = null;
 				// A request queued for a row Pi has not executed yet would otherwise stay open forever; each id is answered exactly once.
-				for (const req of this.requests.splice(0)) this.client.respondError(req.id, "pi-rbf-codex: the turn ended before this request could be asked");
+				for (const req of this.requests.splice(0)) {
+					if (req.kind === "permissions") this.client.respond(req.id, { permissions: {}, scope: "turn" });
+					else this.client.respondError(req.id, "pi-rbf-codex: the turn ended before this request could be asked");
+				}
+				this.activeRequest?.abort.abort();
 				this.endController.abort();
 				for (const fn of this.endWaiters.splice(0)) fn();
 				displayTurnEnded(this.items.values());
 				this.push({ kind: "end", status: end.status, error: end.error });
+			}
+
+			resolveRequest(requestId: number | string): void {
+				this.resolvedRequests.add(requestId);
+				for (let i = this.requests.length - 1; i >= 0; i--) {
+					if (this.requests[i].id !== requestId) continue;
+					const [dropped] = this.requests.splice(i, 1);
+					const it = this.items.get(dropped.itemId);
+					if (it && (it.kind === "question" || it.kind === "permissions")) {
+						it.answered = { kind: dropped.kind, resolvedExternally: true };
+					}
+				}
+				if (this.activeRequest && this.activeRequest.id === requestId) {
+					this.activeRequest.resolved = true;
+					this.activeRequest.abort.abort();
+				}
 			}
 
 			private item(itemId: string, kind: RowKind, threadId: unknown): TurnItem {
@@ -1962,7 +2381,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 							const agentThreadId = typeof item.agentThreadId === "string" ? item.agentThreadId : "";
 							if (!agentThreadId || agentThreadId === this.threadId) break;
 							if (item.kind === "started" || item.kind === "interacted") this.admit(agentThreadId, item.agentPath);
-							else if (item.kind === "completed" || item.kind === "interrupted") this.children.delete(agentThreadId);
+							else if (item.kind === "completed" || item.kind === "interrupted") { this.children.delete(agentThreadId); clearReviews(agentThreadId); }
 						} else if (item.type === "collabAgentToolCall") this.admitCollab(item);
 						else if (item.type === "agentMessage" && !child) this.phases.set(id, (item.phase as string | null) ?? null);
 						break;
@@ -2005,6 +2424,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 						if (child) {
 							// The child's turn ended (any status): a row still open on it settles as aborted; the thread stays admitted for a re-drive.
 							child.turnId = null;
+							clearReviews(String(p.threadId));
 							for (const it of this.items.values()) if (it.threadId === p.threadId && !it.completed) it.aborted = true;
 							if (this.waiter && this.items.get(this.waiter.itemId)?.threadId === p.threadId) {
 								const w = this.waiter;
@@ -2026,16 +2446,27 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				const meta = p._meta && typeof p._meta === "object" ? (p._meta as Rec) : {};
 				const itemId = kind === "elicitation" ? String(meta.callId ?? "") : String(p.itemId);
 				if (kind !== "elicitation") {
-					const it = this.item(itemId, kind, p.threadId);
-					if (kind === "commandExecution" && !it.command) {
-						it.command = typeof p.command === "string" ? p.command : "";
-						it.cwd ??= typeof p.cwd === "string" ? p.cwd : "";
+					const existing = this.items.get(itemId);
+					if (kind === "permissions") {
+						if (!existing || existing.kind === "permissions") {
+							const it = this.item(itemId, "permissions", p.threadId);
+							it.permissions = sanitizeGrantedPermissions(p.permissions);
+							it.reason = typeof p.reason === "string" && p.reason ? p.reason : undefined;
+							it.cwd = typeof p.cwd === "string" ? p.cwd : "";
+							this.openRow(itemId);
+						}
+					} else {
+						const it = this.item(itemId, kind, p.threadId);
+						if (kind === "commandExecution" && !it.command) {
+							it.command = typeof p.command === "string" ? p.command : "";
+							it.cwd ??= typeof p.cwd === "string" ? p.cwd : "";
+						}
+						if (kind === "question" && Array.isArray(p.questions)) {
+							// Codex sends `options: null` on free-text questions; the persisted argument carries no key at all.
+							it.questions = (p.questions as Rec[]).map(({ options, ...q }) => (Array.isArray(options) ? { ...q, options } : q) as QuestionArg);
+						}
+						this.openRow(itemId);
 					}
-					if (kind === "question" && Array.isArray(p.questions)) {
-						// Codex sends `options: null` on free-text questions; the persisted argument carries no key at all.
-						it.questions = (p.questions as Rec[]).map(({ options, ...q }) => (Array.isArray(options) ? { ...q, options } : q) as QuestionArg);
-					}
-					this.openRow(itemId);
 				}
 				const req: PendingRequest = { id: m.id, method: m.method, params: p, kind, itemId };
 				if (this.waiter) {
@@ -2148,7 +2579,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				throw new CodexError("codex-version");
 			}
 			client.onRequest = onServerRequest;
-			client.onExit.add(() => { displayClientLost(client); if (state.client === client) { contextMeter.clear(); presentAgents(); } });
+			client.onExit.add(() => { displayClientLost(client); if (state.client === client) { clearReviews(); contextMeter.clear(); presentAgents(); } });
 			const failedServers = new Set<string>();
 			client.subscribe((m) => {
 				// Runs inside stdout frame dispatch: nothing thrown here may escape, as the turn's own subscriber guards.
@@ -2178,6 +2609,46 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 					if (command === undefined) return;
 					client.cutCommands.delete(id);
 					notify(NOTICE.finishedAfterCancel(typeof item.exitCode === "number" ? item.exitCode : null, displayCommand(command)));
+				} else if (m.id === undefined && m.method === "item/autoApprovalReview/started") {
+					const turn = state.activeTurn;
+					if (!turn || turn.ended || !turn.admits(m, p)) return;
+					const reviewId = typeof p.reviewId === "string" && p.reviewId ? p.reviewId : "";
+					if (!reviewId) return;
+					const action = reviewActionLabel(p.action);
+					const threadId = typeof p.threadId === "string" ? p.threadId : turn.threadId;
+					activeReviews.set(reviewId, { action, threadId });
+					presentReviews();
+				} else if (m.id === undefined && m.method === "item/autoApprovalReview/completed") {
+					const turn = state.activeTurn;
+					if (!turn || turn.ended || !turn.admits(m, p)) return;
+					const reviewId = typeof p.reviewId === "string" && p.reviewId ? p.reviewId : "";
+					const prior = reviewId ? activeReviews.get(reviewId) : undefined;
+					if (reviewId && activeReviews.delete(reviewId)) presentReviews();
+					const review = p.review && typeof p.review === "object" && !Array.isArray(p.review) ? (p.review as Rec) : {};
+					const status = typeof review.status === "string" ? review.status : "";
+					if (Object.hasOwn(REVIEW_STATUS_LABEL, status)) {
+						const action = p.action !== undefined ? reviewActionLabel(p.action) : (prior?.action ?? "action");
+						const risk = typeof review.riskLevel === "string" && review.riskLevel ? review.riskLevel : undefined;
+						const rationale = typeof review.rationale === "string" && review.rationale ? review.rationale : undefined;
+						notify(NOTICE.autoReviewOutcome(REVIEW_STATUS_LABEL[status as keyof typeof REVIEW_STATUS_LABEL], action, risk, rationale), "warning");
+					}
+				} else if (m.id === undefined && m.method === "autoApprovalReview/strictReviewRequired") {
+					const turn = state.activeTurn;
+					if (turn && !turn.ended && turn.admits(m, p)) notify(NOTICE.strictReviewRequired, "warning");
+				} else if (m.id === undefined && m.method === "guardianWarning") {
+					const threadId = typeof p.threadId === "string" ? p.threadId : "";
+					const message = typeof p.message === "string" && p.message ? p.message : "";
+					if (!threadId || !message) return;
+					const turn = state.activeTurn;
+					const admitted =
+						(!!turn && !turn.ended && (threadId === turn.threadId || turn.children.has(threadId))) ||
+						(!!state.ctx && newestEntries(state.ctx).thread?.threadId === threadId);
+					if (admitted) notify(inertText(message), "warning");
+				} else if (m.id === undefined && m.method === "serverRequest/resolved") {
+					const turn = state.activeTurn;
+					if (turn && !turn.ended && (typeof p.requestId === "number" || typeof p.requestId === "string")) {
+						turn.resolveRequest(p.requestId);
+					}
 				}
 			}
 			if (state.approvedForSession) {
@@ -2186,7 +2657,12 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				notify(NOTICE.restarted, "warning");
 			}
 			try {
-				await client.request("initialize", { clientInfo: { name: "pi-rbf-codex", version: CLIENT_VERSION }, capabilities: { experimentalApi: true } }, SETUP_TIMEOUT_MS, signal);
+				await client.request(
+					"initialize",
+					{ clientInfo: { name: "pi-rbf-codex", version: CLIENT_VERSION }, capabilities: { experimentalApi: true, ...(state.ctx?.hasUI ? { requiredHumanApproval: true } : {}) } },
+					SETUP_TIMEOUT_MS,
+					signal,
+				);
 			} catch (e) {
 				// Never keep an uninitialized child around; the next prompt must spawn afresh.
 				state.client = null;
@@ -2214,12 +2690,13 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			return false;
 		}
 
-		type Binding = { threadId: string; policy: string; sandbox: string };
+		type Binding = { threadId: string; policy: string; sandbox: string; reviewer?: string };
 		function bindingOf(res: Rec): Binding {
 			const threadId = String(rec(res.thread).id);
 			const policy = typeof res.approvalPolicy === "string" ? res.approvalPolicy : JSON.stringify(res.approvalPolicy);
 			const sandbox = res.sandbox && typeof res.sandbox === "object" ? String((res.sandbox as Rec).type ?? "unknown") : String(res.sandbox ?? "unknown");
-			return { threadId, policy, sandbox };
+			const reviewer = typeof res.approvalsReviewer === "string" && res.approvalsReviewer ? res.approvalsReviewer : undefined;
+			return { threadId, policy, sandbox, ...(reviewer ? { reviewer } : {}) };
 		}
 
 		/** The fork-or-resume rule, from the branch's thread and turn entries plus Codex's own turn list. */
@@ -2377,11 +2854,22 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				try {
 					const mode = fastMode(ctx);
 					if (mode === "unreadable") return fail(new CodexError("codex-fast-unreadable"));
-					const level = options?.reasoning ?? pi.getThinkingLevel();
-					const effort = mapEffort(model, level);
-					if (!effort) return fail(new CodexError("unsupported-thinking-level"));
+					const effortOverride = codexEffortOverride(ctx);
+					if (effortOverride === "unreadable") return fail(new CodexError("codex-effort-unreadable"));
+					let effort: string | undefined;
+					if (effortOverride === undefined) {
+						const level = options?.reasoning ?? pi.getThinkingLevel();
+						effort = mapEffort(model, level);
+						if (!effort) return fail(new CodexError("unsupported-thinking-level"));
+					}
 					const cwd = realpathSync.native(ctx.sessionManager.getCwd());
 					const client = await ensureClient(cwd, signal);
+					if (effortOverride !== undefined) {
+						const catalog = await getClientExtraEfforts(client, signal);
+						const extras = lookupExtraEfforts(catalog, model.id);
+						if (!extras?.some((e) => e.id === effortOverride)) return fail(new CodexError("codex-effort-unsupported"));
+						effort = effortOverride;
+					}
 					if (mode !== "inherit") {
 						let supported = fastVersions.get(client);
 						if (!supported) { supported = checkCodexVersion(command, [0, 166, 0]); fastVersions.set(client, supported); }
@@ -2390,10 +2878,10 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 					const bound = await bindThread(client, ctx, cwd, signal);
 					if (!state.noticedPolicy) {
 						state.noticedPolicy = true;
-						notify(NOTICE.policy(bound.policy, bound.sandbox));
+						notify(NOTICE.policy(bound.policy, bound.sandbox, bound.reviewer));
 					}
 					if (signal?.aborted) return out.finish("aborted");
-					const started = await startTurn(client, bound.threadId, items, model, effort, contextView, mode);
+					const started = await startTurn(client, bound.threadId, items, model, effort!, contextView, mode);
 					if (signal?.aborted) {
 						await started.interrupt();
 						return drain(started, { silent: true });
@@ -2496,6 +2984,16 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				} catch {}
 				return { type: "toolCall", id, name: TOOL_TOOL, arguments: args };
 			}
+			if (it.kind === "permissions") {
+				const args: PermissionsArgs = {
+					itemId,
+					...agent,
+					cwd: it.cwd ?? "",
+					...(it.reason ? { reason: it.reason } : {}),
+					permissions: sanitizeGrantedPermissions(it.permissions) as PermissionsArgs["permissions"],
+				};
+				return { type: "toolCall", id, name: TOOL_PERMISSIONS, arguments: args };
+			}
 			return { type: "toolCall", id, name: TOOL_QUESTION, arguments: { itemId, ...agent, questions: it.questions } satisfies QuestionArgs };
 		}
 
@@ -2535,10 +3033,18 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 
 		/** The dialog's outcome for the request's own row: a question row returns its answers; a refused approval is a declined row; an accepted approval, and the app question, leave the row waiting for its item. */
 		function applyAnswer(itemId: string, it: TurnItem, a: Answer): ToolResult | undefined {
+			if (a.resolvedExternally) {
+				return it.kind === "question" || it.kind === "permissions" ? textResult("Resolved by Codex", { itemId, resolvedExternally: true }) : undefined;
+			}
 			if (a.kind === "question") {
 				if (a.declined) throw new RowError(ROW_STATUS.declined);
 				const lines = it.questions.map((q) => `${q.header}: ${a.answers?.[q.id] ?? ROW_STATUS.declined}`);
 				return textResult(lines.join("\n"), { itemId, answers: a.answers ?? {} });
+			}
+			if (a.kind === "permissions") {
+				if (it.kind !== "permissions") return undefined;
+				if (a.declined) throw new RowError(ROW_STATUS.declined);
+				return textResult(a.scope === "session" ? "Granted for this session" : "Granted for this turn", { itemId, scope: a.scope ?? "turn" });
 			}
 			if (a.kind !== "elicitation" && (a.declined || a.decision === "cancel")) throw new RowError(ROW_STATUS.declined);
 			return undefined;
@@ -2555,66 +3061,113 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 		async function answerRequestBody(turn: ActiveTurn, req: PendingRequest, ctx: ExtensionContext): Promise<Answer> {
 			const client = turn.client;
 			const kind = req.kind;
+			if (turn.resolvedRequests.has(req.id)) return { kind, resolvedExternally: true };
 			if (!ctx.hasUI) {
-				client.respondError(req.id, "pi-rbf-codex has no UI to ask the user");
+				if (kind === "permissions") client.respond(req.id, { permissions: {}, scope: "turn" });
+				else client.respondError(req.id, "pi-rbf-codex has no UI to ask the user");
 				notify(NOTICE.declined(kind === "question" ? "input" : "approval"), "warning");
 				return { kind, declined: true };
 			}
-			const opts = { signal: turn.endSignal };
+			const reqAbort = new AbortController();
+			const onTurnEnd = () => reqAbort.abort();
+			if (turn.endSignal.aborted) reqAbort.abort();
+			else turn.endSignal.addEventListener("abort", onTurnEnd, { once: true });
+			const reqState = { id: req.id, abort: reqAbort, resolved: false };
+			turn.activeRequest = reqState;
+			const opts = { signal: reqAbort.signal };
 			const agent = agentName(turn.items.get(req.itemId)?.agentPath);
-			const titled = (title: string) => truncateTitle(agent ? `${agent}: ${title}` : title, terminalWidth()); // a sub-agent's dialog says who is asking, in the row's word
-			if (kind === "elicitation") {
-				// Computer use's per-app question, answered as an approval: Codex's `message` is the title; `Yes for this session` only when Codex offers to persist it.
-				const meta = req.params._meta && typeof req.params._meta === "object" ? (req.params._meta as Rec) : {};
-				if (!state.noticedElicitation) {
-					state.noticedElicitation = true; // Codex's own risk text (prompt injection through the app), once per session, before the first app question
-					if (typeof meta.subtitle === "string" && meta.subtitle) notify(meta.subtitle, "warning");
+			const titled = (title: string) => truncateTitle(agent ? `${inertText(agent)}: ${title}` : title, terminalWidth()); // a sub-agent's dialog says who is asking, in the row's word
+			try {
+				if (kind === "permissions") {
+					const widgetLines = formatPermissionLines({
+						reason: typeof req.params.reason === "string" && req.params.reason ? req.params.reason : undefined,
+						cwd: typeof req.params.cwd === "string" && req.params.cwd ? req.params.cwd : ctx.sessionManager.getCwd(),
+						permissions: isObj(req.params.permissions) ? req.params.permissions : undefined,
+						agentPath: turn.items.get(req.itemId)?.agentPath,
+					});
+					ctx.ui.setWidget(PERMISSION_PROMPT_WIDGET, widgetLines, { placement: "aboveEditor" });
+					let picked: string | undefined;
+					try {
+						picked = await ctx.ui.select(titled(approvalTitle("permissions", req.params, [])), [...PERMISSION_CHOICES], opts);
+					} finally {
+						ctx.ui.setWidget(PERMISSION_PROMPT_WIDGET, undefined);
+					}
+					if (reqState.resolved) return { kind, resolvedExternally: true };
+					if (turn.ended || picked === undefined || picked === PERMISSION_CHOICES[2]) {
+						client.respond(req.id, { permissions: {}, scope: "turn" });
+						return { kind, declined: true };
+					}
+					const scope: "turn" | "session" = picked === PERMISSION_CHOICES[1] ? "session" : "turn";
+					if (scope === "session") state.approvedForSession = true;
+					client.respond(req.id, { permissions: sanitizeGrantedPermissions(req.params.permissions), scope });
+					return { kind, scope };
 				}
-				const persist = Array.isArray(meta.persist) && meta.persist.includes("session");
-				const choices = APPROVAL_CHOICES.filter((c) => persist || c !== "Yes for this session");
-				const picked = await ctx.ui.select(titled(String(req.params.message ?? "")), choices, opts);
-				const decision = picked === undefined || turn.ended ? "cancel" : APPROVAL_DECISION[picked];
-				if (decision === "cancel") client.respond(req.id, { action: "cancel" });
-				else {
+				if (kind === "elicitation") {
+					// Computer use's per-app question, answered as an approval: Codex's `message` is the title; `Yes for this session` only when Codex offers to persist it.
+					const meta = req.params._meta && typeof req.params._meta === "object" ? (req.params._meta as Rec) : {};
+					if (!state.noticedElicitation) {
+						state.noticedElicitation = true; // Codex's own risk text (prompt injection through the app), once per session, before the first app question
+						if (typeof meta.subtitle === "string" && meta.subtitle) notify(meta.subtitle, "warning");
+					}
+					const persist = Array.isArray(meta.persist) && meta.persist.includes("session");
+					const choices = APPROVAL_CHOICES.filter((c) => persist || c !== "Yes for this session");
+					const picked = await ctx.ui.select(titled(String(req.params.message ?? "")), choices, opts);
+					if (reqState.resolved) return { kind, resolvedExternally: true };
+					const decision = picked === undefined || turn.ended ? "cancel" : APPROVAL_DECISION[picked];
+					if (decision === "cancel") client.respond(req.id, { action: "cancel" });
+					else {
+						if (decision === "acceptForSession") state.approvedForSession = true;
+						client.respond(req.id, { action: "accept", content: {}, ...(decision === "acceptForSession" ? { _meta: { persist: "session" } } : {}) });
+					}
+					return { kind, decision };
+				}
+				if (kind !== "question") {
+					const it = turn.items.get(String(req.params.itemId));
+					const title = titled(approvalTitle(kind, req.params, it?.changes ?? []));
+					const choices = kind === "commandExecution" && req.params.kind === "humanCommand" ? [...HUMAN_APPROVAL_CHOICES] : [...APPROVAL_CHOICES];
+					const picked = await ctx.ui.select(title, choices, opts);
+					if (reqState.resolved) return { kind, resolvedExternally: true };
+					if (turn.ended) {
+						client.respond(req.id, { decision: "decline" }); // the dialog was closed by the turn ending
+						return { kind, decision: "decline" };
+					}
+					const decision = picked === undefined ? "cancel" : APPROVAL_DECISION[picked];
 					if (decision === "acceptForSession") state.approvedForSession = true;
-					client.respond(req.id, { action: "accept", content: {}, ...(decision === "acceptForSession" ? { _meta: { persist: "session" } } : {}) });
+					client.respond(req.id, { decision });
+					return { kind, decision };
 				}
-				return { kind, decision };
-			}
-			if (kind !== "question") {
-				const it = turn.items.get(String(req.params.itemId));
-				const title = titled(approvalTitle(kind, req.params, it?.changes ?? []));
-				const picked = await ctx.ui.select(title, [...APPROVAL_CHOICES], opts);
-				if (turn.ended) {
-					client.respond(req.id, { decision: "decline" }); // the dialog was closed by the turn ending
-					return { kind, decision: "decline" };
+				const questions = Array.isArray(req.params.questions) ? (req.params.questions as QuestionArg[]) : [];
+				if (questions.some((q) => q.isSecret)) {
+					client.respondError(req.id, "pi-rbf-codex cannot take a secret privately");
+					notify(NOTICE.secret, "warning");
+					return { kind, declined: true };
 				}
-				const decision = picked === undefined ? "cancel" : APPROVAL_DECISION[picked];
-				if (decision === "acceptForSession") state.approvedForSession = true;
-				client.respond(req.id, { decision });
-				return { kind, decision };
+				const answers: Record<string, string> = {};
+				for (const q of questions) {
+					const title = agent ? `${agent}: ${q.header}: ${q.question}` : `${q.header}: ${q.question}`;
+					let answer: string | undefined;
+					if (q.options?.length) {
+						const labels = q.options.map((o) => `${o.label} — ${o.description}`);
+						const picked = await ctx.ui.select(title, q.isOther ? [...labels, OTHER_CHOICE] : labels, opts);
+						if (reqState.resolved) return { kind, resolvedExternally: true };
+						if (picked === OTHER_CHOICE) {
+							answer = await ctx.ui.input(title, undefined, opts);
+							if (reqState.resolved) return { kind, resolvedExternally: true };
+						} else if (picked !== undefined) answer = q.options[labels.indexOf(picked)]?.label ?? picked;
+					} else {
+						answer = await ctx.ui.input(title, undefined, opts);
+						if (reqState.resolved) return { kind, resolvedExternally: true };
+					}
+					if (turn.ended) break;
+					if (answer !== undefined) answers[q.id] = answer;
+				}
+				if (reqState.resolved) return { kind, resolvedExternally: true };
+				client.respond(req.id, { answers: Object.fromEntries(questions.map((q) => [q.id, { answers: q.id in answers ? [answers[q.id]] : [] }])) });
+				return { kind, answers };
+			} finally {
+				turn.endSignal.removeEventListener("abort", onTurnEnd);
+				if (turn.activeRequest === reqState) turn.activeRequest = null;
 			}
-			const questions = Array.isArray(req.params.questions) ? (req.params.questions as QuestionArg[]) : [];
-			if (questions.some((q) => q.isSecret)) {
-				client.respondError(req.id, "pi-rbf-codex cannot take a secret privately");
-				notify(NOTICE.secret, "warning");
-				return { kind, declined: true };
-			}
-			const answers: Record<string, string> = {};
-			for (const q of questions) {
-				const title = agent ? `${agent}: ${q.header}: ${q.question}` : `${q.header}: ${q.question}`;
-				let answer: string | undefined;
-				if (q.options?.length) {
-					const labels = q.options.map((o) => `${o.label} — ${o.description}`);
-					const picked = await ctx.ui.select(title, q.isOther ? [...labels, OTHER_CHOICE] : labels, opts);
-					if (picked === OTHER_CHOICE) answer = await ctx.ui.input(title, undefined, opts);
-					else if (picked !== undefined) answer = q.options[labels.indexOf(picked)]?.label ?? picked;
-				} else answer = await ctx.ui.input(title, undefined, opts);
-				if (turn.ended) break;
-				if (answer !== undefined) answers[q.id] = answer;
-			}
-			client.respond(req.id, { answers: Object.fromEntries(questions.map((q) => [q.id, { answers: q.id in answers ? [answers[q.id]] : [] }])) });
-			return { kind, answers };
 		}
 
 		async function executeRow(kind: RowKind, itemId: string, signal: AbortSignal | undefined, onUpdate: ((partial: ToolResult) => void) | undefined, ctx: ExtensionContext): Promise<ToolResult> {
@@ -2817,6 +3370,27 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 				return new Text(`\n${theme.fg("toolOutput", resultText(result))}`, 0, 0); // as the command row: tint is the background
 			},
 		});
+		pi.registerTool({
+			name: TOOL_PERMISSIONS,
+			label: "Codex permissions",
+			description: `Records a permission request the Codex agent made in this conversation${NO_SNIPPET}`,
+			parameters: PermissionsParams,
+			executionMode: "sequential",
+			execute: (_id, params, signal, onUpdate, ctx) => executeRow("permissions", params.itemId, signal, onUpdate as (p: ToolResult) => void, ctx),
+			renderCall(args, theme) {
+				const [header, ...body] = formatPermissionLines({
+					reason: args.reason,
+					cwd: args.cwd || undefined,
+					permissions: isObj(args.permissions) ? (args.permissions as Rec) : undefined,
+				});
+				const title = tagLines(theme, args.agentPath ? inertText(args.agentPath) : undefined, theme.fg("toolTitle", theme.bold(header)));
+				const styled = body.length ? `${title}\n${body.map((l) => theme.fg("toolOutput", l)).join("\n")}` : title;
+				return new Text(styled, 0, 0);
+			},
+			renderResult(result, _opts, theme) {
+				return new Text(`\n${theme.fg("toolOutput", resultText(result))}`, 0, 0);
+			},
+		});
 
 		/** Pi calls this without network at startup and with network when the picker opens. */
 		async function refreshModels(context: RefreshModelsContext): Promise<ProviderModelConfig[]> {
@@ -2839,8 +3413,8 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			try {
 				await client.request("initialize", { clientInfo: { name: "pi-rbf-codex", version: CLIENT_VERSION }, capabilities: { experimentalApi: true } });
 				client.notify("initialized", {});
-				const res = rec(await client.request("model/list", { includeHidden: false }));
-				const data = Array.isArray(res.data) ? (res.data as CodexModel[]) : [];
+				const data = await listAllModels(client, signal);
+				catalogExtraEfforts = buildEffortCatalog(data);
 				return data.filter((m) => !m.hidden).map(toProviderModel);
 			} finally {
 				signal.removeEventListener("abort", onAbort);
@@ -3107,6 +3681,8 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 
 		pi.on("session_start", async (_event, ctx) => {
 			leaveFast();
+			leaveEffort();
+			clearReviews();
 			if (registeredCommandTool) {
 				let sessionId: string | undefined;
 				try {
@@ -3120,10 +3696,19 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			agentsFooter?.dispose(); footerInputOff?.();
 			if (ctx.mode === "tui") overviewSafe(() => {
 				agentsFooter = installCodexAgentsFooter(() => state.ctx?.mode === "tui" && state.ctx.model?.provider === PROVIDER_ID && !!(agents.agents.length || agents.unavailable || agents.partial || agents.notSaved), () => { const current = state.ctx; if (current && !state.shuttingDown) void openAgents(current).catch(() => {}); }, () => state.ctx?.ui.theme, createCodexAgentPointer());
-				contextFooter = installCodexContextFooter(() => state.ctx?.mode === "tui" && state.ctx.model?.provider === PROVIDER_ID, () => contextMeter.snapshot, () => state.ctx?.ui.theme, () => {
-					const mode = state.ctx ? fastMode(state.ctx) : "inherit";
-					return mode === "fast" || mode === "standard" ? mode : undefined;
-				});
+				contextFooter = installCodexContextFooter(
+					() => state.ctx?.mode === "tui" && state.ctx.model?.provider === PROVIDER_ID,
+					() => contextMeter.snapshot,
+					() => state.ctx?.ui.theme,
+					() => {
+						const mode = state.ctx ? fastMode(state.ctx) : "inherit";
+						return mode === "fast" || mode === "standard" ? mode : undefined;
+					},
+					() => {
+						const override = state.ctx ? codexEffortOverride(state.ctx) : undefined;
+						return override && override !== "unreadable" ? override : undefined;
+					},
+				);
 				footerInputOff = ctx.ui.onTerminalInput?.(data => { if (agentsFooter?.pointerInput(data)) presentAgents(); return undefined; });
 			});
 			restoreAgents(ctx);
@@ -3137,6 +3722,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			state.checkingCompact = null;
 			state.runningCompact = null;
 			state.recentCompactTerminal = null;
+			presentEffort(ctx);
 			presentFast(ctx);
 			(Editor as any)[COMPACT_DISPATCHER_KEY] = {
 				owner: instanceOwner,
@@ -3153,7 +3739,9 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			if (last?.message?.role === "user" || (last?.message?.role === "assistant" && last.message.stopReason === "toolUse")) notify(NOTICE.interrupted, "warning");
 		});
 		const closeChild = async () => {
+			leaveEffort();
 			leaveFast();
+			clearReviews();
 			if (state.ctx?.mode === "tui") state.ctx.ui.setStatus("rbf-codex-fast", undefined);
 			contextMeter.clear();
 			leaveAgents();
@@ -3192,6 +3780,7 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			return { cancel: true };
 		});
 		pi.on("session_tree", async (_event, _ctx) => {
+			leaveEffort(); clearReviews(); presentEffort(_ctx);
 			leaveFast(); presentFast(_ctx);
 			contextMeter.clear();
 			state.ctx = _ctx; restoreAgents(_ctx);
@@ -3222,12 +3811,14 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 		});
 		pi.on("session_before_tree", async (event, ctx) => {
 			leaveFast();
+			leaveEffort();
 			contextMeter.clear();
 			leaveAgents();
 			if (isBoundBranch(ctx) && event.preparation.userWantsSummary) return { summary: { summary: NOTICE.treeSummary } };
 			return {};
 		});
 		pi.on("model_select", async (event, ctx) => {
+			leaveEffort(); clearReviews(); presentEffort(ctx);
 			leaveFast(); presentFast(ctx);
 			contextMeter.clear();
 			state.ctx = ctx; agentsFooter?.reset();
@@ -3236,6 +3827,10 @@ export function createRbfCodex(options: RbfCodexOptions = {}) {
 			if (event.model.provider !== PROVIDER_ID || event.previousModel?.provider === PROVIDER_ID) return;
 			const hasAnswer = ctx.sessionManager.getBranch().some((e) => e.type === "message" && (e as { message?: { role: string } }).message?.role === "assistant");
 			if (hasAnswer) notify(NOTICE.coldStart);
+		});
+		pi.on("thinking_level_select", async (_event, ctx) => {
+			leaveEffort();
+			presentEffort(ctx);
 		});
 
 		pi.registerProvider(PROVIDER_ID, {

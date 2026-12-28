@@ -9,6 +9,10 @@ export type FakeApproval = { when: "before" | "after"; command?: string | null; 
 export type FakeElicitation = { message: string; app?: string; subtitle?: string; persist?: string[]; mode?: string; properties?: Record<string, unknown>; approvalKind?: string | null };
 export type FakeTurnEvent =
 	| { kind: "notification"; method: string; params?: Record<string, unknown> }
+	/** Raw notification without auto-injected threadId/turnId (e.g. root guardianWarning with no turnId). */
+	| { kind: "rawNotification"; method: string; params?: Record<string, unknown> }
+	/** Send a server request without awaiting a reply, so a later `serverRequest/resolved` can close it. */
+	| { kind: "fireRequest"; requestId: number | string; method: string; params?: Record<string, unknown> }
 	/** `completion` overrides fields of the completed item and `omit` leaves fields out of it, for a completion Codex sent incomplete or at odds with itself. */
 	| { kind: "command"; id: string; command: string; cwd?: string; exitCode?: number; output?: string[]; approvals?: FakeApproval[]; aggregatedOutput?: string; incomplete?: boolean; completion?: Record<string, unknown>; omit?: string[] }
 	| { kind: "toolCall"; id: string; server: string; tool: string; arguments?: unknown; appContext?: Record<string, unknown> | null; completedAppContext?: Record<string, unknown>; pluginId?: string; result?: { content?: unknown[]; structuredContent?: unknown }; status?: "completed" | "failed"; error?: string; elicitations?: FakeElicitation[]; progress?: boolean; incomplete?: boolean; durationMs?: number }
@@ -67,8 +71,15 @@ export type FakeScenario = {
 	/** Hold the `turn/start` response and `turn/started` this long, so a late completion can land while Pi still waits for the new turn's id. */
 	turnStartDelayMs?: number;
 	approvalPolicy?: string;
+	approvalsReviewer?: string;
 	sandboxType?: string;
-	models?: { id: string; displayName: string; efforts: string[]; hidden?: boolean; input?: string[] }[];
+	models?: { id: string; displayName: string; efforts: (string | { reasoningEffort: string; description?: string })[]; hidden?: boolean; isDefault?: boolean; input?: string[] }[];
+	/** Raw paginated `model/list` responses, keyed by cursor (`0` for first page, or cursor string). */
+	modelListPages?: { data: unknown[]; nextCursor?: string | null }[];
+	/** Fail `model/list` with this error message (optionally only for the first `modelListFailCount` calls). */
+	modelListError?: string;
+	modelListFailCount?: number;
+	modelListDelayMs?: number;
 	version?: string;
 	versionHang?: boolean;
 	versionExitCode?: number;
@@ -112,6 +123,7 @@ const history: HistoryTurn[] = scenario.retainHistory && historyPath && existsSy
 let turnCounter = history.length;
 const saveHistory = () => { if (scenario.retainHistory && historyPath) writeFileSync(historyPath, JSON.stringify(history)); };
 let forkCounter = 0;
+let modelListCalls = 0;
 let requestCounter = 9000;
 let childCounter = 0;
 /** One control block per running turn, keyed by turn id, so `turn/interrupt` and a `cancel` stop only that turn (a child's, or the root's). */
@@ -149,6 +161,7 @@ function threadResponse(threadId = THREAD_ID, turns?: unknown[]) {
 	return {
 		thread: { id: threadId, cwd: process.cwd(), ephemeral: false, ...(turns ? { turns } : {}) },
 		approvalPolicy: scenario.approvalPolicy ?? "on-request",
+		...(scenario.approvalsReviewer ? { approvalsReviewer: scenario.approvalsReviewer } : {}),
 		sandbox: { type: scenario.sandboxType ?? "workspaceWrite" },
 		model: "gpt-fake",
 		modelProvider: "fake",
@@ -192,6 +205,12 @@ async function runTurn(ctl: TurnCtl, events: FakeTurnEvent[]): Promise<void> {
 		switch (ev.kind) {
 			case "notification":
 				notify(ev.method, { threadId: THREAD, turnId, ...(ev.params ?? {}) });
+				break;
+			case "rawNotification":
+				notify(ev.method, ev.params ?? {});
+				break;
+			case "fireRequest":
+				send({ id: ev.requestId, method: ev.method, params: { threadId: THREAD, turnId, ...(ev.params ?? {}) } });
 				break;
 			case "command": {
 				const before = (ev.approvals ?? []).filter((a) => a.when === "before");
@@ -361,18 +380,46 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 		case "initialized":
 			break;
 		case "model/list": {
-			const models = scenario.models ?? [
-				{ id: "gpt-fake-1", displayName: "GPT Fake 1", efforts: ["low", "medium", "high"] },
-				{ id: "gpt-fake-2", displayName: "GPT Fake 2", efforts: ["medium", "high", "xhigh", "max", "ultra"], input: ["text", "image"] },
-				{ id: "gpt-hidden", displayName: "Hidden", efforts: ["low"], hidden: true },
-			];
-			send({
-				id: m.id,
-				result: {
-					data: models.map((x) => ({ id: x.id, model: x.id, displayName: x.displayName, hidden: x.hidden ?? false, isDefault: false, defaultReasoningEffort: x.efforts[0], supportedReasoningEfforts: x.efforts.map((e) => ({ reasoningEffort: e, description: e })), inputModalities: x.input ?? ["text"] })),
-					nextCursor: null,
-				},
-			});
+			modelListCalls += 1;
+			const replyModelList = () => {
+				if (scenario.modelListError && (scenario.modelListFailCount === undefined || modelListCalls <= scenario.modelListFailCount)) {
+					send({ id: m.id, error: { code: -32000, message: scenario.modelListError } });
+					return;
+				}
+				if (scenario.modelListPages) {
+					const cursor = m.params?.cursor;
+					const index = cursor === undefined || cursor === null ? 0 : Number(cursor);
+					const page = scenario.modelListPages[index] ?? { data: [], nextCursor: null };
+					send({ id: m.id, result: { data: page.data, nextCursor: page.nextCursor ?? null } });
+					return;
+				}
+				const models = scenario.models ?? [
+					{ id: "gpt-fake-1", displayName: "GPT Fake 1", efforts: ["low", "medium", "high"] },
+					{ id: "gpt-fake-2", displayName: "GPT Fake 2", efforts: ["medium", "high", "xhigh", "max", "ultra"], input: ["text", "image"] },
+					{ id: "gpt-hidden", displayName: "Hidden", efforts: ["low"], hidden: true },
+				];
+				send({
+					id: m.id,
+					result: {
+						data: models.map((x) => {
+							const efforts = x.efforts.map((e) => (typeof e === "string" ? { reasoningEffort: e, description: e } : { reasoningEffort: e.reasoningEffort, description: e.description ?? "" }));
+							return {
+								id: x.id,
+								model: x.id,
+								displayName: x.displayName,
+								hidden: x.hidden ?? false,
+								isDefault: x.isDefault ?? false,
+								defaultReasoningEffort: efforts[0]?.reasoningEffort,
+								supportedReasoningEfforts: efforts,
+								inputModalities: x.input ?? ["text"],
+							};
+						}),
+						nextCursor: null,
+					},
+				});
+			};
+			if (scenario.modelListDelayMs) setTimeout(replyModelList, scenario.modelListDelayMs);
+			else replyModelList();
 			break;
 		}
 		case "thread/start":

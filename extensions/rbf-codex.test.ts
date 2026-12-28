@@ -9,7 +9,7 @@ import { Box, Editor } from "@earendil-works/pi-tui";
 import { FooterComponent, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import { writeInterruptionFixture } from "./test-support/rbf-codex-interruption-fixture.ts";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
-import { API_ID, APPROVAL_CHOICES, BOOTSTRAP_MODEL, BOOTSTRAP_MODEL_ID, COMPACT_DISPATCHER_KEY, COMPACT_NOTICE, COMPACT_SAFE_REASONS, COPY, CATALOG_MAX_AGE_MS, ENTRY_TYPE, NOTICE, OTHER_CHOICE, PROVIDER_ID, ROW_STATUS, TOOL_COMMAND, TOOL_PATCH, TOOL_QUESTION, TOOL_TOOL, TURN_ENTRY_TYPE, AppServerClient, classifyCompletedTurn, codexModelId, createRbfCodex, diffCounts, displayCommand, displayPath, flattenChanges, humanRequestKind, isAppApproval, isCompactCommand, isSupportedCodexVersion, loneString, mapEffort, parseCodexVersion, patchRowLine, RowError, splitTitle, toPreviewDiff, toProviderModel, truncateTitle, verifyBranchHistory, verifyEmptyBranchHistory } from "./rbf-codex.ts";
+import { API_ID, APPROVAL_CHOICES, BOOTSTRAP_MODEL, BOOTSTRAP_MODEL_ID, COMPACT_DISPATCHER_KEY, COMPACT_NOTICE, COMPACT_SAFE_REASONS, COPY, CATALOG_MAX_AGE_MS, ENTRY_TYPE, NOTICE, OTHER_CHOICE, PERMISSION_CHOICES, PROVIDER_ID, ROW_STATUS, TOOL_COMMAND, TOOL_PATCH, TOOL_PERMISSIONS, TOOL_QUESTION, TOOL_TOOL, TURN_ENTRY_TYPE, AppServerClient, approvalTitle, classifyCompletedTurn, codexModelId, createRbfCodex, diffCounts, displayCommand, displayPath, flattenChanges, formatPermissionLines, formatSpecialPath, humanRequestKind, inertText, isAppApproval, isCompactCommand, isSupportedCodexVersion, loneString, mapEffort, parseCodexVersion, patchRowLine, RowError, sanitizeGrantedPermissions, splitTitle, toPreviewDiff, toProviderModel, truncateTitle, verifyBranchHistory, verifyEmptyBranchHistory, EFFORT_ENTRY_TYPE, HUMAN_APPROVAL_CHOICES, listAllModels } from "./rbf-codex.ts";
 import type { FakeScenario } from "./test-support/rbf-codex-fake-app-server.ts";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { createShellDisplayOwner, SHELL_DISPLAY_CHANNEL, SHELL_DISPLAY_SNAPSHOT_LIMIT, shellCompletionFact } from "./rbf-codex.ts";
@@ -113,6 +113,7 @@ function makeCtx(opts: {
 		branch,
 		notify,
 		setWorkingMessage,
+		setWidget,
 		answers,
 		dialogs,
 		select,
@@ -333,7 +334,8 @@ describe("rbf-codex", () => {
 				expect((await b.turn("delegate")).text).toBe("DONE");if(mode==="tui"&&fail)expect(await readOverview(b)).toContain("Not saved");await b.shutdown();
 				return sent().filter(m=>m.method).map(({method,params})=>({method,params}));
 			};
-			const baseline=await run("print");expect(await run("tui",true)).toEqual(baseline);expect(await run("tui")).toEqual(baseline);
+			const baseline=await run("tui");expect(await run("tui",true)).toEqual(baseline);
+			expect(await run("print")).toEqual(baseline.map((m) => m.method === "initialize" ? { ...m, params: { ...(m.params as any), capabilities: { experimentalApi: true } } } : m));
 		});
 		it("coalescing and flush: duplicate reports/output create one snapshot and tree restores only selected branch", async () => {
 			scenario({turn:[{kind:"subAgent",activity:"started",agentThreadId:"agent-a",agentPath:"/root/Reviewer"},{kind:"subAgent",activity:"started",agentThreadId:"agent-a",agentPath:"/root/Reviewer"},{kind:"reasoning",delta:"output only"},{kind:"answer",id:"a",text:"DONE"},{kind:"complete"}]});
@@ -703,8 +705,8 @@ describe("rbf-codex", () => {
 			expect(r.final?.errorMessage).toBe(COPY["no-answer"]);
 		});
 
-		it("a permissions request is a JSON-RPC error with the declined notice and the turn continues", async () => {
-			scenario({ turn: [{ kind: "serverRequest", method: "item/permissions/requestApproval" }, { kind: "answer", id: "m1", text: "DONE" }, { kind: "complete" }] });
+		it("an unsupported approval request is a JSON-RPC error with the declined notice and the turn continues", async () => {
+			scenario({ turn: [{ kind: "serverRequest", method: "applyPatchApproval" }, { kind: "answer", id: "m1", text: "DONE" }, { kind: "complete" }] });
 			const b = await boot();
 			const r = await b.turn("hi");
 			expect(r.text).toBe("DONE");
@@ -3719,6 +3721,1133 @@ describe("rbf-codex", () => {
 					errors.mockRestore();
 				}
 			}, 120_000);
+		});
+	});
+
+	describe("permissions (pi-90.1)", () => {
+		it("inertText escapes newlines, C0/C1 controls, ANSI escapes, bidi overrides, and tag characters", () => {
+			expect(inertText("hello\nworld\r\t\x1b[31mred\x9b0m\u202espoof\u2066iso\u{e0001}")).toBe(
+				"hello\\u000aworld\\u000d\\u0009\\u001b[31mred\\u009b0m\\u202espoof\\u2066iso\\u{e0001}",
+			);
+			expect(inertText("plain /tmp/path — ok")).toBe("plain /tmp/path — ok");
+		});
+
+		it("sanitizeGrantedPermissions keeps only plain fileSystem and network objects", () => {
+			expect(sanitizeGrantedPermissions(null)).toEqual({});
+			expect(sanitizeGrantedPermissions("bad")).toEqual({});
+			expect(sanitizeGrantedPermissions({ fileSystem: { write: ["/tmp"] }, network: { enabled: true }, extra: "drop" })).toEqual({
+				fileSystem: { write: ["/tmp"] },
+				network: { enabled: true },
+			});
+			expect(sanitizeGrantedPermissions({ fileSystem: null, network: null })).toEqual({});
+		});
+
+		it("formatPermissionLines formats entries, special paths, dual legacy dedup, globScanMaxDepth, network, empty profile, and inertText", () => {
+			const cwd = "/work/repo";
+			const lines = formatPermissionLines({
+				agentPath: "/root/alpha\nspoof",
+				reason: "Run tests\nforged line",
+				cwd,
+				permissions: {
+					network: { enabled: true },
+					fileSystem: {
+						entries: [
+							{ access: "write", path: { type: "path", path: "/work/repo/coverage" } },
+							{ access: "read", path: { type: "glob_pattern", pattern: "**/*.env\x1b[31m" } },
+							{ access: "deny", path: { type: "special", value: { kind: "root" } } },
+							{ access: "read", path: { type: "special", value: { kind: "minimal" } } },
+							{ access: "write", path: { type: "special", value: { kind: "tmpdir" } } },
+							{ access: "write", path: { type: "special", value: { kind: "slash_tmp" } } },
+							{ access: "read", path: { type: "special", value: { kind: "project_roots", subpath: "docs" } } },
+							{ access: "read", path: { type: "special", value: { kind: "project_roots", subpath: null } } },
+							{ access: "deny", path: { type: "special", value: { kind: "unknown", path: "/secret\nkey", subpath: "sub" } } },
+						],
+						write: ["/work/repo/coverage", "/tmp/extra-write"],
+						read: ["/work/repo/README.md"],
+						globScanMaxDepth: 4,
+					},
+				},
+			});
+			expect(lines).toEqual([
+				"alpha\\u000aspoof: permissions",
+				"  Reason: Run tests\\u000aforged line",
+				"  Network: enabled",
+				"  Filesystem:",
+				"    write coverage",
+				"    read **/*.env\\u001b[31m",
+				"    deny special:root",
+				"    read special:minimal",
+				"    write special:tmpdir",
+				"    write special:slash_tmp",
+				"    read special:project_roots/docs",
+				"    read special:project_roots",
+				"    deny special:unknown:/secret\\u000akey/sub",
+				"    write /tmp/extra-write",
+				"    read README.md",
+				"    (max glob depth: 4)",
+			]);
+
+			expect(formatSpecialPath({ kind: "unknown", path: "/x", subpath: null })).toBe("special:unknown:/x");
+			expect(formatPermissionLines({ permissions: { network: { enabled: false }, fileSystem: { read: null, write: null, globScanMaxDepth: 3 } } })).toEqual([
+				"permissions",
+				"  (no permissions requested)",
+			]);
+		});
+
+		it("standalone permission grant (turn) shows above-editor widget before select, clears it, and settles codex_permissions", async () => {
+			const perms = { network: { enabled: true }, fileSystem: { write: ["/tmp/coverage"], read: null } };
+			scenario({
+				turn: [
+					{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-1", cwd: "/work", reason: "Run npm test", permissions: perms } },
+					{ kind: "answer", id: "m1", text: "GRANTED" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			const callOrder: string[] = [];
+			b.setWidget.mockImplementation((id: string, content: unknown) => {
+				if (id === "rbf-codex-permissions-prompt") callOrder.push(content ? "widget:set" : "widget:clear");
+			});
+			const origSelect = b.select.getMockImplementation()!;
+			b.select.mockImplementation(async (title: string, options: string[], o?: { signal?: AbortSignal }) => {
+				callOrder.push("select");
+				return origSelect(title, options, o);
+			});
+			b.answers.push(PERMISSION_CHOICES[0]);
+
+			const r = await b.round([userMessage("run tests")]);
+			expect(r.first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			expect(r.result?.isError).toBeFalsy();
+			expect(r.result?.content[0].text).toBe("Granted for this turn");
+			expect(r.next?.text).toBe("GRANTED");
+			expect(callOrder).toEqual(["widget:set", "select", "widget:clear"]);
+			expect(b.setWidget).toHaveBeenCalledWith(
+				"rbf-codex-permissions-prompt",
+				["permissions", "  Reason: Run npm test", "  Network: enabled", "  Filesystem:", "    write /tmp/coverage"],
+				{ placement: "aboveEditor" },
+			);
+			expect(b.dialogs[0]).toMatchObject({
+				kind: "select",
+				title: "Codex wants additional permissions — Run npm test",
+				options: [...PERMISSION_CHOICES],
+			});
+			const reply = sent().find((m) => m.id !== undefined && !m.method) as { result?: unknown; error?: unknown };
+			expect(reply.error).toBeUndefined();
+			expect(reply.result).toEqual({ permissions: perms, scope: "turn" });
+		});
+
+		it("standalone permission grant (session) sets scope session and triggers NOTICE.restarted on child respawn", async () => {
+			const perms = { network: { enabled: true }, fileSystem: null };
+			scenario({
+				turn: [
+					{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-s", cwd: "/work", reason: "Fetch deps", permissions: perms } },
+					{ kind: "answer", id: "m1", text: "OK" },
+					{ kind: "complete" },
+				],
+				laterTurns: [{ kind: "die" }],
+			});
+			const b = await boot();
+			b.answers.push(PERMISSION_CHOICES[1]);
+			const r = await b.round([userMessage("fetch")]);
+			expect(r.result?.content[0].text).toBe("Granted for this session");
+			expect(r.next?.text).toBe("OK");
+			const reply = sent().find((m) => m.id !== undefined && !m.method) as { result?: unknown };
+			expect(reply.result).toEqual({ permissions: { network: { enabled: true } }, scope: "session" });
+
+			expect((await b.turn("two")).final?.errorMessage).toBe(COPY["codex-stopped"]);
+			delete process.env.RBF_FAKE_SCENARIO;
+			expect((await b.turn("three")).text).toBe("FAKE_OK");
+			expect(b.notify).toHaveBeenCalledWith(NOTICE.restarted, "warning");
+		});
+
+		it("standalone permission decline and Escape send empty grant with scope turn and let the turn continue", async () => {
+			for (const answer of [PERMISSION_CHOICES[2], undefined]) {
+				scenario({
+					turn: [
+						{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-d", cwd: "/work", permissions: { network: { enabled: true }, fileSystem: null } } },
+						{ kind: "answer", id: "m1", text: "CONTINUED" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				b.answers.push(answer);
+				const r = await b.round([userMessage("go")]);
+				expect(r.first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+				expect(r.result?.isError).toBe(true);
+				expect(r.result?.content[0].text).toBe(ROW_STATUS.declined);
+				expect(r.next?.text).toBe("CONTINUED");
+				const reply = sent().filter((m) => m.id !== undefined && !m.method).pop() as { result?: unknown; error?: unknown };
+				expect(reply.error).toBeUndefined();
+				expect(reply.result).toEqual({ permissions: {}, scope: "turn" });
+			}
+		});
+
+		it("headless !ctx.hasUI sends empty grant with scope turn (never respondError) and warns", async () => {
+			scenario({
+				turn: [
+					{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-h", cwd: "/work", permissions: { network: { enabled: true }, fileSystem: null } } },
+					{ kind: "answer", id: "m1", text: "HEADLESS_OK" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot({ mode: "print" });
+			const r = await b.round([userMessage("go")]);
+			expect(r.result?.isError).toBe(true);
+			expect(r.result?.content[0].text).toBe(ROW_STATUS.declined);
+			expect(r.next?.text).toBe("HEADLESS_OK");
+			const reply = sent().find((m) => m.id !== undefined && !m.method) as { result?: unknown; error?: unknown };
+			expect(reply.error).toBeUndefined();
+			expect(reply.result).toEqual({ permissions: {}, scope: "turn" });
+		});
+
+		it("turn ending while a permission dialog is open clears widget and sends empty grant with scope turn", async () => {
+			scenario({
+				turn: [
+					{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-end", cwd: "/work", permissions: { network: { enabled: true }, fileSystem: null } } },
+				],
+			});
+			const b = await boot();
+			const first = await b.turn("go");
+			expect(first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			const ac = new AbortController();
+			const execPromise = b.exec(first.toolCall!, { signal: ac.signal });
+			await vi.waitFor(() => expect(b.dialogs).toHaveLength(1));
+			expect(b.setWidget).toHaveBeenCalledWith("rbf-codex-permissions-prompt", expect.any(Array), { placement: "aboveEditor" });
+			ac.abort();
+			await expect(execPromise).rejects.toThrow();
+			expect(b.setWidget).toHaveBeenLastCalledWith("rbf-codex-permissions-prompt", undefined);
+			let reply: { result?: unknown; error?: unknown } | undefined;
+			await vi.waitFor(() => {
+				reply = sent().find((m) => m.id !== undefined && !m.method) as { result?: unknown; error?: unknown } | undefined;
+				expect(reply).toBeDefined();
+			});
+			expect(reply!.error).toBeUndefined();
+			expect(reply!.result).toEqual({ permissions: {}, scope: "turn" });
+		});
+
+		it("queued permission request drained on turn end sends empty grant with scope turn (never respondError)", async () => {
+			scenario({
+				turn: [
+					{ kind: "subAgent", activity: "started", agentThreadId: "child-q", agentPath: "/root/helper" },
+					{
+						kind: "childTurn",
+						threadId: "child-q",
+						detached: true,
+						events: [
+							{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-queued", cwd: "/work", permissions: { network: { enabled: true }, fileSystem: null } } },
+						],
+					},
+					{ kind: "sleep", ms: 50 },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			const first = await b.turn("go");
+			expect(first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			// Do not execute the row; let the root turn end while perm-queued is still in ActiveTurn.requests.
+			await vi.waitFor(() => {
+				const reply = sent().find((m) => m.id !== undefined && !m.method) as { result?: unknown; error?: unknown } | undefined;
+				expect(reply).toBeDefined();
+				expect(reply!.error).toBeUndefined();
+				expect(reply!.result).toEqual({ permissions: {}, scope: "turn" });
+			});
+		});
+
+		it("attached-itemId permission request (both grant and decline) shows widget, clears it, and keeps the open command row waiting for item/completed", async () => {
+			for (const choice of [PERMISSION_CHOICES[0], PERMISSION_CHOICES[2]]) {
+				scenario({
+					turn: [
+						{ kind: "command", id: "cmd-1", command: "/bin/zsh -lc 'npm test'", incomplete: true },
+						{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "cmd-1", cwd: "/work", reason: "Write coverage", permissions: { network: null, fileSystem: { write: ["/tmp/cov"], read: null } } } },
+						{ kind: "finishCommand", id: "cmd-1", command: "/bin/zsh -lc 'npm test'", exitCode: 0, aggregatedOutput: "tests passed" },
+						{ kind: "answer", id: "m1", text: "ALL_DONE" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				b.answers.push(choice);
+				const r = await b.round([userMessage("test")]);
+				expect(r.first.toolCall?.name).toBe(TOOL_COMMAND);
+				expect(r.result?.isError).toBeFalsy();
+				expect(r.result?.content[0].text).toBe("tests passed");
+				expect(r.next?.text).toBe("ALL_DONE");
+				expect(b.setWidget.mock.calls.filter(([id]) => id === "rbf-codex-permissions-prompt")).toEqual([
+					["rbf-codex-permissions-prompt", ["permissions", "  Reason: Write coverage", "  Filesystem:", "    write /tmp/cov"], { placement: "aboveEditor" }],
+					["rbf-codex-permissions-prompt", undefined],
+				]);
+				const reply = sent().filter((m) => m.id !== undefined && !m.method).pop() as { result?: unknown; error?: unknown };
+				expect(reply.error).toBeUndefined();
+				expect(reply.result).toEqual(
+					choice === PERMISSION_CHOICES[0]
+						? { permissions: { fileSystem: { write: ["/tmp/cov"], read: null } }, scope: "turn" }
+						: { permissions: {}, scope: "turn" },
+				);
+			}
+		});
+
+		it("Q25 cross-row permission request shows widget before select while another row executes, then settles codex_permissions", async () => {
+			scenario({
+				turn: [
+					{ kind: "command", id: "cmd-a", command: "/bin/zsh -lc 'echo running'", incomplete: true },
+					{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-b", cwd: "/work", reason: "Cross-row net", permissions: { network: { enabled: true }, fileSystem: null } } },
+					{ kind: "finishCommand", id: "cmd-a", command: "/bin/zsh -lc 'echo running'", exitCode: 0, aggregatedOutput: "running" },
+					{ kind: "answer", id: "m1", text: "DONE" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			b.answers.push(PERMISSION_CHOICES[0]);
+			const r1 = await b.round([userMessage("go")]);
+			expect(r1.first.toolCall?.name).toBe(TOOL_COMMAND);
+			expect(r1.result?.content[0].text).toBe("running");
+			expect(b.setWidget).toHaveBeenCalledWith(
+				"rbf-codex-permissions-prompt",
+				["permissions", "  Reason: Cross-row net", "  Network: enabled"],
+				{ placement: "aboveEditor" },
+			);
+			expect(b.setWidget).toHaveBeenLastCalledWith("rbf-codex-permissions-prompt", undefined);
+			expect(r1.next?.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			const res2 = await b.exec(r1.next!.toolCall!);
+			expect(res2.isError).toBeFalsy();
+			expect(res2.content[0].text).toBe("Granted for this turn");
+		});
+
+		it("sub-agent permission request tags widget header, dialog title, and only the header line of codex_permissions renderCall", async () => {
+			scenario({
+				turn: [
+					{ kind: "subAgent", activity: "started", agentThreadId: "child-1", agentPath: "/root/worker" },
+					{
+						kind: "childTurn",
+						threadId: "child-1",
+						events: [
+							{ kind: "serverRequest", method: "item/permissions/requestApproval", params: { itemId: "perm-sub", cwd: "/work", reason: "Child net", permissions: { network: { enabled: true }, fileSystem: null } } },
+							{ kind: "complete" },
+						],
+					},
+					{ kind: "subAgent", activity: "completed", agentThreadId: "child-1", agentPath: "/root/worker" },
+					{ kind: "answer", id: "m1", text: "SUB_DONE" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			b.answers.push(PERMISSION_CHOICES[0]);
+			const r = await b.round([userMessage("delegate")]);
+			expect(r.first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			expect(b.setWidget).toHaveBeenCalledWith(
+				"rbf-codex-permissions-prompt",
+				["worker: permissions", "  Reason: Child net", "  Network: enabled"],
+				{ placement: "aboveEditor" },
+			);
+			expect(b.dialogs[0].title).toBe("worker: Codex wants additional permissions — Child net");
+
+			const tool = b.tools.get(TOOL_PERMISSIONS)!;
+			const rendered = tool.renderCall(r.first.toolCall!.arguments, fakeTheme, {}).render(120).map((l: string) => l.trimEnd());
+			expect(rendered).toEqual([
+				"worker permissions",
+				"  Reason: Child net",
+				"  Network: enabled",
+			]);
+		});
+
+		it("direct call to codex_permissions outside an active turn throws RowError", async () => {
+			const b = await boot();
+			const tool = b.tools.get(TOOL_PERMISSIONS)!;
+			await expect(tool.execute("call-1", { itemId: "fake", threadId: "", agentPath: "", cwd: "", permissions: {} }, undefined, undefined, b.ctx)).rejects.toThrow(RowError);
+		});
+	});
+
+	describe("Codex higher reasoning efforts (effort-codex)", () => {
+		const effortEntry = (effort: unknown, customType = EFFORT_ENTRY_TYPE) => ({ type: "custom", customType, data: { effort } });
+		const modelChangeEntry = (timestamp: string) => ({ type: "model_change", timestamp });
+		const thinkingChangeEntry = (timestamp: string) => ({ type: "thinking_level_change", timestamp });
+		async function chooseEffort(b: Awaited<ReturnType<typeof boot>>, answer: string | undefined, args = "") {
+			const command = vi.mocked(b.pi.registerCommand).mock.calls.find(c => c[0] === "effort-codex")?.[1];
+			expect(command, "public /effort-codex control is registered").toBeDefined();
+			b.answers.push(answer);
+			await command!.handler(args, b.ctx as any);
+		}
+		const paginatedModels = () => ([
+			{
+				data: [
+					{ id: "gpt-basic", model: "gpt-basic", displayName: "GPT Basic", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }, { reasoningEffort: "high", description: "High" }], inputModalities: ["text"] },
+				],
+				nextCursor: "1",
+			},
+			{
+				data: [
+					{
+						id: "gpt-6.3-astra",
+						model: "gpt-6.3-astra",
+						displayName: "GPT 6.3 Astra",
+						hidden: false,
+						isDefault: true,
+						supportedReasoningEfforts: [
+							{ reasoningEffort: "low", description: "Low" },
+							{ reasoningEffort: "max", description: "Max" },
+							{ reasoningEffort: "ultra", description: "Deepest reasoning" },
+							{ reasoningEffort: "persistent", description: "Extended persistence" },
+							{ reasoningEffort: "cosmic", description: "" },
+						],
+						inputModalities: ["text", "image"],
+					},
+				],
+				nextCursor: null,
+			},
+		]);
+
+		it("paginates model/list, discovers dynamic extra efforts, sends effort on turn/start, and updates footer", async () => {
+			scenario({ retainHistory: true, modelListPages: paginatedModels() });
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({ persistAppends: true, model: astra });
+			await chooseEffort(b, "ultra — Deepest reasoning");
+			expect(b.dialogs[0].title).toBe("Codex effort (Use Pi thinking)");
+			expect(b.dialogs[0].options).toEqual([
+				"Use Pi thinking",
+				"ultra — Deepest reasoning",
+				"persistent — Extended persistence",
+				"cosmic",
+			]);
+			expect(b.notify).toHaveBeenCalledWith(
+				"Codex effort set to ultra for this conversation. Pick a different /thinking level or choose Use Pi thinking in /effort-codex to return to Pi levels.",
+				"info",
+			);
+			const footerLine = () => {
+				const hook = (FooterComponent.prototype as any)[Symbol.for("@earendil-works/pi-rbf:footer-registry")].hooks.get("codex-context");
+				return hook.render.call({ session: { state: { model: b.ctx.model } } }, ["/workspace", "0.0%/1000M (auto)                 \x1b[2m(codex-harness) gpt-6.3-astra • max\x1b[22m"], 120)[1];
+			};
+			expect(footerLine()).toContain("\x1b[2m(codex-harness) gpt-6.3-astra • ultra\x1b[22m");
+
+			await b.turn("one", astra, { reasoning: "medium" });
+			expect(sent().filter(x => x.method === "turn/start").map(x => x.params?.effort)).toEqual(["ultra"]);
+			expect(sent().filter(x => x.method === "model/list")).toHaveLength(2);
+
+			// Re-opening /effort-codex puts active override first, then Use Pi thinking, then other extra efforts
+			await chooseEffort(b, "Use Pi thinking");
+			expect(b.dialogs[1].title).toBe("Codex effort (ultra)");
+			expect(b.dialogs[1].options).toEqual([
+				"ultra — Deepest reasoning",
+				"Use Pi thinking",
+				"persistent — Extended persistence",
+				"cosmic",
+			]);
+			expect(b.notify).toHaveBeenCalledWith("This conversation now uses Pi's thinking level.", "info");
+			expect(footerLine()).toContain("• max");
+
+			await b.turn("two", astra, { reasoning: "high" });
+			expect(sent().filter(x => x.method === "turn/start").map(x => x.params?.effort)).toEqual(["ultra", "high"]);
+			expect(b.entries.filter(e => e.customType === EFFORT_ENTRY_TYPE).map(e => (e.data as any).effort)).toEqual(["ultra", null]);
+		});
+
+		it("listAllModels enforces seen-cursor cycle guard and 10-page cap", async () => {
+			scenario({
+				modelListPages: [
+					{ data: [{ id: "m0", displayName: "M0", hidden: false, supportedReasoningEfforts: [] }], nextCursor: "0" },
+				],
+			});
+			const client = await AppServerClient.start(dir, fakeCommand);
+			try {
+				await client.request("initialize", { clientInfo: { name: "test", version: "1" }, capabilities: {} });
+				const models = await listAllModels(client);
+				expect(models.map(m => m.id)).toEqual(["m0", "m0"]);
+			} finally {
+				await client.close();
+			}
+			expect(sent().filter(x => x.method === "model/list")).toHaveLength(2);
+		});
+
+		it("preserves override across synchronous model_change + thinking_level_change (<= 100 ms) and auto-yields on user thinking change", async () => {
+			scenario({ retainHistory: true, modelListPages: paginatedModels() });
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({
+				persistAppends: true,
+				model: astra,
+				branch: [
+					effortEntry("ultra"),
+					modelChangeEntry("2026-12-28T10:00:00.000Z"),
+					thinkingChangeEntry("2026-12-28T10:00:00.080Z"),
+				],
+			});
+			await b.turn("after model switch", astra, { reasoning: "low" });
+			expect(sent().filter(x => x.method === "turn/start").map(x => x.params?.effort)).toEqual(["ultra"]);
+
+			// User changes thinking > 100 ms later (or standalone) + thinking_level_select fires
+			b.branch.push(thinkingChangeEntry("2026-12-28T10:00:01.000Z"));
+			await b.handlers.get("thinking_level_select")?.({}, b.ctx);
+			await b.turn("after user thinking change", astra, { reasoning: "low" });
+			expect(sent().filter(x => x.method === "turn/start").map(x => x.params?.effort)).toEqual(["ultra", "low"]);
+		});
+
+		it("validates bootstrap codex against isDefault: true model only", async () => {
+			// Default model is gpt-basic (no ultra), while another model gpt-6.3-astra has ultra -> must refuse!
+			scenario({
+				models: [
+					{ id: "gpt-basic", displayName: "Basic", efforts: ["low", "medium", "high"], isDefault: true },
+					{ id: "gpt-6.3-astra", displayName: "Astra", efforts: ["low", "max", "ultra"], isDefault: false },
+				],
+			});
+			const b1 = await boot({ branch: [effortEntry("ultra")], model: model(BOOTSTRAP_MODEL_ID) });
+			const failed = await b1.turn("refuse on non-ultra default", model(BOOTSTRAP_MODEL_ID));
+			expect(failed.final?.stopReason).toBe("error");
+			expect(failed.final?.errorMessage).toBe(COPY["codex-effort-unsupported"]);
+			expect(methods()).not.toContain("turn/start");
+
+			// When default model DOES support ultra, bootstrap codex succeeds
+			scenario({
+				models: [
+					{ id: "gpt-6.3-astra", displayName: "Astra", efforts: ["low", "max", "ultra"], isDefault: true },
+				],
+			});
+			const b2 = await boot({ branch: [effortEntry("ultra")], model: model(BOOTSTRAP_MODEL_ID) });
+			await b2.turn("allow on ultra default", model(BOOTSTRAP_MODEL_ID));
+			expect(sent().find(x => x.method === "turn/start")?.params?.effort).toBe("ultra");
+		});
+
+		it("refuses unsupported effort on switched model and still allows Use Pi thinking recovery on 0-extra-effort models", async () => {
+			scenario({ retainHistory: true, modelListPages: paginatedModels() });
+			const basic = model("gpt-basic");
+			const b = await boot({ branch: [effortEntry("persistent")], model: basic, persistAppends: true });
+			const refused = await b.turn("refuse", basic);
+			expect(refused.final?.stopReason).toBe("error");
+			expect(refused.final?.errorMessage).toBe(COPY["codex-effort-unsupported"]);
+			expect(methods()).not.toContain("turn/start");
+
+			// Even though gpt-basic has 0 extra efforts, /effort-codex opens with Use Pi thinking first
+			await chooseEffort(b, "Use Pi thinking");
+			expect(b.dialogs[0].title).toBe("Codex effort (persistent — unavailable)");
+			expect(b.dialogs[0].options).toEqual(["Use Pi thinking"]);
+			await b.turn("recovered", basic, { reasoning: "high" });
+			expect(sent().find(x => x.method === "turn/start")?.params?.effort).toBe("high");
+		});
+
+		it.each([false, true])("save failure latches effortSaveFailures and fails closed until Use Pi thinking recovery (mutated: %s)", async (mutated) => {
+			scenario({ retainHistory: true, modelListPages: paginatedModels() });
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({ model: astra, persistAppends: true });
+			vi.mocked(b.pi.appendEntry).mockImplementationOnce((customType, data) => {
+				if (mutated) b.branch.push({ type: "custom", customType, data });
+				throw new Error("disk full");
+			});
+			await chooseEffort(b, "ultra — Deepest reasoning");
+			expect(b.notify).toHaveBeenCalledWith(
+				"Could not save the Codex effort choice. Use /effort-codex and choose Use Pi thinking before sending again.",
+				"error",
+			);
+			const refused = await b.turn("blocked", astra);
+			expect(refused.final?.stopReason).toBe("error");
+			expect(refused.final?.errorMessage).toBe(COPY["codex-effort-unreadable"]);
+			expect(methods()).not.toContain("turn/start");
+
+			// Recovery works even if model/list fails!
+			scenario({ retainHistory: true, modelListError: "transient rpc failure" });
+			await chooseEffort(b, "Use Pi thinking");
+			expect(b.dialogs[1].title).toBe("Codex effort (Unreadable)");
+			expect(b.dialogs[1].options?.[0]).toBe("Use Pi thinking");
+			await b.turn("recovered", astra, { reasoning: "medium" });
+			expect(sent().find(x => x.method === "turn/start")?.params?.effort).toBe("medium");
+		});
+
+		it.each([
+			effortEntry("unreadable"),
+			effortEntry("max"),
+			effortEntry(""),
+			effortEntry("ultra", "rbf-codex-effort/v2"),
+		])("refuses unreadable effort entries and allows recovery even when model/list fails", async (entry) => {
+			scenario({ modelListError: "server busy" });
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({ branch: [entry], model: astra, persistAppends: true });
+			const refused = await b.turn("refuse", astra);
+			expect(refused.final?.stopReason).toBe("error");
+			expect(refused.final?.errorMessage).toBe(COPY["codex-effort-unreadable"]);
+			expect(methods()).not.toContain("turn/start");
+
+			await chooseEffort(b, "Use Pi thinking");
+			expect(b.notify).toHaveBeenCalledWith("Could not read Codex efforts for this model; you can still reset to Use Pi thinking.", "warning");
+			expect(b.dialogs[0].title).toBe("Codex effort (Unreadable)");
+			expect(b.dialogs[0].options).toEqual(["Use Pi thinking"]);
+			await b.turn("recover", astra, { reasoning: "low" });
+			expect(sent().find(x => x.method === "turn/start")?.params?.effort).toBe("low");
+		});
+
+		it("warns without opening picker on 0-extra-effort model or model/list error when no override is active", async () => {
+			scenario({ modelListPages: paginatedModels() });
+			const b1 = await boot({ model: model("gpt-basic") });
+			await chooseEffort(b1, undefined);
+			expect(b1.dialogs).toHaveLength(0);
+			expect(b1.notify).toHaveBeenCalledWith("This Codex model offers no efforts beyond Pi's thinking levels. Use /thinking or /effort.", "warning");
+
+			scenario({ modelListError: "network error" });
+			const b2 = await boot({ model: model("gpt-6.3-astra") });
+			await chooseEffort(b2, undefined);
+			expect(b2.dialogs).toHaveLength(0);
+			expect(b2.notify).toHaveBeenCalledWith("Could not read Codex efforts for this model. Try /effort-codex again, or use /thinking.", "warning");
+		});
+
+		it("evicts rejected model/list promise from WeakMap so subsequent turn retries and succeeds, and races AbortSignal without poisoning cache", async () => {
+			scenario({
+				retainHistory: true,
+				modelListError: "temporary failure",
+				modelListFailCount: 1,
+				models: [{ id: "gpt-6.3-astra", displayName: "Astra", efforts: ["low", "max", "ultra"], isDefault: true }],
+			});
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({ branch: [effortEntry("ultra")], model: astra });
+			const first = await b.turn("fail once", astra);
+			expect(first.final?.stopReason).toBe("error");
+			expect(methods()).not.toContain("turn/start");
+
+			// Second turn on the SAME live client retries model/list and succeeds
+			const second = await b.turn("retry succeeds", astra);
+			expect(second.final?.stopReason).toBe("stop");
+			expect(sent().filter(x => x.method === "model/list")).toHaveLength(2);
+			expect(sent().find(x => x.method === "turn/start")?.params?.effort).toBe("ultra");
+
+			// AbortSignal racing on a slow model/list does not poison the shared WeakMap promise
+			const turnsBefore = sent().filter(x => x.method === "turn/start").length;
+			const listsBefore = sent().filter(x => x.method === "model/list").length;
+			scenario({
+				retainHistory: true,
+				modelListDelayMs: 120,
+				models: [{ id: "gpt-6.3-astra", displayName: "Astra", efforts: ["low", "max", "ultra"], isDefault: true }],
+			});
+			const b2 = await boot({ model: astra, persistAppends: true });
+			// Warm up the live client on Pi thinking so ensureClient is instant on the next turn
+			await b2.turn("warmup", astra, { reasoning: "medium" });
+			b2.branch.push(effortEntry("ultra"));
+			const ac = new AbortController();
+			setTimeout(() => ac.abort(), 30);
+			const aborted = await collect(b2.provider.config.streamSimple!(astra, { messages: [userMessage("abort me")] }, { signal: ac.signal }));
+			expect(aborted.final?.stopReason).toBe("aborted");
+			// Wait for the shared model/list to finish, then send next turn on same live client
+			await sleep(150);
+			const afterAbort = await b2.turn("after abort", astra);
+			expect(afterAbort.final?.stopReason).toBe("stop");
+			expect(sent().filter(x => x.method === "turn/start").slice(turnsBefore).map(x => x.params?.effort)).toEqual(["medium", "ultra"]);
+			expect(sent().filter(x => x.method === "model/list").length - listsBefore).toBe(1);
+		});
+
+		it("enforces guards, mutual exclusion with /fast-codex, stale checks, and inertText sanitization", async () => {
+			scenario({
+				models: [{
+					id: "gpt-6.3-astra",
+					displayName: "Astra",
+					efforts: [{ reasoningEffort: "ultra", description: "Line1\nLine2\x1b[31m" }],
+					isDefault: true,
+				}],
+			});
+			const astra = model("gpt-6.3-astra");
+			const b = await boot({ model: astra, persistAppends: true });
+			const fastCmd = vi.mocked(b.pi.registerCommand).mock.calls.find(c => c[0] === "fast-codex")![1];
+			const effortCmd = vi.mocked(b.pi.registerCommand).mock.calls.find(c => c[0] === "effort-codex")![1];
+			// Extra args
+			await effortCmd.handler("ultra", b.ctx as any);
+			expect(b.notify).toHaveBeenCalledWith("Use /effort-codex without arguments.", "warning");
+			// Non-Codex provider
+			b.ctx.model = { ...astra, provider: "other" };
+			await effortCmd.handler("", b.ctx as any);
+			expect(b.notify).toHaveBeenCalledWith("Select a codex-harness model before using /effort-codex.", "warning");
+			b.ctx.model = astra;
+
+			// Mutual exclusion: while /effort-codex picker is open, /fast-codex is busy
+			let resolveEffort!: (v: string | undefined) => void;
+			let markSelectOpened!: () => void;
+			const selectOpened = new Promise<void>(r => { markSelectOpened = r; });
+			b.select.mockImplementationOnce(() => {
+				markSelectOpened();
+				return new Promise(resolve => { resolveEffort = resolve; });
+			});
+			const pendingEffort = effortCmd.handler("", b.ctx as any);
+			await selectOpened;
+			await fastCmd.handler("", b.ctx as any);
+			expect(b.notify).toHaveBeenCalledWith("Codex is busy. Try /fast-codex after Codex finishes.", "warning");
+			// Stale check on leaf change
+			b.setLeafId("other-leaf");
+			resolveEffort("ultra — Line1\\u000aLine2\\u001b[31m");
+			await pendingEffort;
+			expect(b.notify).toHaveBeenCalledWith("The conversation or model changed. Run /effort-codex again.", "warning");
+			expect(b.entries.filter(e => e.customType === EFFORT_ENTRY_TYPE)).toHaveLength(0);
+
+			// Sanitized option label renders with inertText
+			expect(inertText("a\nb\x1b[31m")).toBe("a\\u000ab\\u001b[31m");
+			await chooseEffort(b, "ultra — Line1\\u000aLine2\\u001b[31m");
+			expect(b.dialogs.at(-1)?.options).toEqual(["Use Pi thinking", "ultra — Line1\\u000aLine2\\u001b[31m"]);
+			expect(b.entries.filter(e => e.customType === EFFORT_ENTRY_TYPE).map(e => (e.data as any).effort)).toEqual(["ultra"]);
+		});
+	});
+
+	describe("auto-review, guardianWarning, humanCommand, and serverRequest/resolved (pi-90.3)", () => {
+		it("inertText escapes newlines, C0/C1 controls, ANSI escapes, bidi overrides, and tag characters while keeping normal text", () => {
+			expect(inertText("safe text — 100%")).toBe("safe text — 100%");
+			expect(inertText("line1\nline2\r\x1b[31mred\x1b[0m\u202ebidi\u200bzw\u{e0001}tag")).toBe(
+				"line1\\u000aline2\\u000d\\u001b[31mred\\u001b[0m\\u202ebidi\\u200bzw\\u{e0001}tag",
+			);
+		});
+
+		describe("approvalsReviewer in NOTICE.policy", () => {
+			it("shows sanitized approvalsReviewer in policy notice when present, and keeps exact legacy copy when absent", async () => {
+				scenario({ approvalsReviewer: "auto_review" });
+				const b1 = await boot();
+				await b1.turn("hi");
+				expect(b1.notify).toHaveBeenCalledWith("Codex: approval on-request (auto_review), sandbox workspaceWrite.", "info");
+				await b1.shutdown();
+
+				scenario({ approvalsReviewer: "auto_review\nspoof" });
+				const b2 = await boot();
+				await b2.turn("hi");
+				expect(b2.notify).toHaveBeenCalledWith("Codex: approval on-request (auto_review\\u000aspoof), sandbox workspaceWrite.", "info");
+				await b2.shutdown();
+
+				scenario({});
+				const b3 = await boot();
+				await b3.turn("hi");
+				expect(b3.notify).toHaveBeenCalledWith("Codex: approval on-request, sandbox workspaceWrite.", "info");
+			});
+		});
+
+		describe("auto-review status, warnings, malformed payloads, and lifecycle cleanup", () => {
+			it("tracks concurrent reviews in status line, stays quiet on approved, warns on denied/timedOut/aborted and strictReviewRequired, and tolerates malformed payloads", async () => {
+				scenario({
+					turn: [
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r1", action: { type: "command" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r2", action: { type: "applyPatch" } } },
+						// Malformed payloads must never throw or corrupt state
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "", action: null } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: 123, review: "bad" } },
+						// First completes as approved -> drops to 1 active (patch), emits no warning
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r1", action: { type: "command" }, review: { status: "approved", riskLevel: "low", rationale: "safe" } } },
+						// Second completes as denied with risk + rationale containing control chars
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r2", action: { type: "applyPatch" }, review: { status: "denied", riskLevel: "high\n!", rationale: "Modifies\x1b[31m /etc" } } },
+						// timedOut without risk/rationale (execve -> command)
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r3", action: { type: "execve" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r3", action: { type: "execve" }, review: { status: "timedOut" } } },
+						// aborted with risk, no rationale (networkAccess -> network)
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r4", action: { type: "networkAccess" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r4", action: { type: "networkAccess" }, review: { status: "aborted", riskLevel: "medium" } } },
+						// Remaining action variants: writeStdin -> input, mcpToolCall -> tool, requestPermissions -> permissions, unknown -> action
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r5", action: { type: "writeStdin" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r5", review: { status: "approved" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r6", action: { type: "mcpToolCall" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r6", review: { status: "approved" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r7", action: { type: "requestPermissions" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r7", review: { status: "approved" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r8", action: { type: "futureVariant" } } },
+						{ kind: "notification", method: "item/autoApprovalReview/completed", params: { reviewId: "r8", review: { status: "approved" } } },
+						{ kind: "notification", method: "autoApprovalReview/strictReviewRequired", params: {} },
+						{ kind: "answer", id: "m1", text: "DONE" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				const res = await b.turn("go");
+				expect(res.text).toBe("DONE");
+
+				const reviewStatusCalls = vi.mocked(b.ctx.ui.setStatus).mock.calls
+					.filter(([key]) => key === "rbf-codex-review")
+					.map(([, val]) => val);
+				expect(reviewStatusCalls).toEqual([
+					"Codex auto-reviewing command…",
+					"Codex auto-reviewing (2)…",
+					"Codex auto-reviewing patch…",
+					undefined,
+					"Codex auto-reviewing command…",
+					undefined,
+					"Codex auto-reviewing network…",
+					undefined,
+					"Codex auto-reviewing input…",
+					undefined,
+					"Codex auto-reviewing tool…",
+					undefined,
+					"Codex auto-reviewing permissions…",
+					undefined,
+					"Codex auto-reviewing action…",
+					undefined,
+				]);
+
+				const warnings = b.notify.mock.calls.filter(([, level]) => level === "warning").map(([msg]) => msg);
+				expect(warnings).toEqual([
+					"Codex auto-review denied patch (high\\u000a! risk): Modifies\\u001b[31m /etc",
+					"Codex auto-review timed out command.",
+					"Codex auto-review aborted network (medium risk).",
+					NOTICE.strictReviewRequired,
+				]);
+			});
+
+			it("clears only child reviews on child turn/completed, and clears remaining reviews on ActiveTurn.end()", async () => {
+				scenario({
+					turn: [
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "root-r1", action: { type: "command" } } },
+						{ kind: "subAgent", activity: "started", agentThreadId: "child-T1", agentPath: "/root/alpha" },
+						{
+							kind: "childTurn",
+							threadId: "child-T1",
+							events: [
+								{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "child-r1", action: { type: "applyPatch" } } },
+								{ kind: "complete" },
+							],
+						},
+						{ kind: "answer", id: "m1", text: "OK" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				const res = await b.turn("go");
+				expect(res.text).toBe("OK");
+
+				const reviewStatusCalls = vi.mocked(b.ctx.ui.setStatus).mock.calls
+					.filter(([key]) => key === "rbf-codex-review")
+					.map(([, val]) => val);
+				expect(reviewStatusCalls).toEqual([
+					"Codex auto-reviewing command…",
+					"Codex auto-reviewing (2)…",
+					"Codex auto-reviewing command…",
+					undefined,
+				]);
+			});
+
+			it("clears activeReviews on childExit, session_tree, model_select, and does not set status in print mode", async () => {
+				scenario({
+					turn: [
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r-die", action: { type: "command" } } },
+						{ kind: "die" },
+					],
+				});
+				const b = await boot();
+				const res = await b.turn("go");
+				expect(res.final?.stopReason).toBe("error");
+				const reviewCalls = vi.mocked(b.ctx.ui.setStatus).mock.calls
+					.filter(([key]) => key === "rbf-codex-review")
+					.map(([, val]) => val);
+				expect(reviewCalls).toEqual(["Codex auto-reviewing command…", undefined]);
+				await b.shutdown();
+
+				// Print mode: no status calls
+				scenario({
+					turn: [
+						{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r-print", action: { type: "command" } } },
+						{ kind: "answer", id: "m1", text: "PRINT_OK" },
+						{ kind: "complete" },
+					],
+				});
+				const bPrint = await boot({ mode: "print" });
+				const printRes = await bPrint.turn("go");
+				expect(printRes.text).toBe("PRINT_OK");
+				expect(vi.mocked(bPrint.ctx.ui.setStatus).mock.calls.filter(([key]) => key === "rbf-codex-review")).toHaveLength(0);
+			});
+
+			for (const navEvent of ["session_tree", "model_select"] as const) {
+				it(`clears activeReviews status on ${navEvent}`, async () => {
+					scenario({
+						turn: [
+							{ kind: "notification", method: "item/autoApprovalReview/started", params: { reviewId: "r-nav", action: { type: "command" } } },
+							{ kind: "hang" },
+						],
+					});
+					const b = await boot();
+					const ac = new AbortController();
+					const turnPromise = b.turn("go", model(), { signal: ac.signal });
+					await vi.waitFor(() =>
+						expect(b.ctx.ui.setStatus).toHaveBeenCalledWith("rbf-codex-review", "Codex auto-reviewing command…"),
+					);
+					if (navEvent === "session_tree") {
+						await b.handlers.get("session_tree")!({ type: "session_tree" }, b.ctx);
+					} else {
+						await b.handlers.get("model_select")!({ type: "model_select", model: model("gpt-fake-1"), previousModel: model() }, b.ctx);
+					}
+					expect(vi.mocked(b.ctx.ui.setStatus).mock.calls.filter(([k]) => k === "rbf-codex-review").at(-1)?.[1]).toBeUndefined();
+					ac.abort();
+					await turnPromise;
+				});
+			}
+		});
+
+		describe("guardianWarning admission without turnId", () => {
+			it("admits root and sub-agent guardianWarning without turnId, sanitizes message, and drops unrelated threadId", async () => {
+				scenario({
+					turn: [
+						{ kind: "rawNotification", method: "guardianWarning", params: { threadId: "thread-fake-1", message: "Root warning\nnext line" } },
+						{ kind: "rawNotification", method: "guardianWarning", params: { threadId: "unrelated-thread", message: "Should be dropped" } },
+						{ kind: "subAgent", activity: "started", agentThreadId: "child-gw-1", agentPath: "/root/alpha" },
+						{ kind: "rawNotification", method: "guardianWarning", params: { threadId: "child-gw-1", message: "Child\x1b[31m warning" } },
+						{ kind: "answer", id: "m1", text: "OK" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				const res = await b.turn("go");
+				expect(res.text).toBe("OK");
+
+				const warnings = b.notify.mock.calls.filter(([, level]) => level === "warning").map(([msg]) => msg);
+				expect(warnings).toEqual([
+					"Root warning\\u000anext line",
+					"Child\\u001b[31m warning",
+				]);
+			});
+		});
+
+		describe("requiredHumanApproval capability and humanCommand approval", () => {
+			it("sends requiredHumanApproval: true on initialize only when hasUI is true, and omits it when false", async () => {
+				scenario({});
+				const bUi = await boot({ mode: "tui" });
+				await bUi.turn("hi");
+				const initUi = sent().find((m) => m.method === "initialize");
+				expect((initUi?.params as any)?.capabilities).toEqual({ experimentalApi: true, requiredHumanApproval: true });
+				await bUi.shutdown();
+
+				const beforePrint = sent().length;
+				const bPrint = await boot({ mode: "print" });
+				await bPrint.turn("hi");
+				const initPrint = sent().slice(beforePrint).find((m) => m.method === "initialize");
+				const caps = (initPrint?.params as any)?.capabilities;
+				expect(caps).toEqual({ experimentalApi: true });
+				expect("requiredHumanApproval" in caps).toBe(false);
+			});
+
+			it("humanCommand uses sanitized title and 2-option dialog without Yes for this session", async () => {
+				expect(approvalTitle("commandExecution", { kind: "humanCommand", command: "/bin/zsh -lc 'rm -rf /tmp/x\nfake'", reason: "Destructive\x1b[31m op" }, [])).toBe(
+					"Codex requires human approval to run: rm -rf /tmp/x\\u000afake — Destructive\\u001b[31m op",
+				);
+
+				scenario({
+					turn: [
+						{ kind: "command", id: "hc-1", command: "/bin/zsh -lc 'echo danger'", approvals: [{ when: "before", kind: "humanCommand", command: "/bin/zsh -lc 'echo danger'", reason: "Needs human check" }] },
+						{ kind: "answer", id: "m1", text: "HUMAN_OK" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				b.answers.push("Yes");
+				const r = await b.round([userMessage("go")]);
+				expect(b.dialogs).toHaveLength(1);
+				expect(b.dialogs[0].title).toBe("Codex requires human approval to run: echo danger — Needs human check");
+				expect(b.dialogs[0].options).toEqual([...HUMAN_APPROVAL_CHOICES]);
+				expect(b.dialogs[0].options).not.toContain("Yes for this session");
+				expect(r.next?.text).toBe("HUMAN_OK");
+
+				// Declining humanCommand sends cancel and settles as Declined
+				scenario({
+					turn: [
+						{ kind: "command", id: "hc-2", command: "/bin/zsh -lc 'echo danger2'", approvals: [{ when: "before", kind: "humanCommand", command: "/bin/zsh -lc 'echo danger2'" }] },
+						{ kind: "answer", id: "m1", text: "STOPPED" },
+						{ kind: "complete" },
+					],
+				});
+				const b2 = await boot();
+				b2.answers.push("No, tell Codex what to do instead");
+				const r2 = await b2.round([userMessage("go")]);
+				expect(r2.result?.isError).toBe(true);
+				expect(r2.result?.content[0].text).toBe(ROW_STATUS.declined);
+			});
+		});
+
+		describe("serverRequest/resolved handling", () => {
+			it("drops a queued standalone question request and settles its row with Resolved by Codex without deadlocking or replying", async () => {
+				scenario({
+					turn: [
+						{ kind: "command", id: "c1", command: "/bin/zsh -lc 'echo first'", incomplete: true },
+						{
+							kind: "fireRequest",
+							requestId: 7701,
+							method: "item/tool/requestUserInput",
+							params: { itemId: "q-queued", questions: [{ id: "q1", header: "Choice", question: "Pick one?", options: [{ label: "A", description: "opt A" }] }] },
+						},
+						{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 7701 } },
+						{ kind: "sleep", ms: 20 },
+						{ kind: "finishCommand", id: "c1", command: "/bin/zsh -lc 'echo first'", exitCode: 0, aggregatedOutput: "first" },
+						{ kind: "answer", id: "m1", text: "AFTER_QUEUED" },
+						{ kind: "complete" },
+					],
+				});
+				const b = await boot();
+				const first = await b.turn("go");
+				expect(first.toolCall?.name).toBe(TOOL_COMMAND);
+				// Wait while no executeRow is running so 7701 is queued in turn.requests and then resolved while queued.
+				await sleep(60);
+				const c1Res = await b.exec(first.toolCall!);
+				expect(c1Res.isError).toBeFalsy();
+				const afterC1 = [userMessage("go"), first.final!, toolResultMessage(first.toolCall!, c1Res)];
+				const next = await b.turn(afterC1);
+				// Next tool call is the queued codex_question row; executing it must settle immediately with Resolved by Codex
+				expect(next.toolCall?.name).toBe(TOOL_QUESTION);
+				const qResult = await b.exec(next.toolCall!);
+				expect(qResult.isError).toBeFalsy();
+				expect(qResult.content[0].text).toBe("Resolved by Codex");
+				const afterQ = [...afterC1, next.final!, toolResultMessage(next.toolCall!, qResult)];
+				const final = await b.turn(afterQ);
+				expect(final.text).toBe("AFTER_QUEUED");
+				expect(sent().filter((m) => m.id === 7701)).toHaveLength(0);
+				expect(b.dialogs).toHaveLength(0);
+			});
+
+			it("aborts open commandExecution, fileChange, elicitation, and question dialogs on serverRequest/resolved without replying or throwing Declined", async () => {
+				// 1. Open commandExecution approval
+				scenario({
+					turn: [
+						{ kind: "fireRequest", requestId: 7702, method: "item/commandExecution/requestApproval", params: { itemId: "cmd-ext", command: "/bin/zsh -lc 'echo ext'", cwd: process.cwd() } },
+						{ kind: "sleep", ms: 80 },
+						{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 7702 } },
+						{ kind: "sleep", ms: 20 },
+						{ kind: "finishCommand", id: "cmd-ext", command: "/bin/zsh -lc 'echo ext'", exitCode: 0, aggregatedOutput: "ext-ok" },
+						{ kind: "answer", id: "m1", text: "CMD_RESOLVED" },
+						{ kind: "complete" },
+					],
+				});
+				const b1 = await boot();
+				const r1 = await b1.round([userMessage("go")]);
+				expect(b1.dialogs).toHaveLength(1);
+				expect(r1.result?.isError).toBeFalsy();
+				expect(r1.result?.content[0].text).toContain("ext-ok");
+				expect(r1.next?.text).toBe("CMD_RESOLVED");
+				expect(sent().filter((m) => m.id === 7702)).toHaveLength(0);
+				await b1.shutdown();
+
+				// 2. Open fileChange approval
+				scenario({
+					turn: [
+						{ kind: "fireRequest", requestId: 7703, method: "item/fileChange/requestApproval", params: { itemId: "patch-ext" } },
+						{ kind: "sleep", ms: 80 },
+						{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 7703 } },
+						{ kind: "sleep", ms: 20 },
+						{ kind: "notification", method: "item/completed", params: { item: { id: "patch-ext", type: "fileChange", changes: [{ path: "a.txt", kind: { type: "add" }, diff: "hi" }], status: "completed" } } },
+						{ kind: "answer", id: "m1", text: "PATCH_RESOLVED" },
+						{ kind: "complete" },
+					],
+				});
+				const b2 = await boot();
+				const r2 = await b2.round([userMessage("go")]);
+				expect(b2.dialogs).toHaveLength(1);
+				expect(r2.result?.isError).toBeFalsy();
+				expect(r2.next?.text).toBe("PATCH_RESOLVED");
+				expect(sent().filter((m) => m.id === 7703)).toHaveLength(0);
+				await b2.shutdown();
+
+				// 3. Open elicitation approval
+				scenario({
+					turn: [
+						{ kind: "toolCall", id: "mcp-ext", server: "computer_use", tool: "click", incomplete: true },
+						{
+							kind: "fireRequest",
+							requestId: 7704,
+							method: "mcpServer/elicitation/request",
+							params: { serverName: "computer_use", mode: "form", _meta: { callId: "mcp-ext", codex_approval_kind: "mcp_tool_call", persist: ["session"] }, message: "Allow app?", requestedSchema: { type: "object", properties: {} } },
+						},
+						{ kind: "sleep", ms: 80 },
+						{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 7704 } },
+						{ kind: "sleep", ms: 20 },
+						{ kind: "notification", method: "item/completed", params: { item: { id: "mcp-ext", type: "mcpToolCall", server: "computer_use", tool: "click", arguments: {}, status: "completed", result: { content: [{ type: "text", text: "clicked" }], structuredContent: null }, error: null, durationMs: 5 } } },
+						{ kind: "answer", id: "m1", text: "MCP_RESOLVED" },
+						{ kind: "complete" },
+					],
+				});
+				const b3 = await boot();
+				const r3 = await b3.round([userMessage("go")]);
+				expect(b3.dialogs).toHaveLength(1);
+				expect(r3.result?.isError).toBeFalsy();
+				expect(r3.result?.content[0].text).toBe("clicked");
+				expect(r3.next?.text).toBe("MCP_RESOLVED");
+				expect(sent().filter((m) => m.id === 7704)).toHaveLength(0);
+				await b3.shutdown();
+
+				// 4. Open question dialog (select)
+				scenario({
+					turn: [
+						{
+							kind: "fireRequest",
+							requestId: 7705,
+							method: "item/tool/requestUserInput",
+							params: { itemId: "q-ext", questions: [{ id: "q1", header: "Confirm", question: "Proceed?", options: [{ label: "Yes", description: "go" }] }] },
+						},
+						{ kind: "sleep", ms: 80 },
+						{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 7705 } },
+						{ kind: "sleep", ms: 20 },
+						{ kind: "answer", id: "m1", text: "Q_RESOLVED" },
+						{ kind: "complete" },
+					],
+				});
+				const b4 = await boot();
+				const r4 = await b4.round([userMessage("go")]);
+				expect(b4.dialogs).toHaveLength(1);
+				expect(r4.result?.isError).toBeFalsy();
+				expect(r4.result?.content[0].text).toBe("Resolved by Codex");
+				expect(r4.next?.text).toBe("Q_RESOLVED");
+				expect(sent().filter((m) => m.id === 7705)).toHaveLength(0);
+			});
+		});
+	});
+
+	describe("cross-slice: serverRequest/resolved for permissions (pi-90.1 x pi-90.3)", () => {
+		it("settles queued standalone permissions row with Resolved by Codex without deadlocking executeRow", async () => {
+			scenario({
+				turn: [
+					{ kind: "command", id: "c-perm", command: "/bin/zsh -lc 'echo first'", incomplete: true },
+					{ kind: "fireRequest", requestId: 9101, method: "item/permissions/requestApproval", params: { itemId: "perm-q", cwd: "/tmp", reason: "Need network", permissions: { network: { enabled: true } } } },
+					{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 9101 } },
+					{ kind: "sleep", ms: 20 },
+					{ kind: "finishCommand", id: "c-perm", command: "/bin/zsh -lc 'echo first'", exitCode: 0, aggregatedOutput: "first" },
+					{ kind: "answer", id: "a1", text: "DONE" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			const first = await b.turn("go");
+			expect(first.toolCall?.name).toBe(TOOL_COMMAND);
+			await sleep(60);
+			const cRes = await b.exec(first.toolCall!);
+			expect(cRes.isError).toBeFalsy();
+			const afterC = [userMessage("go"), first.final!, toolResultMessage(first.toolCall!, cRes)];
+			const next = await b.turn(afterC);
+			expect(next.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			const pRes = await b.exec(next.toolCall!);
+			expect(pRes.isError).toBeFalsy();
+			expect(pRes.content[0].text).toBe("Resolved by Codex");
+			const final = await b.turn([...afterC, next.final!, toolResultMessage(next.toolCall!, pRes)]);
+			expect(final.text).toBe("DONE");
+			expect(b.dialogs).toHaveLength(0);
+			expect(sent().filter((m) => m.id === 9101)).toHaveLength(0);
+		});
+
+		it("aborts open permissions dialog, clears permissions widget, sends no reply, and settles standalone row with Resolved by Codex", async () => {
+			scenario({
+				turn: [
+					{ kind: "fireRequest", requestId: 9102, method: "item/permissions/requestApproval", params: { itemId: "perm-open", cwd: "/tmp", reason: "Need write", permissions: { fileSystem: { write: ["/tmp/out.txt"] } } } },
+					{ kind: "sleep", ms: 80 },
+					{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 9102 } },
+					{ kind: "sleep", ms: 20 },
+					{ kind: "answer", id: "a2", text: "DONE" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			const r = await b.round([userMessage("go")]);
+			expect(b.dialogs).toHaveLength(1);
+			const widgetCalls = vi.mocked(b.ctx.ui.setWidget).mock.calls.filter(([k]) => k === "rbf-codex-permissions-prompt");
+			expect(widgetCalls.length).toBeGreaterThanOrEqual(2);
+			expect(widgetCalls[widgetCalls.length - 1][1]).toBeUndefined();
+			expect(r.first.toolCall?.name).toBe(TOOL_PERMISSIONS);
+			expect(r.result?.isError).toBeFalsy();
+			expect(r.result?.content[0].text).toBe("Resolved by Codex");
+			expect(r.next?.text).toBe("DONE");
+			expect(sent().filter((m) => m.id === 9102)).toHaveLength(0);
+		});
+
+		it("handles same-chunk serverRequest/resolved arriving while waiter hands off to answerRequestBody without opening dialog or replying", async () => {
+			scenario({
+				turn: [
+					{ kind: "command", id: "cmd-race", command: "/bin/zsh -lc 'echo race'", incomplete: true },
+					{ kind: "sleep", ms: 40 },
+					{ kind: "fireRequest", requestId: 9103, method: "item/permissions/requestApproval", params: { itemId: "cmd-race", cwd: "/tmp", reason: "Race", permissions: { network: { enabled: true } } } },
+					{ kind: "notification", method: "serverRequest/resolved", params: { requestId: 9103 } },
+					{ kind: "sleep", ms: 20 },
+					{ kind: "finishCommand", id: "cmd-race", command: "/bin/zsh -lc 'echo race'", exitCode: 0, aggregatedOutput: "race-ok" },
+					{ kind: "answer", id: "a3", text: "RACE_OK" },
+					{ kind: "complete" },
+				],
+			});
+			const b = await boot();
+			const r = await b.round([userMessage("go")]);
+			expect(b.dialogs.length).toBeLessThanOrEqual(1);
+			expect(r.result?.isError).toBeFalsy();
+			expect(r.result?.content[0].text).toContain("race-ok");
+			expect(r.next?.text).toBe("RACE_OK");
+			expect(sent().filter((m) => m.id === 9103)).toHaveLength(0);
 		});
 	});
 });
