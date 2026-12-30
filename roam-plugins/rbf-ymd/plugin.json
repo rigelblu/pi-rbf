@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.ymd",
+	"version": "0.1.0",
+	"title": "YMD",
+	"description": "Reads Markdown files in Pi Roam with YMD heading colours, status highlights, and live reload."
+}
