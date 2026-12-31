@@ -4,7 +4,7 @@ title: rbf-agy, AGY in Pi Roam
 
 # 🔵⋯ AGY in Pi Roam
 
-This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. You pick a Gemini model and chat, and AGY does the work in the session's folder with its own tools.
+This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. You pick one of AGY's Gemini or Claude models and chat, and AGY does the work in the session's folder with its own tools.
 
 - You see each command AGY runs, with its output
 - When AGY asks before it runs something, you answer in the chat or in the Inbox
@@ -34,10 +34,16 @@ It runs on a Mac, and only in sessions that work on that Mac.
    It copies the plugin to `~/.config/pi/plugins/rbf-agy/`. Each file's line starts with `ok`, and the last line starts with `Installed in`
 3. Open Roam. If it was open, press the gear, then **Plugins**, then **Apply**
 4. Add AGY once:
-   - **On a new Roam:** under *Pick a model provider*, press **All model providers**, then **Antigravity (harness)**, then **Continue**
+   - **On a new Roam:** under *Pick a model provider*, press **All model providers**, then **Antigravity (harness)**, then **Continue**. Roam then suggests Claude Opus 5.5 for new sessions. Pick another there if you'd rather start with Gemini
    - **On a Roam you already use:** go to **Home**, press **Models**, then **Add provider**, then **Antigravity (harness)**. Then look at **Session defaults** on that page: Roam may have picked an AGY model for new sessions
 
+A model that runs through AGY has `(AGY)` or `(Antigravity (harness))` behind its name. Claude and Gemini models without it come from another provider.
+
 **It works when** Roam shows how many models AGY has, and a message to one of them gets an answer. That message counts toward your AGY plan.
+
+## 🟠⋯ When one kind of model runs out
+
+AGY counts its Gemini models and its Claude models apart. `~/.local/bin/agy usage` shows what's left of each, and sends no message. When one is empty, pick a model of the other kind, in the same chat if you like. AGY's Claude models use your AGY plan, not your Claude subscription, and by [Google's terms](https://antigravity.google/terms) [Anthropic's commercial terms](https://www.anthropic.com/legal/commercial-terms) apply to them.
 
 ## 🟠⋯ Choose whether AGY asks first
 

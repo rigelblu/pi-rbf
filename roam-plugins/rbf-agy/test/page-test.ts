@@ -33,14 +33,14 @@ it("1 first screen: one click to Connected, then Coding on AGY", async () => {
 	await shot("1-first-screen-2-all-providers");
 	await press("Antigravity (harness)");
 	await sees("Connected");
-	await sees("Connected\nGlobal\nAntigravity (harness)\n6 models\nAdd more providers");
+	await sees("Connected\nGlobal\nAntigravity (harness)\n8 models\nAdd more providers");
 	await shot("1-first-screen-3-connected");
 	await press("Continue");
-	await sees("Session defaults\nGlobal\nModel\nGemini Carbon\n(Antigravity (harness))");
+	await sees("Session defaults\nGlobal\nModel\nClaude Opus 5.5\n(Antigravity (harness))");
 	await shot("1-first-screen-4-session-defaults");
 	await press("Continue");
 	await w!.browser.wait(`!!document.querySelector('[contenteditable="true"], textarea')`);
-	assert.match(await words(), /Gemini Carbon/);
+	assert.match(await words(), /Claude Opus 5.5/);
 	await shot("1-first-screen-5-coding");
 	assert.deepEqual(w!.browser.errors, []);
 });

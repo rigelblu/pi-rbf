@@ -24,7 +24,7 @@ export function listModels(): Promise<Listing> {
 			if (error) return failed("noList", stderr.trim() || error.message);
 			try {
 				const models = parseAgyCatalogue(stdout);
-				if (models.length === 0) return failed("noList", "agy models listed no Gemini model.");
+				if (models.length === 0) return failed("noList", "agy models listed no Gemini or Claude model.");
 				resolve({ kind: "listed", models });
 			} catch (problem) {
 				const { message, cause } = problem as Error;
