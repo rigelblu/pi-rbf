@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.38.1 (2026-12-31)
+## 🟠⋯ Fixed for End Users
+- 2026-12-31 - fix | see your agent's page in your outie in Pi Roam also when the agent saved it with no `.html`: the outie showed such a page's code. When a file's name has no ending, the outie now looks at how the file starts, and `<!doctype html>` or `<html` makes it a page. Any other file without an ending still shows as text, and a file with an ending stays what its ending says. ⌥⇧O opens the file itself in your browser, and Chrome still shows the code there. To get it, run `bash roam-plugins/rbf-outie/install.sh` again and press **Apply** on Roam's **Plugins** page (#pi-83.4)
+
+---
+
 # 🔵⋯ v0.38.0 (2026-12-31)
 ## 🟠⋯ Added for End Users
 - 2026-12-31 - feat | write to your agents in Pi Roam in your own agent prompt box: one line tall until you write more, with your skills under `/` anywhere in a sentence, each a blue word once picked, and words that say when a message reaches a busy agent (`↵ at its next step`, `⌥↵ when it's done`). A message that ends in a path, like `look at /Volumes/disk/shop`, sends with Enter. The + and ⌘U add a file; *Feature*, *Machine* and *Folder* in it say "Coming soon". Drafts, uploads, `@`, `/compact` and the figures stay Roam's own. A message that ends in one word after a `/`, like `put it in /etc`, picks a skill when one matches: press Escape first, or write `/etc/`. Prompt templates aren't listed under `/`. Install it with `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. No **Apply** there → the plugin's README has the command that does the same. Take it out with `install.sh --remove`, and Roam's own box is back with your draft in it. Not tried on a phone. Tested with Roam 1.12.0 (202612251826) (#pi-104.1)
