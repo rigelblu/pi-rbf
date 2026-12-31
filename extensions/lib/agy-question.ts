@@ -1,6 +1,6 @@
 // AGY's questions, read from its schema and answered in the values it asked for. Pi and Pi Roam share it, so it imports nothing of Pi's.
 import { inertText, snapshot } from "./agy-native.js";
-import { AGY_FIELD_MAX_BYTES, EMAIL_MAX, type TextFormat } from "./question-typed.js";
+import { AGY_FIELD_MAX_BYTES, type Askable, checkWords, EMAIL_MAX, type Given, misfit, saysOf, type TextFormat } from "./question-typed.js";
 
 /** At most this many questions open or waiting at once, counted apart from approvals' own 8. */
 export const AGY_QUESTION_LIVE = 8;
@@ -225,4 +225,67 @@ export function optionValue(question: FormQuestion & { options: FormOption[] }, 
 	const chosen = question.options[option - 1];
 	if (!Number.isInteger(option) || chosen === undefined) throw new Error("the form answered with an option the question doesn't have");
 	return chosen.value;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A form for a page
+
+export interface AskedOption { name: string; gain: string; cost: string; recommended: boolean }
+export type AskedQuestion = Omit<Askable, "options"> & { text: string[]; options: AskedOption[]; says: string };
+
+/** `(Recommended) A fixed date — the same every run / someone has to pick it`, in its parts. Without a gain and a cost, the name is all of it. */
+export function optionParts(title: string): AskedOption {
+	const mark = /^\(recommended\)\s+|\s+\(recommended\)$/i;
+	const name = title.replace(mark, "");
+	const [, short, gain, cost] = /^(.+?) — (.+?) \/ (.+)$/.exec(name) ?? [];
+	return { name: short ?? name, gain: gain ?? "", cost: cost ?? "", recommended: name !== title };
+}
+
+/** The form as a page or an alert shows it. Pi's own words for a yes/no question's options, as in Pi's form. */
+export function askedOf({ questions }: AgyQuestionForm): AskedQuestion[] {
+	return questions.map((question) => {
+		const options = question.kind === "yesno" ? ["Yes", "No"].map(optionParts) : "options" in question ? question.options.map(({ title }) => optionParts(title)) : [];
+		const { key: _key, text, kind, ...rest } = question;
+		const fits = kind === "text" || kind === "number" ? (rest as Askable["fits"]) : {};
+		const asked = { kind, options, writeIn: "otherKey" in question && question.otherKey !== undefined, fits };
+		return { ...asked, text, says: saysOf(asked) };
+	});
+}
+
+/** AGY's reply for what a page or an alert sent back, or `undefined` when a part of it doesn't fit its question. */
+export function givenContent(form: AgyQuestionForm, given: readonly Given[]): Record<string, unknown> | undefined {
+	const asked = askedOf(form);
+	if (given.length !== asked.length || asked.some((question, i) => misfit(question, given[i]!) !== undefined)) return undefined;
+	return agyAnswerContent(form, form.questions.map((question, i): FormAnswer => {
+		const picks = [...given[i]!.picks].sort((a, b) => a - b);
+		const text = given[i]!.text.trim();
+		const other = text === "" ? {} : { other: text };
+		switch (question.kind) {
+			case "one": return { kind: "one", ...(picks.length === 0 ? {} : { value: optionValue(question, picks[0]!) }), ...other };
+			case "many": return { kind: "many", values: picks.map((pick) => optionValue(question, pick)), ...other };
+			case "yesno": return { kind: "yesno", yes: picks[0] === 1 };
+			case "number": return { kind: "number", number: Number(text) };
+			case "text": return { kind: "text", text };
+		}
+	}));
+}
+
+/** Whether every question has a field, so "check it first" can go out as a written answer. */
+export const canCheck = (form: AgyQuestionForm): boolean => form.questions.every((question) => "otherKey" in question && question.otherKey !== undefined);
+
+/** The instruction in every question's field, or AGY takes the empty ones as answered with nothing. His own words go in the first. */
+export function checkContent(form: AgyQuestionForm, words: string): Record<string, unknown> | undefined {
+	if (!canCheck(form)) return undefined;
+	return Object.fromEntries(form.questions.map((question, i) => [(question as { otherKey: string }).otherKey, checkWords(i === 0 ? words : "")]));
+}
+
+/** An answer as the step's row shows it: each pick with its number, then his words. */
+export function givenLines(form: AgyQuestionForm, given: readonly Given[]): string {
+	const asked = askedOf(form);
+	return asked
+		.map(({ text, options }, i) => {
+			const { picks, text: words } = given[i]!;
+			return [...(asked.length > 1 ? [text[0]!] : []), ...[...picks].sort((a, b) => a - b).map((pick) => `${pick}. ${options[pick - 1]!.name}`), ...(words.trim() === "" ? [] : [words.trim()])].join("\n");
+		})
+		.join("\n\n");
 }

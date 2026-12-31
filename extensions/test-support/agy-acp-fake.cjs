@@ -1053,6 +1053,36 @@ module.exports = function run(cfg) {
 						else if (what === "end") { steerEnd(st, a); st.done = false; steer = st; }
 						else if (what === "refuse") st.onJoin = joinId => { setTimeout(() => error(joinId, -32602, "Invalid prompt: not now"), a ?? 0); return false; };
 						else if (what === "ask") { st.asking++; record({ permissionReply: await ask(`play-${a}`, "session/request_permission", { ...fixture.permissionParams, sessionId: sid, toolCall: { toolCallId: a, status: "pending", ...calls[a], ...b } }) }); st.asking--; }
+						// ["quiz", id, questions]: a question as the real AGY asks one (frames captured 2026-11-09): the `ask_question` call, `pending`, the form on the same id. Each question is { q, options, many, own: false } or { q, prop }.
+						// An answer goes on in the same turn. A refusal AGY's own program answers: it lists the questions as text and ends its turn, and its model never reads why.
+						else if (what === "quiz") {
+							calls[a] = { name: "ask_question", kind: "other", title: b[0].q, rawInput: { questions: b.map(({ q, options = [], many = false }) => ({ question: q, options, is_multi_select: many })) } };
+							const properties = {};
+							b.forEach(({ q, options, many, own, prop }, i) => {
+								const list = (options ?? []).map((title, n) => ({ const: String(n + 1), title }));
+								properties[`q${i + 1}`] = prop ? { title: q, ...prop } : many ? { type: "array", title: q, items: { anyOf: list } } : { type: "string", title: q, oneOf: list };
+								if (!prop && own !== false) properties[`q${i + 1}_other`] = { type: "string", title: "Other", description: `Optional free-form answer to: ${q}` };
+							});
+							stepEnd(st);
+							call({ sessionUpdate: "tool_call" }, "in_progress");
+							call({ sessionUpdate: "tool_call_update" }, "pending");
+							st.asking++;
+							const elicitationReply = await ask(`quiz-${a}`, "elicitation/create", { sessionId: sid, toolCallId: a, mode: "form", message: b.length === 1 ? "The agent has a question." : `The agent has ${b.length} questions.`, requestedSchema: { type: "object", properties } });
+							st.asking--;
+							record({ elicitationReply });
+							if (st.cancelled) return;
+							if (elicitationReply?.error) {
+								say("agent_message_chunk", b.map(({ q, options = [] }) => [q, ...options.map((title, n) => `- [${n + 1}] ${title}`)].join("\n")).join("\n\n"));
+								return steerEnd(st);
+							}
+							call({ sessionUpdate: "tool_call_update", rawOutput: { output: "answered" } }, "completed");
+						}
+						// ["burst", count]: that many one-choice questions at once.
+						else if (what === "burst") {
+							st.asking++;
+							await Promise.all(Array.from({ length: a }, (_, n) => ask(`burst-${n}`, "elicitation/create", oneQuestionWithOther(sid, `call_burst_${n}`)).then(elicitationReply => record({ nth: n + 1, elicitationReply }))));
+							st.asking--;
+						}
 						else if (what === "done" || what === "fail") call({ sessionUpdate: "tool_call_update", rawOutput: { output: b } }, what === "done" ? "completed" : "failed");
 						else {
 							calls[a] = what === "start" ? { name: "run_command", kind: "execute", title: b, rawInput: { CommandLine: b } } : what === "edit" ? { name: "write_to_file", kind: "edit", title: `Edit ${b}`, rawInput: { TargetFile: b } } : { name: "other_tool", kind: "other", title: b };

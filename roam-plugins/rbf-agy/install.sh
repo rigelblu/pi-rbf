@@ -14,8 +14,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SHARED="$HERE/../../extensions/lib"
 ROOT="$HOME/.config/pi/plugins"
 DEST="$ROOT/rbf-agy"
-OWN="plugin.json plugin.ts contract.ts messages.ts models.ts server.ts chat.ts turn.ts stored.ts waiting.ts worker.ts web.tsx web.module.css lib/agy-wire-log.ts"
-PI_FILES="agy-native.ts agy-acp.ts agy-acp-session.ts"
+OWN="plugin.json plugin.ts contract.ts messages.ts models.ts server.ts chat.ts turn.ts stored.ts waiting.ts worker.ts question-form.tsx question-form.module.css web.tsx web.module.css lib/agy-wire-log.ts"
+PI_FILES="agy-native.ts agy-acp.ts agy-acp-session.ts agy-question.ts question-typed.ts"
 FILES="$OWN"
 for f in $PI_FILES; do FILES="$FILES lib/$f"; done
 

@@ -400,8 +400,8 @@ Local Pi extension providing an inline, non-modal selector at the prompt line fo
   3. Press `W` to focus Write-in, or press `1` then `Tab` for optional notes.
   4. Edit text with editor keys (`Ctrl+A`, `Ctrl+E`, `Ctrl+U`, `Ctrl+K`, `Ctrl+Y`, `Ctrl+-`), insert newlines with `Ctrl+J`, navigate visual rows with `↑`/`↓`, and submit with `Enter`.
 - Candidate checks: `npm test -- extensions/rbf-question-form.test.ts extensions/lib/question-form.test.ts --testTimeout 30000` and `npm run typecheck`. Tests include cell/payload/gesture cases and the native fullscreen dispatcher/custom-UI restoration. Real terminal/font/theme comfort still requires the documented human checks before delivery.
-- Global installation (after separately authorized verification/delivery): `mkdir -p ~/.pi/agent/extensions/lib && cp ./extensions/rbf-question-form.ts ~/.pi/agent/extensions/rbf-question-form.ts && cp ./extensions/lib/question-form.ts ~/.pi/agent/extensions/lib/question-form.ts`
-- Removal: `rm -f ~/.pi/agent/extensions/rbf-question-form.ts`. Keep `lib/question-form.ts` while `rbf-agy` is installed, because AGY's questions use it too; delete it once `rbf-agy` is gone as well.
+- Global installation (after separately authorized verification/delivery): `mkdir -p ~/.pi/agent/extensions/lib && cp ./extensions/rbf-question-form.ts ~/.pi/agent/extensions/rbf-question-form.ts && cp ./extensions/lib/question-form.ts ./extensions/lib/question-typed.ts ~/.pi/agent/extensions/lib/`
+- Removal: `rm -f ~/.pi/agent/extensions/rbf-question-form.ts`. Keep `lib/question-form.ts` and `lib/question-typed.ts` while `rbf-agy` is installed, because AGY's questions use them too; delete them once `rbf-agy` is gone as well.
 
 ---
 
@@ -837,12 +837,14 @@ Local Pi provider extension that lets you use Google Antigravity (AGY) as the `a
 
 Pi sends AGY the text you type and the images you attach. Pi's own work (a `/tree` summary, an automatic retry) never goes to AGY. `/compact` is the exception: it asks AGY to compact its own context (see *`/compact` in an AGY chat*).
 
-The implementation consists of twelve files:
+The implementation consists of fourteen files:
 - `extensions/rbf-agy.ts` — provider registration, model catalogue, the turn and wake-up lifecycle, and the footer and stop notices
 - `extensions/lib/agy-acp.ts` — the JSON-RPC client over the child's stdin and stdout: frames, size limits, requests and notifications
 - `extensions/lib/agy-acp-session.ts` — the AGY session owner: open or resume a session, set and confirm model and effort, send one prompt, cancel, wake-ups, the stop sequence, and the user-facing messages
 - `extensions/lib/agy-acp-approval.ts` — the approval queue and dialog, the one dialog lane AGY's approvals and questions share, and the saved approval and question lines
-- `extensions/lib/agy-acp-question.ts` — AGY's questions: reads AGY's form into questions, shows each at the end of AGY's reply, opens the question form on it, and builds the answer AGY gets
+- `extensions/lib/agy-question.ts` — AGY's questions, for Pi and Pi Roam: reads AGY's form into questions, and builds the answer AGY gets
+- `extensions/lib/question-typed.ts` — what a text or number question takes, and why an answer doesn't fit. It imports nothing, so Roam's page can use it. `question-form.ts` needs it too
+- `extensions/lib/agy-acp-question.ts` — AGY's questions in Pi: shows each at the end of AGY's reply, and opens the question form on it
 - `extensions/lib/question-form.ts` — the question form itself, shared with `rbf-question-form` (pi-19), which needs this file too
 - `extensions/lib/agy-history.ts` — bounded capture, validation and drawing of AGY's saved command steps
 - `extensions/lib/agy-recovery.ts` — reads the saved session file and checks the chain of AGY records that decides whether a chat can resume; branch fingerprints
@@ -851,7 +853,7 @@ The implementation consists of twelve files:
 - `extensions/lib/agy-subagents.ts` — the subagent list: what each `invoke_subagent` call AGY sends records, how its status settles, the list's text, and the footer label's mouse pointer
 - `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
 
-Pi Roam's AGY plugin runs copies of three of them: `agy-acp.ts`, `agy-acp-session.ts` and `agy-native.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
+Pi Roam's AGY plugin runs copies of five of them: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts` and `question-typed.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
 
 ## 🟠⋯ Capabilities & Behavior
 
@@ -978,28 +980,28 @@ Type `/compact` with an AGY model selected and AGY summarizes its own context. P
 ## 🟠⋯ Installation & Rollback
 
 ### 🟣⋯ Global Installation
-Install from the checkout this README came with. All twelve files must match each other.
+Install from the checkout this README came with. All fourteen files must match each other.
 
 1. Finish or stop any active AGY turn in Pi, so no AGY child process is running.
 2. Back up any installed copies in `~/.pi/agent/extensions/`. `cp -n` never overwrites a backup, so a second install keeps the first backup:
    ```bash
    EXT=~/.pi/agent/extensions
    mkdir -p "$EXT/lib"
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-question.ts lib/agy-acp-question.ts lib/question-typed.ts lib/question-form.ts; do [ -f "$EXT/$f" ] && command cp -n "$EXT/$f" "$EXT/$f.bak"; done
    ```
-3. Copy the twelve files into place and check each one:
+3. Copy the fourteen files into place and check each one:
    ```bash
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-question.ts lib/agy-acp-question.ts lib/question-typed.ts lib/question-form.ts; do command cp -f "extensions/$f" "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-question.ts lib/agy-acp-question.ts lib/question-typed.ts lib/question-form.ts; do cmp -s "extensions/$f" "$EXT/$f" && echo "ok $f" || echo "MISMATCH $f"; done
    ```
    Run it from the repo root, in the same shell as step 2. Every line must start with `ok`.
 4. Fully restart Pi.
 
 ### 🟣⋯ Rollback
-1. Remove eleven of the twelve files. Keep `lib/question-form.ts`, because `rbf-question-form` imports it too; delete it once that extension is gone as well. This restores nothing from the `.bak` files:
+1. Remove twelve of the fourteen files. Keep `lib/question-form.ts` and `lib/question-typed.ts`, because `rbf-question-form` needs them too; delete them once that extension is gone as well. This restores nothing from the `.bak` files:
    ```bash
    EXT=~/.pi/agent/extensions
-   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
+   for f in rbf-agy.ts lib/agy-native.ts lib/agy-acp.ts lib/agy-acp-session.ts lib/agy-acp-approval.ts lib/agy-history.ts lib/agy-recovery.ts lib/agy-wire-log.ts lib/agy-settings.ts lib/agy-subagents.ts lib/agy-question.ts lib/agy-acp-question.ts; do command rm -f "$EXT/$f"; done
    ```
 2. Fully restart Pi. Your saved messages stay readable. This puts Pi back to having no AGY provider, so nothing can send a message into a chat that started on ACP.
 

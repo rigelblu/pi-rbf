@@ -77,3 +77,43 @@ export function typedField(question: TypedQuestion): { phrase: string; check(tex
 		},
 	};
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// An answer from a page or another program
+
+/** One question's answer: the options picked, counted from 1, and the words beside them. */
+export type Given = { readonly picks: readonly number[]; readonly text: string };
+export type Askable = {
+	readonly kind: "one" | "many" | "yesno" | "text" | "number";
+	readonly options: readonly unknown[];
+	readonly writeIn: boolean;
+	readonly fits: { readonly format?: TextFormat; readonly minLength?: number; readonly maxLength?: number; readonly integer?: boolean; readonly minimum?: number; readonly maximum?: number };
+};
+
+const typedOf = ({ kind, fits: { integer = false, minimum, maximum, ...text } }: Askable): TypedQuestion =>
+	kind === "number" ? { kind, integer, ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) } : { kind: "text", ...text };
+
+/** What a text or number question takes, in words. Empty for one that takes anything, and for a choice. */
+export const saysOf = (question: Askable): string => (question.kind === "text" || question.kind === "number" ? typedField(typedOf(question)).phrase : "");
+
+/** Tom's words when he wants AGY to check its pick first. They go out as a written answer: AGY's own program answers a refused question, and its model never reads why. */
+export const CHECK_FIRST = "I haven't picked yet. First run the convo-is-very-best skill on your recommendation, then ask me this again.";
+/** The instruction with his own words under it. */
+export const checkWords = (words: string): string => (words.trim() === "" ? CHECK_FIRST : `${CHECK_FIRST}\n\n${words.trim()}`);
+
+const tooLong = (words: string) => new TextEncoder().encode(JSON.stringify(words)).length > AGY_FIELD_MAX_BYTES;
+export const checkFits = (words: string): boolean => !tooLong(checkWords(words));
+
+/** Why AGY can't get this answer: there is none yet, its words are too long, or it doesn't fit the question. `undefined` when it can. */
+export function misfit(question: Askable, { picks, text }: Given): "none" | "long" | "wrong" | undefined {
+	const words = text.trim();
+	if (tooLong(words)) return "long";
+	if (new Set(picks).size !== picks.length || picks.some((pick) => !Number.isInteger(pick) || pick < 1 || pick > question.options.length)) return "wrong";
+	if (question.kind === "text" || question.kind === "number") {
+		if (picks.length > 0) return "wrong";
+		return words === "" ? "none" : typedField(typedOf(question)).check(words) ? undefined : "wrong";
+	}
+	if (words !== "" && !question.writeIn) return "wrong";
+	if (picks.length > 1 && question.kind !== "many") return "wrong";
+	return picks.length === 0 && words === "" ? "none" : undefined;
+}

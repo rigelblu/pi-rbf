@@ -1,5 +1,6 @@
-import { arr, editor, obj, oneOf, participant, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, editor, int, invalid, num, obj, oneOf, opt, participant, str } from "@earendil-works/pi-roam/v1";
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
+import { checkFits, misfit } from "./lib/question-typed.ts";
 import { messages } from "./messages.ts";
 import { agyPlugin } from "./plugin.ts";
 
@@ -23,7 +24,7 @@ export type StepState = "ran" | "failed" | "no" | "left" | "unknown";
 
 export type TurnState = "finished" | "stopped" | "unknown";
 export type OutcomeReason = "limit" | "declined" | "refused" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
-export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
+export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd" | "lateAnswer";
 export type RefusalReason =
 	| "signIn"
 	| "noStart"
@@ -65,5 +66,53 @@ export const Approval = agyPlugin.request("approval", {
 	// Roam's Inbox leaves this out, so the card's own title is in its description.
 	title: messages.message("card"),
 	describe: ({ kind, what, more }) => [messages.in(undefined)(kind), what, ...more].join("\n"),
+	waiting: "Waiting for you",
+});
+
+/** The most Roam allows. A question waits for Tom, and ends with AGY's turn. */
+const QUESTION_MS = 90 * 24 * 60 * 60_000;
+/**
+ * AGY's question. Roam's own `Question` takes only one of its choices, so words beside a pick can't go through it.
+ * Roam keeps the first shape it saw for a version: a changed one needs a new version and a migration.
+ */
+export const AgyQuestion = agyPlugin.request("question", {
+	version: 1,
+	input: obj({
+		/** What AGY says above its questions. Empty when it only counts them. */
+		message: str(),
+		/** Whether "check it first" may be offered. */
+		check: bool(),
+		questions: arr(
+			obj({
+				/** The question, then its longer description if it has one. */
+				text: arr(str()),
+				kind: oneOf("one", "many", "yesno", "text", "number"),
+				/** `gain` and `cost` are empty when AGY gave none, as in every real option seen so far. */
+				options: arr(obj({ name: str(), gain: str(), cost: str(), recommended: bool() })),
+				writeIn: bool(),
+				/** What a text or a number has to be, in words. */
+				says: str(),
+				fits: obj({ format: opt(oneOf("email", "uri", "date", "date-time")), minLength: opt(int()), maxLength: opt(int()), integer: opt(bool()), minimum: opt(num()), maximum: opt(num()) }),
+			}),
+		),
+	}),
+	/** One entry for each question. `picks` count from 1. `check`: only the first entry's words count. */
+	answer: obj({ how: oneOf("answer", "check"), answers: arr(obj({ picks: arr(int()), text: str() })) }),
+	answeredBy: { atLeast: participant },
+	raisedBy: "agents",
+	workerRaise: true,
+	// The step waits for the answer itself. A notice would start a run of its own.
+	notice: false,
+	lasts: QUESTION_MS,
+	title: messages.message("card"),
+	describe: ({ questions }) => {
+		const [first, ...more] = questions;
+		return [first?.text[0] ?? "", ...(more.length === 0 ? [] : [messages.in(undefined)("andMore", more.length)])].join(" ");
+	},
+	// Before Roam saves it, so the question stays open for an answer that fits, from the page or from any other program.
+	validateAnswer: ({ check, questions }, { how, answers }) => {
+		const fits = how === "check" ? check && checkFits(answers[0]?.text ?? "") : answers.length === questions.length && questions.every((question, i) => misfit(question, answers[i]!) === undefined);
+		if (!fits) throw invalid("args", "rbf.agy: the answer doesn't fit AGY's question", { message: messages.message("misfit") });
+	},
 	waiting: "Waiting for you",
 });

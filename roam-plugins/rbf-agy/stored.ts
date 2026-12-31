@@ -192,7 +192,7 @@ export class Stored {
 	}
 
 	/** A turn's line goes under its answer, so it waits for the end of Roam's run. */
-	owe(turn: string, reason: OutcomeReason | null): void {
+	owe(turn: string, reason: OutcomeReason | "lateAnswer" | null): void {
 		if (reason === null || reason === "refused") return;
 		if (this.#said.has(`${turn} ${reason}`)) return;
 		this.#said.add(`${turn} ${reason}`);

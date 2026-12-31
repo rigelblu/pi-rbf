@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT, type Context, contribute, defineFacet, obj, opt, type PersonId, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, contribute, type Ctx, defineFacet, obj, opt, type PersonId, type PiRoamPrincipal, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
 	type Api,
@@ -22,17 +22,19 @@ import {
 import { defineTool, HarnessPlugins, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { type Answer, Chat, type Roam, Stopped } from "./chat.ts";
-import { AGY_API, AGY_TYPE, Agy, Approval, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
+import { AGY_API, AGY_TYPE, Agy, AgyQuestion, Approval, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
-import { type Card, type CardAnswer, CUT_OFF, STEP_ID } from "./turn.ts";
+import { type Card, type Cards, CUT_OFF, type Settled, STEP_ID } from "./turn.ts";
 
 const TURN_MARK = "rbfAgyRequest";
 
-const ANSWERS: Record<string, CardAnswer> = { resolved: "yes", declined: "no", expired: "late" };
+/** The requests of a step. Roam keeps them when the worker dies, and the next one closes them. */
+const CARDS: readonly string[] = [Approval.name, AgyQuestion.name];
 
 type Desk = {
 	raise(card: Card, to: string, call: { readonly conversationId: ConversationId; readonly callId: string; readonly taskId: TaskId }): Promise<RequestId>;
-	withdraw(request: RequestId): Promise<void>;
+	withdraw: Cards["withdraw"];
+	close: Cards["close"];
 	withdrawOld: Roam["withdrawOld"];
 };
 
@@ -52,9 +54,10 @@ const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 				raise: (card, to) => desk.raise(card, to, api),
 				answer: async (request) => {
 					const settled = await api.readSignal(RequestSettled, request, context);
-					return settled?.kind === "value" ? (ANSWERS[settled.value.status] ?? "closed") : undefined;
+					return settled?.kind === "value" ? (settled.value as Settled) : undefined;
 				},
 				withdraw: desk.withdraw,
+				close: desk.close,
 			});
 			let end = shown;
 			if (end === undefined && api.callId.startsWith(STEP_ID)) {
@@ -78,19 +81,27 @@ export default defineFacet((host, self) => {
 		return chats.get(id);
 	};
 	const failed = (error: unknown) => reportError("rbf.agy: withdrawing a request", error, BACKGROUND_CONTEXT);
+	const requests = async (ctx: Ctx<PiRoamPrincipal>) => await ctx.get(SessionRequests, { session: session! });
 	const desk: Desk = {
 		// Not Roam's `raiseAsAgents`: a Stop would cut it off, and leave a card nobody withdraws.
-		raise: async ({ kind, what, more, why }, to, { conversationId, callId, taskId }) => {
+		raise: async ({ type, input, why }, to, { conversationId, callId, taskId }) => {
 			await desk.withdrawOld();
 			const origin = { conversation: String(conversationId), toolCall: callId };
-			const request = { type: Approval.name, input: { kind, what, more }, why, to: [to as PersonId], origin, invocation: String(taskId) };
+			const request = { type, input, why, to: [to as PersonId], origin, invocation: String(taskId) };
 			return roam!.asWorker(async (ctx) => (await (await ctx.get(SessionRequestWrites, { session: session! })).raise(request, ctx)).request);
 		},
 		withdraw: (request) => roam!.asWorker(async (ctx) => void (await (await ctx.get(SessionRequestWrites, { session: session! })).withdraw({ request }, ctx))).catch(failed),
+		close: async (request) => {
+			const answered = () => roam!.asWorker(async (ctx) => (await (await requests(ctx)).read({ request }, ctx)).status);
+			const before = await answered();
+			if (before !== "open") return before === "resolved";
+			await desk.withdraw(request);
+			return (await answered()) === "resolved";
+		},
 		withdrawOld: () =>
 			(old ??= roam!
-				.asWorker(async (ctx) => (await (await ctx.get(SessionRequests, { session: session! })).page({ closed: false, limit: 100 }, ctx)).rows)
-				.then((rows) => Promise.all(rows.filter(({ type, raisedAt }) => type === Approval.name && raisedAt < began).map(({ request }) => desk.withdraw(request))))
+				.asWorker(async (ctx) => (await (await requests(ctx)).page({ closed: false, limit: 100 }, ctx)).rows)
+				.then((rows) => Promise.all(rows.filter(({ type, raisedAt }) => CARDS.includes(type) && raisedAt < began).map(({ request }) => desk.withdraw(request))))
 				.then(
 					() => {},
 					(error: unknown) => {

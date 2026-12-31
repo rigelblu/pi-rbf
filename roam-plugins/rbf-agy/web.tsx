@@ -2,10 +2,12 @@ import { Button, CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Tick
 import { defineFacet, type MessageData, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	BuildIcon,
+	ChatBubbleIcon,
 	EditIcon,
 	ErrorLine,
 	ExpandLessIcon,
 	ExpandMoreIcon,
+	type RequestFormProps,
 	requestForm,
 	RowList,
 	TerminalIcon,
@@ -18,8 +20,9 @@ import {
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CardCall, entryRenderer, type ItemCall, type Label, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Component, type ComponentType, type ReactNode, useRef, useState } from "react";
-import { Agy, Approval, LineEntry, RefusedEntry, STEP_TOOL, type StepState, WakeEntry } from "./contract.ts";
+import { Agy, AgyQuestion, Approval, LineEntry, RefusedEntry, STEP_TOOL, type StepState, WakeEntry } from "./contract.ts";
 import { line, messages, refusal } from "./messages.ts";
+import { type QuestionAnswer, QuestionForm, type QuestionInput, type QuestionWords } from "./question-form.tsx";
 import styles from "./web.module.css";
 
 const SETTINGS_READ = ["info", "models", "modelsRefreshedAt"] as const;
@@ -74,27 +77,27 @@ const safe =
 		</Safe>
 	);
 
-type What = { readonly kind: "command" | "edit" | "tool"; readonly whole: string; readonly short: string };
+type What = { readonly kind: "command" | "edit" | "question" | "tool"; readonly whole: string; readonly short: string };
 
 /** What a stored step did. Its fields may be missing: another version of the plugin may have stored it. */
 function whatOf({ args }: CardCall): What | undefined {
 	const { command, file, kind, title } = args.kind === "object" ? args.value : {};
 	if (typeof command === "string") return { kind: "command", whole: command, short: command };
 	if (kind === "edit" && typeof file === "string") return { kind: "edit", whole: file, short: file.split("/").findLast((part) => part !== "") ?? file };
-	return typeof title === "string" ? { kind: "tool", whole: title, short: title } : undefined;
+	return typeof title === "string" ? { kind: kind === "question" ? "question" : "tool", whole: title, short: title } : undefined;
 }
 
 /** For a step without a row of its own yet: Roam draws it, and an error here would take the whole chat away. */
-function label(call: CardCall, verbs: { readonly [kind in What["kind"]]?: "running" | "editing" } = {}): Label {
+function label(call: CardCall, verbs: { readonly [kind in What["kind"]]?: "running" | "editing" | "asking" } = {}): Label {
 	const { kind, short } = whatOf(call) ?? { kind: "tool", short: STEP_TOOL };
 	const verb = verbs[kind];
-	return { kind, verb: verb === undefined ? messages.message("itself", short) : messages.message(verb), object: short };
+	return { kind: kind === "question" ? "tool" : kind, verb: verb === undefined ? messages.message("itself", short) : messages.message(verb), object: short };
 }
 
-const ICONS = { command: TerminalIcon, edit: EditIcon, tool: BuildIcon };
-const RAN = { command: "ran", edit: "edited", tool: undefined } as const;
-const STARTED = { command: "started", edit: "startedEditing", tool: "started" } as const;
-const VERBS = { ran: RAN, failed: RAN, no: { command: "didntRun", edit: "didntEdit", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
+const ICONS = { command: TerminalIcon, edit: EditIcon, question: ChatBubbleIcon, tool: BuildIcon };
+const RAN = { command: "ran", edit: "edited", question: "asked", tool: undefined } as const;
+const STARTED = { command: "started", edit: "startedEditing", question: "asked", tool: "started" } as const;
+const VERBS = { ran: RAN, failed: RAN, no: { command: "didntRun", edit: "didntEdit", question: "asked", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
 
 const SHOWN_LINES = 12;
 
@@ -185,6 +188,14 @@ function Asked({ input: { kind, what, more } }: { readonly input: Static<typeof 
 	);
 }
 
+/** AGY's question, in Roam's own look. The words are the plugin's, so the form can serve other agents too. */
+function AskedForm(props: RequestFormProps<QuestionInput, QuestionAnswer>) {
+	const { t } = useMessages(messages);
+	const plain = ["send", "checkFirst", "checkFirstHint", "askInChat", "recommended", "ownAnswer", "noteOrOwn", "note", "own", "yourAnswer", "tryAgainAny", "tooLong", "notSaved", "meanwhile", "checked"] as const;
+	const words = { ...Object.fromEntries(plain.map((name) => [name, t(name)])), yourAnswerThat: (fits: string) => t("yourAnswerThat", fits), tryAgain: (fits: string) => t("tryAgain", fits) } as QuestionWords;
+	return <QuestionForm {...props} words={words} />;
+}
+
 type Words = { readonly words: MessageData };
 const Quiet = ({ words }: Words) => <Text className={styles.quiet}>{useMessageText()(words)}</Text>;
 
@@ -207,8 +218,9 @@ export default defineFacet((_host, self) => {
 	entryRenderer(self, WakeEntry, safe(() => <Quiet words={messages.message("wake")} />, () => ["AGY"]));
 	entryRenderer(self, RefusedEntry, safe(({ entry }) => <Refused words={refusal(entry.data)} />, ({ entry }) => ["AGY", entry.data?.reason]));
 	requestForm(self, Approval, undefined, { icon: TerminalIcon, description: safe(Asked, ({ input }) => [Approval.describeInput(input)]) });
+	requestForm(self, AgyQuestion, safe(AskedForm, ({ input }) => input.questions.flatMap(({ text, options }) => [text[0], ...options.map(({ name }, i) => `${i + 1}. ${name}`)])), { icon: ChatBubbleIcon, keepDraft: true });
 	toolCard(self, STEP_TOOL, {
-		running: (call) => label(call, { command: "running", edit: "editing" }),
+		running: (call) => label(call, { command: "running", edit: "editing", question: "asking" }),
 		describe: (call) => label(call),
 		input: () => null,
 		standalone: true,
