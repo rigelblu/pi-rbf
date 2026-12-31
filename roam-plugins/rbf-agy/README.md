@@ -8,6 +8,7 @@ This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. 
 
 - You see each command AGY runs, with its output
 - When AGY asks before it runs something, you answer in the chat or in the Inbox
+- When AGY asks you a question, you pick an option or write your own answer, in the chat or in the Inbox, and AGY carries on with it
 - Only your own messages go to AGY. A picture, a command like `/goal`, and other people's messages are refused, and the chat says why
 - A file you name with `@` goes to AGY as its path, as in Pi. AGY opens it itself
 
@@ -42,6 +43,15 @@ AGY decides this itself, from `toolPermission` in `~/.gemini/antigravity-cli/set
 
 - `request-review`: AGY asks, and you get a card with **Decline** and **Allow**
 - `always-proceed`: AGY runs everything without asking, and you never get a card
+
+## 🟠⋯ Answer AGY's questions
+
+The question shows as a card. Pick an option, add a note if you like, and press **Send**. For an answer of your own, write it in the field. AGY gets both, and goes on in the same turn.
+
+- **Check it first:** AGY runs `/convo-is-very-best` on its own pick, then asks you again. What you've written goes along. It isn't there for a question AGY gives no field, such as a yes or no
+- **Ask me in the chat:** AGY lists the question as text and ends its turn. Your next message answers it. It's off while there are words in the field, because they'd be lost
+- **A question waits** until you answer it, or AGY's turn ends. A message you send meanwhile waits too
+- **A question Roam can't show** (a rule it can't check, such as a pattern, or a 9th question at once) goes to the chat
 
 ## 🟠⋯ When it fails
 
@@ -91,6 +101,6 @@ bash roam-plugins/rbf-agy/test.sh types              # the typecheck
 The tests need Pi Roam in `/Applications`, this repo's packages (`bun install`), and Playwright's headless Chromium (`npx playwright install chromium-headless-shell`). They start a Roam of their own in a throwaway home folder, with a scripted AGY, so they never touch your sessions and never send the real AGY a message.
 
 - After the tests pass on a new Roam or AGY, change `TESTED_ROAM` or `TESTED_AGY` in `install.sh`, and the versions above
-- Three files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts` and `agy-native.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
+- Five files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts` and `question-typed.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
 - `lib/agy-wire-log.ts` here is the plugin's own. It replaces Pi's file of the same name, which needs Pi
 - Roam's sessions store the names and fields in `contract.ts`. Changing one leaves older sessions with parts the plugin can't read

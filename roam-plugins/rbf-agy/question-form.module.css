@@ -1,0 +1,55 @@
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.words {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.quiet {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.option {
+	overflow-wrap: anywhere;
+}
+
+.mine {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.rest {
+	color: var(--semantic-color-text-secondary);
+}
+
+.why {
+	display: block;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.error {
+	margin: 0;
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+/* The quietest of the three, away from the two that answer. */
+.first {
+	margin-inline-end: auto;
+}

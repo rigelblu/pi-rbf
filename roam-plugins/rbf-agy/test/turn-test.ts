@@ -85,11 +85,12 @@ it("5 order: text AGY wrote before a step stays above it, while the step runs an
 	assert.equal(s.got().length, 1);
 });
 
-it("9 question: AGY hears that Roam can't show it, asks in text, and gets the next message", async () => {
+it("9 question: Tom sends it to the chat, and his next message answers it", async () => {
 	const s = await roam.session();
 	await s.send("[question-fallback]");
+	await s.answer((await s.card()).request, false);
 	await s.ends();
-	assert.match(JSON.stringify(s.log()), /Roam could not show the question/);
+	assert.match(JSON.stringify(s.log()), /The user closed the question without answering/);
 	assert.match((await s.rows()).at(-1)!, /Which colour do you want\?\n\n1\. \(Recommended\) Blue/);
 	await s.send("blue");
 	await s.ends(2);

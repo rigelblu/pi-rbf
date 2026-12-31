@@ -1,8 +1,9 @@
 // One AGY turn: what AGY says and does, in the order Roam shows it, and AGY's questions to Tom.
 import { type RequestId, type Static, uuidv7 } from "@earendil-works/pi-roam/v1";
-import type { Approval, OutcomeReason, StepState, TurnState } from "./contract.ts";
+import { AgyQuestion, Approval, type OutcomeReason, type StepState, type TurnState } from "./contract.ts";
 import { ACP_DEFINITE_STOP_REASONS, type AcpOwner, type AcpPromptResult, type AcpToolUpdate } from "./lib/agy-acp-session.ts";
 import { inertText, type ParsedPermissionRequest, parameterLine } from "./lib/agy-native.ts";
+import { type AgyQuestionForm, askedOf, canCheck, checkContent, cleanText, givenContent, givenLines } from "./lib/agy-question.ts";
 import type { Owner, Waiting } from "./waiting.ts";
 
 const OUTPUT_BYTES = 64 * 1024;
@@ -17,22 +18,33 @@ const NOT_RUN = {
 	unreadable: "AGY sent a request Roam can't show safely, so it was rejected.",
 };
 const NOT_CHANGED = "You said no. AGY didn't change it.";
+const NOT_PICKED = { chat: "You moved this question to the chat.", check: "You asked AGY to check its pick first." };
+export const LATE: StepEnd = { state: "unknown", output: "AGY's turn ended before it got your answer." };
+export const NOT_SHOWN: StepEnd = { state: "no", output: "Roam couldn't show this question, so AGY asked it in the chat." };
+export const NOT_ANSWERED: StepEnd = { state: "unknown", output: "Not answered. AGY's turn ended." };
+/** The call AGY makes first when it has a question. The question comes after it, with the same id. */
+const ASK_QUESTION = "ask_question";
 
 /** Tom, his pick of another provider's model, or something that went wrong in Roam. */
 export type StoppedBy = "stop" | "switched" | "restarted";
 export type StepCall = { name: string; kind: string; title: string; command?: string; file?: string };
 export type StepEnd = { readonly state: StepState; readonly output: string };
-type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
+export type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
 type Shown = { readonly text: string } | { readonly thinking: string } | { readonly step: Step } | { readonly over: true };
 
-export type Card = Static<typeof Approval.input> & { readonly why: string };
+/** What Roam shows Tom, as one of the plugin's request types. */
+export type Card = ({ readonly type: typeof Approval.name; readonly input: Static<typeof Approval.input> } | { readonly type: typeof AgyQuestion.name; readonly input: Static<typeof AgyQuestion.input> }) & { readonly why: string };
+/** How Roam says a request ended. `result` is Tom's answer. */
+export type Settled = { readonly status: "resolved" | "declined" | "expired" | "closed"; readonly result?: unknown };
 /** `closed`: nobody can answer it anymore. */
-export type CardAnswer = "yes" | "closed" | keyof typeof NOT_RUN;
+export type CardAnswer = "yes" | "closed" | keyof typeof NOT_RUN | "answered" | keyof typeof NOT_PICKED;
 /** Roam's requests to a person, for the step whose call it's running. */
 export type Cards = {
 	raise(card: Card, to: string): Promise<RequestId>;
-	answer(request: RequestId): Promise<CardAnswer | undefined>;
+	answer(request: RequestId): Promise<Settled | undefined>;
 	withdraw(request: RequestId): Promise<void>;
+	/** Closes a card, and says whether Tom had answered it by then. */
+	close(request: RequestId): Promise<boolean>;
 };
 
 /** AGY waiting for permission. It gets the first answer, and no other. */
@@ -44,10 +56,52 @@ export class Ask {
 		readonly reply: (answer: CardAnswer) => void,
 	) {}
 
+	/** What Tom's answer on the card means. */
+	read({ status }: Settled): CardAnswer {
+		return ({ resolved: "yes", declined: "no", expired: "late", closed: "closed" } as const)[status];
+	}
+
+	/** How the step ends on that answer. `undefined`: AGY says how. */
+	endOn(answer: CardAnswer, { kind, file }: StepCall): StepEnd | undefined {
+		if (!(answer in NOT_RUN)) return undefined;
+		return { state: "no", output: answer === "no" && kind === "edit" && file !== undefined ? NOT_CHANGED : NOT_RUN[answer as keyof typeof NOT_RUN] };
+	}
+
 	settle(answer: CardAnswer) {
 		if (this.answered !== undefined) return;
 		this.answered = answer;
 		this.reply(answer);
+	}
+}
+
+/** AGY's question. Its answer goes back as the content AGY's form asks for. */
+export class Question extends Ask {
+	/** What AGY gets, once Tom has answered. */
+	content: Record<string, unknown> | undefined;
+	#lines = "";
+
+	constructor(
+		readonly form: AgyQuestionForm,
+		reply: (answer: CardAnswer, content: Record<string, unknown> | undefined) => void,
+	) {
+		super({ type: AgyQuestion.name, input: { message: form.message ?? "", check: canCheck(form), questions: askedOf(form) } as Static<typeof AgyQuestion.input>, why: "" }, (answer) => reply(answer, this.content));
+	}
+
+	override read({ status, result }: Settled): CardAnswer {
+		if (status === "closed") return "closed";
+		if (status !== "resolved") return "chat";
+		const { how, answers } = result as Static<typeof AgyQuestion.answer>;
+		this.content = how === "check" ? checkContent(this.form, answers[0]?.text ?? "") : givenContent(this.form, answers);
+		// Roam has checked it already. Sending AGY a value it didn't offer would be worse than asking again.
+		if (this.content === undefined) return "chat";
+		if (how === "check") return "check";
+		this.#lines = givenLines(this.form, answers);
+		return "answered";
+	}
+
+	override endOn(answer: CardAnswer): StepEnd | undefined {
+		if (answer === "answered") return { state: "ran", output: this.#lines };
+		return answer === "unreadable" ? NOT_SHOWN : { state: "no", output: NOT_PICKED[answer === "check" ? "check" : "chat"] };
 	}
 }
 
@@ -88,6 +142,10 @@ export class Turn {
 		return [...this.asks].some(({ answered }) => answered === undefined);
 	}
 
+	get questions(): number {
+		return [...this.asks].filter((ask) => ask instanceof Question && ask.answered === undefined).length;
+	}
+
 	add(agyId: string, call: StepCall): Step {
 		const step = { id: `${STEP_ID}${uuidv7()}`, agyId, call };
 		this.steps.set(agyId, step);
@@ -113,9 +171,8 @@ export class Turn {
 	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. */
 	settle(step: Step, answer: CardAnswer) {
 		step.ask!.settle(answer);
-		if (!(answer in NOT_RUN)) return;
-		const edit = answer === "no" && step.call.kind === "edit" && step.call.file !== undefined;
-		this.end(step, { state: "no", output: edit ? NOT_CHANGED : NOT_RUN[answer as keyof typeof NOT_RUN] });
+		const end = answer === "closed" ? undefined : step.ask!.endOn(answer, step.call);
+		if (end !== undefined) this.end(step, end);
 	}
 
 	async next(signal: AbortSignal | undefined): Promise<Shown | undefined> {
@@ -152,8 +209,15 @@ export function endOf({ stopReason, unconfirmed, diverged }: AcpPromptResult, wh
 	return ["finished", stopReason === "refusal" ? "declined" : "limit"];
 }
 
+/** The call a question shows under, whether AGY made one or not. */
+export const askCall = (question: string): StepCall => ({ name: ASK_QUESTION, kind: "question", title: cleanText(question).slice(0, 2_000) || ASK_QUESTION });
+
 export function callOf({ name, kind, title, rawInput }: Partial<AcpToolUpdate>): StepCall {
-	const { CommandLine: command, TargetFile: file } = rawInput ?? {};
+	const { CommandLine: command, TargetFile: file, questions } = rawInput ?? {};
+	if (name === ASK_QUESTION) {
+		const first = Array.isArray(questions) ? (questions[0] as { question?: unknown } | undefined)?.question : undefined;
+		return askCall(typeof first === "string" ? first : "");
+	}
 	return {
 		name: (name ?? "tool").slice(0, 200),
 		kind: (kind ?? "other").slice(0, 40),
@@ -165,13 +229,15 @@ export function callOf({ name, kind, title, rawInput }: Partial<AcpToolUpdate>):
 
 const oneRow = (words: string) => inertText(words).replaceAll("\n", "\\n");
 
+const approval = (input: Static<typeof Approval.input>, why = ""): Card => ({ type: Approval.name, input, why });
+
 /** AGY's words with every hidden character spelled out. */
 export function cardOf({ kind, title, command, bypassSandbox, cwd, details, parameters }: ParsedPermissionRequest): Card {
 	const file = kind === "edit" ? parameters.find(([name, value]) => name === "TargetFile" && typeof value === "string" && value !== "") : undefined;
 	if (command !== undefined)
-		return { kind: bypassSandbox ? "askOutside" : "askCommand", what: inertText(command), more: details === "" ? [] : inertText(details).split("\n"), why: `in ${oneRow(cwd)}` };
+		return approval({ kind: bypassSandbox ? "askOutside" : "askCommand", what: inertText(command), more: details === "" ? [] : inertText(details).split("\n") }, `in ${oneRow(cwd)}`);
 	const more = parameters.filter((each) => each !== file).map(([name, value]) => inertText(parameterLine(name, value)));
-	return file === undefined ? { kind: "askOther", what: oneRow(title), more, why: "" } : { kind: "askFile", what: oneRow(file[1] as string), more, why: "" };
+	return approval(file === undefined ? { kind: "askOther", what: oneRow(title), more } : { kind: "askFile", what: oneRow(file[1] as string), more });
 }
 
 /** The end of a long output, because that's where a command says what went wrong. */

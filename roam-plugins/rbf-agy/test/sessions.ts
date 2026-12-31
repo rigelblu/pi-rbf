@@ -23,7 +23,8 @@ type Pick = { readonly provider: ProviderId; readonly model: string; readonly ef
 export const text = messages.in(undefined);
 /** One transparent pixel. */
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-export type PlayStep = readonly [string, ...(string | number)[]];
+export type Quiz = { readonly q: string; readonly options?: readonly string[]; readonly many?: boolean; readonly own?: false; readonly prop?: object };
+export type PlayStep = readonly [string, ...(string | number | readonly Quiz[])[]];
 export const play = (...steps: readonly PlayStep[]) => `[play] ${JSON.stringify(steps)}`;
 export const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -242,6 +243,15 @@ export class Session {
 			const card = withTicks(await ctx.get(Request, { request }), "respond")!;
 			await (allow ? card.answer({ answer: {} }, ctx) : card.decline({}, ctx));
 		});
+	/** Answers AGY's question straight at the request, as the page or any other program does. */
+	pickIn = (request: RequestId, answers: readonly { readonly picks?: readonly number[]; readonly text?: string }[], how: "answer" | "check" = "answer", who = this.roam.me) =>
+		this.roam.as(who, async (ctx) => void (await withTicks(await ctx.get(Request, { request }), "respond")!.answer({ answer: { how, answers: answers.map(({ picks = [], text = "" }) => ({ picks: [...picks], text })) } }, ctx)));
+	/** What AGY heard on its questions, in order: the content of an answer, or the words of a refusal. */
+	heard = () =>
+		this.#log().flatMap((row) => {
+			const reply = row.elicitationReply as { action?: string; content?: unknown; error?: { message: string } } | undefined;
+			return reply === undefined ? [] : [reply.error?.message ?? reply.content];
+		});
 	/** What AGY heard, in order: `allow`, `deny` or `cancelled`. */
 	replies = () =>
 		this.#log().flatMap((row) => {
@@ -289,7 +299,7 @@ export class Session {
 		await this.rests();
 	};
 
-	#log(): { permissionReply?: unknown; in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; id?: unknown; result?: unknown; error?: unknown } }[] {
+	#log(): { permissionReply?: unknown; elicitationReply?: unknown; in?: { method?: string; params?: Record<string, unknown>; id?: unknown; result?: unknown }; out?: { method?: string; id?: unknown; result?: unknown; error?: unknown } }[] {
 		const file = join(this.folder, "agy.jsonl");
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 	}

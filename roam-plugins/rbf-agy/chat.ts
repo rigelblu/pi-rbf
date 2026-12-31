@@ -4,13 +4,14 @@ import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harne
 import type { Api, ConversationId, EntryId, ExecutionEnv, Model } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ChatEntry, LineEntry, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
-import { AcpLostError, AcpRpcError } from "./lib/agy-acp.ts";
+import { AcpLostError, AcpReply, AcpRpcError } from "./lib/agy-acp.ts";
 import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
 import { parsePermissionRequest } from "./lib/agy-native.ts";
+import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./lib/agy-question.ts";
 import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
-import { Ask, type Cards, CUT_OFF, callOf, cardOf, endOf, LEFT, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
+import { Ask, askCall, type Cards, CUT_OFF, callOf, cardOf, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
@@ -127,10 +128,12 @@ export class Chat {
 				else movedOn ??= Date.now();
 				const left = movedOn !== undefined && Date.now() - movedOn > LET_GO_MS;
 				const cut = turn.state === "unknown" || step.ask?.answered === "closed";
+				if (cut) await this.#closeQuestion(turn, step, card, cards);
 				const end: StepEnd | undefined = step.end ?? (cut ? CUT_OFF : left ? LEFT : undefined);
 				if (end !== undefined || Date.now() - looked > LOOK_MS) {
 					looked = Date.now();
 					if (turn.abort.signal.aborted || (await this.#makesRoom(turn))) {
+						await this.#closeQuestion(turn, step, card, cards);
 						await turn.ended;
 						await this.#notSent(turn.placed.splice(0), "tooSoon", []);
 						if (this.#running.size > 0) await this.#leave(turn.why);
@@ -144,14 +147,15 @@ export class Chat {
 				}
 				if (waits) {
 					card ??= await cards.raise(step.ask!.card, turn.owner.id);
-					const answer = await cards.answer(card);
-					if (answer !== undefined) turn.settle(step, answer);
+					const settled = await cards.answer(card);
+					if (settled !== undefined) turn.settle(step, step.ask!.read(settled));
 				} else await this.#handOver(turn, [...turn.placed, ...(await this.#stored.waiting())], signal);
 				await sleep(POLL_MS);
 			}
 		} catch (error) {
 			if (signal?.aborted) {
 				await this.#stop(turn);
+				await this.#closeQuestion(turn, step, card, cards);
 				throw error;
 			}
 			reportError("rbf.agy: waiting for a step", error, BACKGROUND_CONTEXT);
@@ -159,8 +163,17 @@ export class Chat {
 			if (step.end === undefined) step.left = true;
 			return step.end ?? (turn.state === undefined ? LEFT : CUT_OFF);
 		} finally {
-			if (card !== undefined && (step.ask!.answered === "closed" || step.ask!.answered === "unreadable")) await cards.withdraw(card);
+			const { answered } = step.ask ?? {};
+			if (card !== undefined && (answered === "unreadable" || (answered === "closed" && !(step.ask instanceof Question)))) await cards.withdraw(card);
 		}
+	}
+
+	/** Closes the card of a question AGY no longer waits on. An answer that crossed the end of the turn is told as such, or Tom would think AGY has it. */
+	async #closeQuestion(turn: Turn, step: Step, card: RequestId | undefined, cards: Cards): Promise<void> {
+		if (card === undefined || step.end !== undefined || !(step.ask instanceof Question)) return;
+		const late = await cards.close(card);
+		if (late) this.#stored.owe(turn.id, "lateAnswer");
+		turn.end(step, late ? LATE : NOT_ANSWERED);
 	}
 
 	async #stop(turn: Turn): Promise<void> {
@@ -414,9 +427,7 @@ export class Chat {
 			...(signal === undefined ? {} : { signal }),
 			requests: {
 				permission: (params: unknown) => this.#permission(params, options.cwd),
-				question: () => {
-					throw new AcpRpcError(-32603, "Roam could not show the question");
-				},
+				question: (params: unknown) => this.#question(params),
 			},
 		};
 		const agy = await (known === undefined ? AcpOwner.open(options) : AcpOwner.resume({ ...options, acpSessionId: known.session }));
@@ -458,6 +469,30 @@ export class Chat {
 			});
 			turn.asks.add(step.ask);
 			if (!asked.valid) turn.settle(step, "unreadable");
+		});
+	}
+
+	/** Leaves AGY's question with its step. A refused one AGY lists in the chat, and its turn ends. */
+	#question(params: unknown): Promise<AcpReply> {
+		const turn = this.#turn;
+		const parsed = parseAgyQuestionForm(params);
+		const { toolCallId } = (params ?? {}) as { toolCallId?: unknown };
+		const id = typeof toolCallId === "string" ? toolCallId : "";
+		let step = turn?.steps.get(id);
+		if (turn === undefined || turn.state !== undefined || turn.abort.signal.aborted || !parsed.ok || turn.questions >= AGY_QUESTION_LIVE) {
+			// AGY has shown its call already, and sends no end for it.
+			if (step?.call.kind === "question" && step.ask === undefined) turn!.end(step, NOT_SHOWN);
+			throw new AcpRpcError(-32603, "Roam could not show the question");
+		}
+		if (step === undefined || step.end !== undefined || step.left || step.ask !== undefined) step = turn.add(id, askCall(parsed.form.questions[0]!.text[0]!));
+		return new Promise((done, failed) => {
+			step.ask = new Question(parsed.form, (answer, content) => {
+				log("answered", { turn: turn.id, answer });
+				if (content === undefined) failed(new AcpRpcError(-32603, answer === "chat" ? AGY_QUESTION_CLOSED : "Roam could not show the question"));
+				// AGY can go away with the answer on its way.
+				else done(new AcpReply({ action: "accept", content }, (delivered) => void (delivered || this.#stored.owe(turn.id, "lateAnswer"))));
+			});
+			turn.asks.add(step.ask);
 		});
 	}
 
