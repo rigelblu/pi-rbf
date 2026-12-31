@@ -96,3 +96,15 @@
 	max-inline-size: 100%;
 	overflow-wrap: anywhere;
 }
+
+.subagents {
+	align-self: flex-start;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	border-radius: var(--semantic-dimension-radius-small);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.names {
+	color: var(--semantic-color-text-secondary);
+}

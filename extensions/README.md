@@ -854,7 +854,7 @@ The implementation consists of fifteen files:
 - `extensions/lib/agy-subagents.ts` — the subagent list in Pi: its text, and the footer label's mouse pointer
 - `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
 
-Pi Roam's AGY plugin runs copies of five of them: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts` and `question-typed.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
+Pi Roam's AGY plugin runs copies of six of them: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
 
 ## 🟠⋯ Capabilities & Behavior
 

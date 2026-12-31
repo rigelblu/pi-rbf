@@ -1,6 +1,8 @@
 import { BACKGROUND_CONTEXT, type Context, contribute, type Ctx, defineFacet, obj, opt, type PersonId, type PiRoamPrincipal, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
+	admitBySessionAccess,
 	type Api,
 	type AssistantMessage,
 	CompactionTask,
@@ -22,7 +24,7 @@ import {
 import { defineTool, HarnessPlugins, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { type Answer, Chat, type Roam, Stopped } from "./chat.ts";
-import { AGY_API, AGY_TYPE, Agy, AgyQuestion, Approval, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
+import { AGY_API, AGY_TYPE, Agy, AgyNow, AgyQuestion, Approval, type Now, NowRows, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
 import { type Card, type Cards, CUT_OFF, type Settled, STEP_ID } from "./turn.ts";
 
@@ -46,7 +48,7 @@ const stepTool = (chats: Map<ConversationId, Chat>, desk: Desk) =>
 		// After a crash Roam runs the call again, and the row then says that the step was cut off.
 		replay: "safe",
 		description: "Shows a step AGY ran. Only AGY uses this. It runs nothing.",
-		parameters: obj({ name: str({ max: 200 }), kind: str({ max: 40 }), title: str({ max: 2_000 }), command: opt(str()), file: opt(str()) }),
+		parameters: obj({ name: str({ max: 200 }), kind: str({ max: 40 }), title: str({ max: 2_000 }), command: opt(str()), file: opt(str()), task: opt(str()) }),
 		// turn.ts cuts the output, and says how much is left out.
 		outputLimits: { maxBytes: 1024 * 1024, maxLines: 1_000_000 },
 		execute: async (_args, api, context) => {
@@ -116,6 +118,16 @@ export default defineFacet((host, self) => {
 				)),
 	};
 
+	host.serve(NowRows, { compose: (table) => table[0]?.value ?? [] });
+	host.serve(
+		AgyNow,
+		(_params, _principal, _admitted, object) => {
+			const rows = object.registry(NowRows);
+			return { chats: () => object.derive([rows], ([value]) => [...value]) };
+		},
+		{ admit: admitBySessionAccess(AgyNow) },
+	);
+
 	contribute(host, agyPlugin.id("turns"), (object) => {
 		const harness = object.registry(SessionHarness);
 		const held = object.registry(HeldThings);
@@ -124,11 +136,16 @@ export default defineFacet((host, self) => {
 		const busy = object.writable(0);
 		let closing = false;
 		object.contribute(WorkerBusy, busy);
+		const now = object.writable<readonly Now[]>([]);
+		object.contribute(NowRows, now);
 		roam = {
 			harness: () => harness.value,
 			asWorker: (run) => worker.root(run, BACKGROUND_CONTEXT),
 			busy: () => {
 				if (!closing) busy.set([...chats.values()].filter((chat) => chat.busy).length);
+			},
+			now: () => {
+				if (!closing) now.set([...chats].flatMap(([id, { subagents }]) => (subagents.length === 0 ? [] : [{ conversation: conversationKey(id), subagents }])));
 			},
 			withdrawOld: desk.withdrawOld,
 			machineName: ({ machine }) => {
@@ -139,7 +156,7 @@ export default defineFacet((host, self) => {
 		object.open(
 			async () => chats,
 			async () => {
-				// From here on, setting `busy` throws.
+				// From here on, setting `busy` or `now` throws.
 				closing = true;
 				await Promise.all([...chats.values()].map((chat) => chat.end()));
 			},

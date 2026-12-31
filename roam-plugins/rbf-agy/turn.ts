@@ -4,6 +4,7 @@ import { AgyQuestion, Approval, type OutcomeReason, type StepState, type TurnSta
 import { ACP_DEFINITE_STOP_REASONS, type AcpOwner, type AcpPromptResult, type AcpToolUpdate } from "./lib/agy-acp-session.ts";
 import { inertText, type ParsedPermissionRequest, parameterLine } from "./lib/agy-native.ts";
 import { type AgyQuestionForm, askedOf, canCheck, checkContent, cleanText, givenContent, givenLines } from "./lib/agy-question.ts";
+import { AGY_SUBAGENT_TOOL, subagentName, subagentTask } from "./lib/agy-subagent-rows.ts";
 import type { Owner, Waiting } from "./waiting.ts";
 
 const OUTPUT_BYTES = 64 * 1024;
@@ -28,7 +29,7 @@ const ASK_QUESTION = "ask_question";
 
 /** Tom, his pick of another provider's model, or something that went wrong in Roam. */
 export type StoppedBy = "stop" | "switched" | "restarted";
-export type StepCall = { name: string; kind: string; title: string; command?: string; file?: string };
+export type StepCall = { name: string; kind: string; title: string; command?: string; file?: string; /** What AGY gave a subagent to do. */ task?: string };
 export type StepEnd = { readonly state: StepState; readonly output: string };
 export type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
 type Shown = { readonly text: string } | { readonly thinking: string } | { readonly step: Step } | { readonly over: true };
@@ -227,6 +228,7 @@ export function callOf({ name, kind, title, rawInput }: Partial<AcpToolUpdate>):
 		const first = Array.isArray(questions) ? (questions[0] as { question?: unknown } | undefined)?.question : undefined;
 		return askCall(typeof first === "string" ? first : "");
 	}
+	if (name === AGY_SUBAGENT_TOOL) return { name, kind: "subagent", title: subagentName(rawInput), task: subagentTask(rawInput) };
 	return {
 		name: (name ?? "tool").slice(0, 200),
 		kind: (kind ?? "other").slice(0, 40),

@@ -14,7 +14,7 @@ import { makeThing, makeWorkspace, People, Things } from "@earendil-works/pi-roa
 import { AgentConversation, AgentKind, type SendPart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner as ownerOf, person, TEST_MODEL_PROVIDER, testModelProvider, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
-import { LineEntry, OutcomeEntry, RefusedEntry, SentEntry, STEP_TOOL, WakeEntry } from "../contract.ts";
+import { AgyNow, LineEntry, OutcomeEntry, RefusedEntry, SentEntry, STEP_TOOL, WakeEntry } from "../contract.ts";
 import { line, messages, refusal } from "../messages.ts";
 import { Box } from "./probe/contract.ts";
 import { addAgy, PLUGIN, REAL_LIST } from "./roam.ts";
@@ -54,8 +54,10 @@ export const heic = () => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from
 
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 export type Quiz = { readonly q: string; readonly options?: readonly string[]; readonly many?: boolean; readonly own?: false; readonly prop?: object };
-export type PlayStep = readonly [string, ...(string | number | readonly Quiz[])[]];
+export type PlayStep = readonly [string, ...(string | number | object | readonly Quiz[])[]];
 export const play = (...steps: readonly PlayStep[]) => `[play] ${JSON.stringify(steps)}`;
+/** AGY sends a subagent, as the real one does: it calls for it, and says 18 ms later that it's sent. */
+export const sends = (id: string, Role?: string, more: object = {}): PlayStep[] => [["sub", id, { Prompt: `Read the file, ${Role ?? id}.`, ...(Role === undefined ? {} : { Role, TypeName: "research" }), ...more }], ["wait", 18], ["done", id, ""]];
 export const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** Tries for 15 s, then fails with `what` and what it saw last. */
@@ -309,6 +311,14 @@ export class Session {
 		const { generation } = await this.#live();
 		return (generation?.message?.content ?? []).map((part) => ("text" in part ? part.text : "")).join("");
 	};
+
+	/** The names of AGY's subagents at work, as the page gets them: a list for each conversation that has any. */
+	now = (who = this.roam.me) =>
+		this.roam.as(who, async (ctx) => {
+			const { chats } = withTicks(await ctx.get(AgyNow, { session: this.id }), "read")!;
+			return (await until(chats, () => true, within("what AGY is doing", ctx))).map(({ subagents }) => [...subagents]);
+		});
+	counts = (...names: string[]) => eventually(`at work: ${names.join(", ") || "none"}`, this.now, (seen) => JSON.stringify(seen) === JSON.stringify(names.length === 0 ? [] : [names]));
 
 	/** The chat as Tom reads it, a row for each piece. */
 	rows = async () => (await this.entries()).flatMap(rowsOf);

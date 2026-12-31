@@ -10,6 +10,7 @@ This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. 
 - When AGY asks before it runs something, you answer in the chat or in the Inbox
 - When AGY asks you a question, you pick an option or write your own answer, in the chat or in the Inbox, and AGY carries on with it
 - Only your own messages go to AGY. A command like `/goal`, and other people's messages are refused, and the chat says why
+- When AGY hands work to subagents, you see how many are at work, and their names, above the text box
 - A picture you paste, drop, attach or name with `@` goes to AGY with your message
 - A file you name with `@` goes to AGY as its path, as in Pi. AGY opens it itself
 
@@ -62,6 +63,15 @@ AGY gets the picture and its path, so it can look at it and also use the file. I
 - **A picture that stays behind** is named in the chat, under your message, with the reason. AGY reads that it isn't attached, and still gets its path
 - **A large picture** is shrunk by Roam to 2000 pixels at most. AGY is told by how much, so it can map a position back to the file
 
+## 🟠⋯ See AGY's subagents
+
+`2 subagents running · File Reader, Version Checker` stands above the text box from the moment AGY sent them until its turn ends. Each one also has a row in the chat, `Sent subagent`. Open it to read what AGY gave it to do.
+
+- **AGY doesn't say when one is done.** So the row never says finished, and the count can still name one that is
+- **No count doesn't always mean none is at work.** When AGY went on by itself after its turn, the count goes after 3 quiet seconds
+- **`Didn't send subagent`:** you said no, or AGY couldn't. The row says which
+- **While the page has lost Roam,** there's no count
+
 ## 🟠⋯ When it fails
 
 - **Antigravity (harness) isn't in the list** → press the gear, then **Plugins**. Under *Plugins not loaded* it says why `rbf.agy` didn't load
@@ -110,6 +120,8 @@ bash roam-plugins/rbf-agy/test.sh types              # the typecheck
 The tests need Pi Roam in `/Applications`, this repo's packages (`bun install`), and Playwright's headless Chromium (`npx playwright install chromium-headless-shell`). They start a Roam of their own in a throwaway home folder, with a scripted AGY, so they never touch your sessions and never send the real AGY a message.
 
 - After the tests pass on a new Roam or AGY, change `TESTED_ROAM` or `TESTED_AGY` in `install.sh`, and the versions above
-- Five files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts` and `question-typed.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
+- The count leans on the order of Roam's own parts round the text box. When Roam moves them, it shows under the box, and `test.sh "47 subagent count"` fails
+- Before you change `TESTED_AGY`, send a real AGY a task with a subagent once, and look at the count and the row
+- Six files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
 - `lib/agy-wire-log.ts` here is the plugin's own. It replaces Pi's file of the same name, which needs Pi
 - Roam's sessions store the names and fields in `contract.ts`. Changing one leaves older sessions with parts the plugin can't read

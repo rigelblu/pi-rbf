@@ -8,6 +8,7 @@ import { AcpLostError, AcpReply, AcpRpcError } from "./lib/agy-acp.ts";
 import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
 import { parsePermissionRequest } from "./lib/agy-native.ts";
 import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./lib/agy-question.ts";
+import { AGY_SUBAGENT_TOOL, AgySubagents } from "./lib/agy-subagent-rows.ts";
 import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
@@ -32,6 +33,8 @@ export type Roam = {
 	machineName(location: Location): string | undefined;
 	/** Roam keeps the worker while any chat is busy. Call it when that may have changed. */
 	busy(): void;
+	/** Tells the pages which subagents are at work. Call it when that may have changed. */
+	now(): void;
 	/** Withdraws the cards a worker left open when it died. */
 	withdrawOld(): Promise<void>;
 };
@@ -63,12 +66,24 @@ export class Chat {
 	#agyMachine: string | undefined;
 	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
 	readonly #running = new Map<string, StepCall>();
+	/** The subagents AGY sent. One counts as at work until AGY's turn that sent it ends: AGY doesn't say when one is done. */
+	readonly #subagents = new AgySubagents();
+	/** What AGY said of a subagent when it called for one. Its next word on it, that it was sent, has no name in it. */
+	readonly #called = new Map<string, unknown>();
+	/** Hears AGY's own word on how its turn ended, while the plugin shows work AGY started by itself. */
+	#ownEnd: ((stopReason: string | undefined) => void) | undefined;
 
 	constructor(
 		readonly id: ConversationId,
 		readonly roam: Roam,
 	) {
 		this.#stored = new Stored(id, roam, (sent) => promptOf(sent, this.#agyMachine).lines);
+		this.#subagents.onChange(() => roam.now());
+	}
+
+	/** The names of the subagents at work. */
+	get subagents(): string[] {
+		return this.#subagents.workingNames();
 	}
 
 	get #live(): boolean {
@@ -269,6 +284,8 @@ export class Chat {
 		this.#running.clear();
 		const agy = this.#agy;
 		if (agy === undefined) return true;
+		this.#called.clear();
+		this.#subagents.turnEnded("unreported", agy);
 		const closing = agy.close();
 		this.roam.busy();
 		const outcome = await closing.catch((error: unknown) => reportError("rbf.agy: closing AGY", error, BACKGROUND_CONTEXT));
@@ -442,6 +459,10 @@ export class Chat {
 			if (error !== undefined) reportError("rbf.agy: showing AGY's own work", error, BACKGROUND_CONTEXT);
 			return this.#loseOwnWork(agy);
 		};
+		agy.setTurnEndListener((stopReason, turn) => {
+			this.#subagents.turnEnded("unreported", agy, turn);
+			this.#ownEnd?.(stopReason);
+		});
 		agy.setWakeListener(() => void this.#speaksUp(agy).catch(lost), () => void lost());
 		log(known === undefined ? "opened" : "resumed", { session: agy.acpSessionId, pid: agy.child.pid ?? null });
 		if (known === undefined) {
@@ -528,7 +549,16 @@ export class Chat {
 	#handlers = (turn: Turn): AcpPromptHandlers => ({
 		text: (delta) => turn.show({ text: delta }),
 		thought: (delta) => turn.show({ thinking: delta }),
-		tool: (update) => turn.tool(update),
+		tool: (update, agyTurn) => {
+			const id = update.toolCallId;
+			if (update.name === AGY_SUBAGENT_TOOL && update.rawInput !== undefined) this.#called.set(id, update.rawInput);
+			turn.tool(update);
+			const step = turn.steps.get(id);
+			if (step?.call.kind !== "subagent" || step.end === undefined) return;
+			// By the step's end: AGY calls a subagent Tom refused completed too.
+			if (step.end.state === "ran") this.#subagents.sent(id, this.#called.get(id), Date.now(), turn.agy, agyTurn);
+			this.#called.delete(id);
+		},
 	});
 
 	#prompt = (turn: Turn, going: readonly Waiting[]) => async (): Promise<AcpPromptResult> => {
@@ -542,14 +572,14 @@ export class Chat {
 
 	#attach = (turn: Turn) => async (): Promise<AcpPromptResult> => {
 		let stopReason = "end_turn";
-		turn.agy.setTurnEndListener((...[said]) => {
+		this.#ownEnd = (said) => {
 			stopReason = said ?? stopReason;
-		});
+		};
 		try {
 			const { ended, diverged } = await turn.agy.attachWake(this.#handlers(turn), { signal: turn.abort.signal, cancelGraceMs: STOP_GRACE_MS, busy: () => turn.asking });
 			return { stopReason: ended === "cancelled" ? "cancelled" : stopReason, diverged, usage: undefined, ...(ended === "released" ? { released: true } : {}) };
 		} finally {
-			turn.agy.setTurnEndListener(undefined);
+			this.#ownEnd = undefined;
 		}
 	};
 
@@ -584,6 +614,7 @@ export class Chat {
 		if (turn.state !== undefined) return;
 		turn.state = state;
 		turn.closeAsks();
+		this.#subagents.turnEnded("unreported", turn.agy);
 		if (state === "unknown") void this.#close();
 		// AGY ends its commands with a stopped turn.
 		if (state === "stopped") this.#running.clear();

@@ -1040,7 +1040,7 @@ module.exports = function run(cfg) {
 				case "exit-idle": { chunk("Hello"); nextCount(sid); end(); while (!fs.existsSync(cfg.release)) await sleep(10); process.exit(2); return; }
 				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
-				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
+				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["sub", id, {Role, TypeName, Prompt}] (a subagent; its "done" is the sending, 18 ms later on the real AGY, and names no tool), ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
 				// A message sent meanwhile joins, and is answered after the last step. `["until", file]` waits for a file in AGY's folder. `["refuse", ms]`: from here on AGY refuses such a message, after that long.
 				case "play": {
 					const st = steerTurn(turn, sid), calls = {};
@@ -1088,6 +1088,11 @@ module.exports = function run(cfg) {
 								return steerEnd(st);
 							}
 							call({ sessionUpdate: "tool_call_update", rawOutput: { output: "answered" } }, "completed");
+						}
+						else if (what === "sub") {
+							calls[a] = { kind: "other", title: "Run invoke_subagent" };
+							stepEnd(st);
+							call({ sessionUpdate: "tool_call", name: "invoke_subagent", rawInput: b }, "in_progress");
 						}
 						// ["burst", count]: that many one-choice questions at once.
 						else if (what === "burst") {
