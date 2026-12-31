@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.37.2 (2026-12-31)
+## 🟠⋯ Changed for End Users
+- 2026-12-31 - feat | open any page in your outie in Pi Roam without it sending something out unseen: a page loads its own files, Figma boards, Google Fonts, and an app of yours on this Mac, in a frame. Anything else from the web is kept from it, and a line at its bottom names the site for a few seconds: `Blocked: cdn.example.com`. To allow a site, add it to `FROM_WEB` in `roam-plugins/rbf-outie/pages.ts` and install again. It isn't a full lock against a script written to get around it: the plugin's README says how, and what that could send. To get it, run `bash roam-plugins/rbf-outie/install.sh` again and press **Apply** on Roam's **Plugins** page (#pi-83.3)
+
+---
+
 # 🔵⋯ v0.37.1 (2026-12-31)
 ## 🟠⋯ Fixed for Builders
 - 2026-12-31 - fix | run a Roam plugin's tests without losing the folder you run them from: when `test.sh` of `rbf-agy`, `rbf-outie` or `rbf-ymd` couldn't make its temp folder (`TMPDIR` gone, the disk away or full), it deleted the folder it was run from and stopped every program with that path in its command. It stops with an error now. Don't run these scripts from v0.34.0 to v0.37.0 with a `TMPDIR` that may be gone. The plugins themselves don't change, so there's nothing to install again (#pi-102)
