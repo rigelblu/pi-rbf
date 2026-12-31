@@ -1053,6 +1053,16 @@ module.exports = function run(cfg) {
 						else if (what === "end") { steerEnd(st, a); st.done = false; steer = st; }
 						else if (what === "refuse") st.onJoin = joinId => { setTimeout(() => error(joinId, -32602, "Invalid prompt: not now"), a ?? 0); return false; };
 						else if (what === "ask") { st.asking++; record({ permissionReply: await ask(`play-${a}`, "session/request_permission", { ...fixture.permissionParams, sessionId: sid, toolCall: { toolCallId: a, status: "pending", ...calls[a], ...b } }) }); st.asking--; }
+						// ["giveup", id, questions]: AGY asks the first one, doesn't wait, and ends its call itself. No real AGY was seen to do that yet.
+						else if (what === "giveup") {
+							const [{ q, options }] = b;
+							calls[a] = { name: "ask_question", kind: "other", title: q, rawInput: { questions: [{ question: q, options, is_multi_select: false }] } };
+							stepEnd(st);
+							call({ sessionUpdate: "tool_call" }, "in_progress"); call({ sessionUpdate: "tool_call_update" }, "pending");
+							ask(`quiz-${a}`, "elicitation/create", { sessionId: sid, toolCallId: a, mode: "form", message: "The agent has a question.", requestedSchema: { type: "object", properties: { q1: { type: "string", title: q, oneOf: options.map((title, n) => ({ const: String(n + 1), title })) } } } }).then(elicitationReply => record({ elicitationReply }));
+							await sleep(700);
+							call({ sessionUpdate: "tool_call_update", rawOutput: { output: "No answer in time" } }, "completed");
+						}
 						// ["quiz", id, questions]: a question as the real AGY asks one (frames captured 2026-11-09): the `ask_question` call, `pending`, the form on the same id. Each question is { q, options, many, own: false } or { q, prop }.
 						// An answer goes on in the same turn. A refusal AGY's own program answers: it lists the questions as text and ends its turn, and its model never reads why.
 						else if (what === "quiz") {

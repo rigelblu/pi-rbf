@@ -167,6 +167,17 @@ it("56 its end: another model, and AGY going away", async () => {
 	assert.deepEqual([await kindOf(dies, second), await dies.outcomes()], ["closed", ["unknown lost"]]);
 });
 
+it("56 its end: AGY gives up on its own question and goes on, and the card takes no answer after that", async () => {
+	const s = await start(play(["text", "One moment."], ["giveup", "a", [COLOUR]], ["text", "Going on without it."], ["wait", 3_000]));
+	const { request } = await s.card();
+	assert.equal(await kindOf(s, request), "closed");
+	await assert.rejects(s.pickIn(request, [{ picks: [1] }]));
+	assert.deepEqual(await s.outcomes(), [], "AGY is still at work");
+	await s.ends();
+	assert.ok((await s.rows()).includes("text: Going on without it."), (await s.rows()).join("\n"));
+	assert.deepEqual([await s.cards(), (await s.rows()).filter((row) => row.startsWith("line"))], [[], []]);
+});
+
 it("56 its end: a dead worker's question is closed by the next one", async () => {
 	const s = await start(ask(COLOUR));
 	const { request } = await s.card();
