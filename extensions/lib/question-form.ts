@@ -1614,8 +1614,7 @@ export function customBlocked<T>(
 /** The last line of each question part Pi adds to AGY's reply. pi-19's turn-end check reads it to skip Pi's parts. */
 export const QUESTION_BLOCK_MARK = "<!-- pi-question-block -->";
 
-/** One written-in text. 64 questions at this size come to about 1 MiB, inside ACP's 2 MiB frame (`ACP_BOUNDS.MAX_FRAME_BYTES`, lib/agy-acp.ts). */
-export const AGY_FIELD_MAX_BYTES = 16 * 1024;
+export { AGY_FIELD_MAX_BYTES } from "./question-typed.js";
 
 export interface AgyFormConfig {
 	title: string;
