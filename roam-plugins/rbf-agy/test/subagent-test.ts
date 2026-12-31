@@ -102,6 +102,30 @@ it("44 subagents: a message crosses the end of AGY's turn, and only the subagent
 	await s.counts();
 });
 
+it("44 subagents: AGY tells how its earlier turn ended only after it sent the next subagent, and that one still counts", async () => {
+	const s = await roam.session({ mode: "slow-set:800" });
+	writeFileSync(join(s.folder, "a.png"), picture(3, 2));
+	await s.send("[steer-subagent] endask endlate talks ms=9000 Run it");
+	await pause(300);
+	await s.send("look", { parts: [await s.file("a.png")] });
+	const { request } = await s.card();
+	await s.counts("File Reader", "Version Checker");
+	await s.answer(request, true);
+	await s.counts("Version Checker");
+	await s.ends();
+	await s.counts();
+});
+
+it("44 subagents: AGY refuses a message, goes on, and stops at its limit, and the chat says so", async () => {
+	const s = await roam.session({ mode: "slow-set:800" });
+	await s.send(play(["wait", 600], ["refuse", 30], ["start", "c", "ls"], ["wait", 300], ["done", "c", "x"], ...sends("a", "One"), ["wait", 1_500], ["text", "Half."], ["end", "max_tokens"]));
+	await pause(500);
+	await s.send("joins?");
+	await s.ends();
+	assert.deepEqual([await s.outcomes(), await s.now()], [["finished limit"], []]);
+	await s.sees(`line: ${text("limit")}`);
+});
+
 it("45 subagents: AGY sends one in work it started by itself, and that counts while the work shows", async () => {
 	const s = await roam.session();
 	await s.send(play(["text", "Done."], ["end", "end_turn"], ["wait", 300], ...sends("a", "File Reader"), ["wait", 1_500], ["text", "Still going."]));

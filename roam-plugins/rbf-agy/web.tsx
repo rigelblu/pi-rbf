@@ -246,7 +246,7 @@ function SubagentCount({ session, conversation }: { readonly [key in keyof Where
 				<WorkingMark working />
 			</Chip.Icon>
 			<Chip.Label>
-				{t("subagentsRunning", names.length)} <span className={styles.names}>· {names.join(", ")}</span>
+				{t("subagentsRunning", names.length)} <span className={styles.names}>· {names.flatMap((name, nth) => [nth === 0 ? "" : ", ", <bdi key={nth}>{name}</bdi>])}</span>
 			</Chip.Label>
 		</Chip.Root>
 	);

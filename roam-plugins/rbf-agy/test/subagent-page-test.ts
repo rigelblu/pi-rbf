@@ -176,11 +176,19 @@ it("48 subagent rows: sending, refused, failed, and stopped before it was sent",
 	assert.deepEqual([await t.now(), w.browser.errors], [[], []]);
 });
 
+it("47 subagent count: names in Hebrew and Arabic stand in the order AGY sent them", async () => {
+	const { s, w } = await opened();
+	await s.send(play(...sends("a", "קורא הקבצים"), ...sends("b", "بوابة 7"), ["wait", 9_000]));
+	await eventually("both names", () => seen(w), (each) => each.words.includes("7"));
+	assert.ok(await w.browser.evaluate(`(() => { const [a, b] = document.querySelectorAll("[data-agy-subagents] bdi"); return a.getBoundingClientRect().right <= b.getBoundingClientRect().left; })()`));
+});
+
 it("48 subagent rows: AGY goes on before it says that one was sent", async () => {
 	const { s, w } = await opened();
-	await s.send(play(["sub", "a", { Role: "File Reader" }], ["wait", 100], ["text", "Meanwhile."], ["wait", 1_500], ["done", "a", ""], ["wait", 1_500]));
+	await s.send(play(["sub", "a", { Role: "File Reader", Prompt: "Read notes.md." }], ["wait", 100], ["text", "Meanwhile."], ["wait", 1_500], ["done", "a", ""], ["wait", 1_500]));
 	await w.draws(["Subagent File Reader"]);
 	await w.draws(["Subagent File Reader", "Sent subagent File Reader"]);
+	assert.match(await w.openStep(0), /^Read notes\.md\.\s+Still running\. AGY carried on\.$/);
 	await says(w, "1 subagent running · File Reader");
 	await s.ends();
 	await says(w, "");

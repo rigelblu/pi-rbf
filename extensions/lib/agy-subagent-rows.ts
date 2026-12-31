@@ -13,7 +13,7 @@ export type SubagentEnd = Exclude<SubagentStatus, "working">;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const cut = (text: string, max: number): string => { const chars = Array.from(text); return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : text; };
-const oneLine = (v: unknown): string => typeof v === "string" ? cut(sanitizeDisplayText(v).replace(/\s+/g, " ").trim(), SUBAGENT_LIMITS.name) : "";
+const oneLine = (v: unknown): string => typeof v === "string" ? cut(sanitizeDisplayText(v).replace(/\s+/g, " ").replace(/^[\p{Default_Ignorable_Code_Point}\s\u2800]+$/u, "").trim(), SUBAGENT_LIMITS.name) : "";
 
 /** `Role (TypeName)`; the one that exists when only one does; `Unnamed subagent` when neither does. */
 export function subagentName(rawInput: unknown): string {
