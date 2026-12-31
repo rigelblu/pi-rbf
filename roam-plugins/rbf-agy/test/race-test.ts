@@ -1,7 +1,9 @@
-// What can happen while the plugin waits for Roam's store, for its next look, or for a lookup. Each wait is made longer, or fails.
+// What can happen while the plugin waits for Roam's store, for its next look, or for a lookup. Each wait is made longer, or fails. And AGY's limit for pictures, made small.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, beforeEach, it } from "node:test";
-import { alive, eventually, pause, play, Roam, type Session, text } from "./sessions.ts";
+import { alive, eventually, pause, play, PNG, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
 // Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
@@ -11,6 +13,8 @@ beforeEach(async () => {
 	roam ??= await Roam.start({
 		edits: [
 			["chat.ts", "LOOK_MS = 200;", "LOOK_MS = 1_500;"],
+			// Two of the smallest pictures, not three.
+			["waiting.ts", "PICTURES_MAX = 30 * 1024 * 1024;", `PICTURES_MAX = ${Buffer.byteLength(PNG, "base64") * 2};`],
 			["chat.ts", stores, `${stores} await sleep(1_000);`],
 			["chat.ts", "} else await this.#handOver(turn, [", '} else if (step.ask?.answered === "yes") throw new Error("planned"); else await this.#handOver(turn, ['],
 			["lib/agy-acp-session.ts", "WAKE_ATTACH_MS = 15_000;", "WAKE_ATTACH_MS = 5_000;"],
@@ -100,4 +104,26 @@ it("27 stop then send: AGY's own work starts while Tom's message is on its way",
 	await s.send("next");
 	await s.ends(2);
 	assert.deepEqual([s.got().slice(1), s.pids().filter(alive).length], [["next"], 1]);
+});
+
+it("93 pictures of several messages: those past AGY's limit stay behind, and the chat goes on", async () => {
+	const s = await roam.session({ mode: "whole" });
+	for (const name of ["a.png", "b.png", "c.png"]) writeFileSync(join(s.folder, name), Buffer.from(PNG, "base64"));
+	const [a, b, c] = [await s.file("a.png"), await s.file("b.png"), await s.file("c.png")];
+	// While AGY waits for Tom, his messages wait too, and then go together.
+	await s.send(play(["start", "a", "make"], ["ask", "a"], ["done", "a", "built"], ["text", "Built."]));
+	const { request } = await s.card();
+	await s.send("one ", { parts: [a, " ", b] });
+	await s.send("two ", { parts: [c] });
+	await eventually("both wait", s.queued, (all) => all.length === 2);
+	await s.answer(request, true);
+	await s.ends();
+	const at = (name: string) => `@${join(s.folder, name)}`;
+	const got = s.got().slice(1).join("\n\n");
+	assert.equal(got, `one [Image #1] ${at("a.png")} [Image #2] ${at("b.png")}\n\ntwo ${at("c.png")} (this picture isn't attached)`);
+	assert.deepEqual([s.got().length, s.pictures().map((each) => each.length)], [2, [0, 2]]);
+	assert.match((await lines(s)).join(), /^line: AGY wasn't shown c\.png\. It gets up to four/);
+	await s.send("next");
+	await s.ends(2);
+	assert.equal(s.got().at(-1), "next");
 });

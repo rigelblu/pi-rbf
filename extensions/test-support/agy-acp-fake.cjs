@@ -8,7 +8,9 @@ const fixture = JSON.parse(fs.readFileSync(require("node:path").join(__dirname, 
 
 module.exports = function run(cfg) {
 	const modes = new Set(String(cfg.mode || "").split(",").filter(Boolean));
-	const shrink = v => JSON.parse(JSON.stringify(v, (_k, x) => typeof x === "string" && x.length > 300 ? `<${x.length} chars>` : x));
+	// `whole`: long texts are logged as they came.
+	const longest = modes.has("whole") ? 10_000 : 300;
+	const shrink = v => JSON.parse(JSON.stringify(v, (_k, x) => typeof x === "string" && x.length > longest ? `<${x.length} chars>` : x));
 	const record = x => fs.appendFileSync(cfg.log, JSON.stringify(x) + "\n");
 	let held;
 	const write = text => { if (held === undefined) process.stdout.write(text); else held += text; };

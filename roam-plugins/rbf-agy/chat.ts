@@ -12,7 +12,7 @@ import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
 import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn, UNSURE } from "./turn.ts";
-import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
+import { checkCommand, checkMessage, type Not, oneLine, type Owner, promptOf, sift, type Waiting } from "./waiting.ts";
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
 const LET_GO_MS = 700;
@@ -68,7 +68,7 @@ export class Chat {
 		readonly id: ConversationId,
 		readonly roam: Roam,
 	) {
-		this.#stored = new Stored(id, roam);
+		this.#stored = new Stored(id, roam, (sent) => promptOf(sent, this.#agyMachine).lines);
 	}
 
 	get #live(): boolean {
@@ -537,7 +537,7 @@ export class Chat {
 			await agy.stopReleased();
 			return { stopReason: "cancelled", diverged: agy.diverged, usage: undefined, unsent: true };
 		}
-		return agy.prompt(going.map((message) => typed(message, this.#agyMachine)).join("\n\n"), this.#handlers(turn), { signal: abort.signal, cancelGraceMs: STOP_GRACE_MS });
+		return agy.prompt(promptOf(going, this.#agyMachine).blocks, this.#handlers(turn), { signal: abort.signal, cancelGraceMs: STOP_GRACE_MS });
 	};
 
 	#attach = (turn: Turn) => async (): Promise<AcpPromptResult> => {

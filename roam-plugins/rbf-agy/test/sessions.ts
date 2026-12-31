@@ -1,8 +1,10 @@
 // Sessions on AGY in a throwaway Roam. Each has its own folder, where its scripted AGY keeps its log.
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { crc32, deflateSync } from "node:zlib";
 import { type Ctx, BACKGROUND_CONTEXT as context, idOf, type PiRoamPrincipal, Request, type RequestId, RequestInbox, type SessionId, sessionOf, ThingsList, until, uuidv7, withTicks, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -22,6 +24,34 @@ type Pick = { readonly provider: ProviderId; readonly model: string; readonly ef
 
 export const text = messages.in(undefined);
 /** One transparent pixel. */
+/** A PNG of this size, in one colour or as noise that hardly packs. */
+export function picture(width: number, height: number, noise = false): Buffer {
+	const rows = noise ? randomBytes((width * 3 + 1) * height) : Buffer.alloc((width * 3 + 1) * height, 120);
+	for (let y = 0; y < height; y++) rows[y * (width * 3 + 1)] = 0;
+	const head = Buffer.alloc(13);
+	head.writeUInt32BE(width, 0);
+	head.writeUInt32BE(height, 4);
+	head.set([8, 2], 8);
+	const chunk = (type: string, data: Buffer) => {
+		const [size, body, sum] = [Buffer.alloc(4), Buffer.concat([Buffer.from(type), data]), Buffer.alloc(4)];
+		size.writeUInt32BE(data.length);
+		sum.writeUInt32BE(crc32(body));
+		return Buffer.concat([size, body, sum]);
+	};
+	return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+export const damaged = () => Buffer.concat([picture(40, 40).subarray(0, 45), randomBytes(200)]);
+/** One pixel. */
+export const bmp = () => {
+	const bytes = Buffer.alloc(58);
+	bytes.write("BM");
+	for (const [value, at] of [[58, 2], [54, 10], [40, 14], [1, 18], [1, 22]] as const) bytes.writeUInt32LE(value, at);
+	for (const [value, at] of [[1, 26], [24, 28]] as const) bytes.writeUInt16LE(value, at);
+	return bytes;
+};
+/** Only its first bytes are a HEIC's. */
+export const heic = () => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), randomBytes(5_000)]);
+
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 export type Quiz = { readonly q: string; readonly options?: readonly string[]; readonly many?: boolean; readonly own?: false; readonly prop?: object };
 export type PlayStep = readonly [string, ...(string | number | readonly Quiz[])[]];
@@ -305,6 +335,8 @@ export class Session {
 	}
 	calls = (method: string) => this.#log().flatMap((row) => (row.in?.method === method ? [row.in.params ?? {}] : []));
 	got = () => this.calls("session/prompt").map(wordsOf);
+	/** The pictures of each message AGY got. The scripted AGY logs what they are, never their bytes. */
+	pictures = () => this.calls("session/prompt").map(({ prompt }) => (prompt as { type: string; mimeType: string; sha256: string; width: number; height: number }[]).filter(({ type }) => type === "image"));
 	/** Count with this, not `got`, when AGY asks something: it refuses a message that crosses its question, and gets it again after the answer. */
 	took = () => {
 		const log = this.#log();
@@ -316,6 +348,14 @@ export class Session {
 	pids = () => (existsSync(join(this.folder, "pids")) ? readFileSync(join(this.folder, "pids"), "utf8").split("\n").filter(Boolean).map(Number) : []);
 	unset = (file: string) => rmSync(join(this.folder, file));
 	set = (file: string, words = "") => writeFileSync(join(this.folder, file), words);
+
+	/** The SHA-256 of each picture as Roam stored it. The page's view of the chat leaves pictures out. */
+	stored = () => {
+		const store = new DatabaseSync(join(this.roam.server.dataDir, "workers", this.id, "store.sqlite"), { readOnly: true });
+		const rows = store.prepare(`SELECT record FROM "pi.harness.durable:entries"`).all() as { record: string }[];
+		store.close();
+		return rows.flatMap(({ record }) => (JSON.parse(record) as EntryRecord).model?.flatMap(({ content }) => (typeof content === "string" ? [] : content.flatMap((part) => (part.type === "image" ? [createHash("sha256").update(part.data).digest("hex")] : [])))) ?? []);
+	};
 
 	/** Changes what Roam stored of this chat, as another version of the plugin could have left it. Only while Roam is stopped. */
 	rewrite = (from: string, to: string) => {
@@ -331,7 +371,7 @@ export class Session {
 	};
 }
 
-const wordsOf = ({ prompt }: Record<string, unknown>) => (prompt as { text: string }[]).map((part) => part.text).join("\n");
+const wordsOf = ({ prompt }: Record<string, unknown>) => (prompt as { type: string; text: string }[]).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 
 function rowsOf(entry: EntryRecord): string[] {
 	if (LineEntry.is(entry)) return [`line: ${text.render(line(entry.data))}`];

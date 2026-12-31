@@ -42,7 +42,7 @@ export const definitionOf = ({ id, name, variants }: AgyCatalogueModel) => ({
 	baseUrl: "stdio://agy",
 	reasoning: Object.keys(variants).length > 0,
 	thinkingLevelMap: Object.fromEntries(LEVELS.map((level) => [level, level in variants ? level : null])),
-	input: ["text"],
+	input: ["text", "image"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	// Keep this far above any real size, as Pi does (COMPATIBILITY_LIMIT in extensions/rbf-agy.ts): Roam compacts a chat that nears it, and that would send AGY a prompt.
 	contextWindow: 1_000_000_000,

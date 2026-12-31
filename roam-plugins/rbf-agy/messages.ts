@@ -1,6 +1,8 @@
 import type { MessageData } from "@earendil-works/pi-roam/v1";
-import type { LineReason, RefusalReason } from "./contract.ts";
+import type { Line, RefusalReason } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
+
+const listed = (names: readonly string[]) => new Intl.ListFormat("en").format(names);
 
 // The keys from `newContext` on are the reasons that contract.ts stores in Tom's sessions.
 export const messages = agyPlugin.messages({
@@ -63,6 +65,8 @@ export const messages = agyPlugin.messages({
 		restarted: "AGY was interrupted. Your message was not sent again.",
 		odd: "AGY ended its turn in a way this plugin doesn't know. The task outcome is unknown.",
 		lateAnswer: "AGY's turn ended before it got your answer.",
+		leftOut: (...names: string[]) => `AGY wasn't shown ${listed(names)}. It gets up to four pictures per message: PNG, JPEG, GIF or WebP, up to 20 MB each and 30 MB together.`,
+		damaged: (...names: string[]) => `AGY wasn't shown ${listed(names)}. Pi Roam couldn't read ${names.length === 1 ? "it" : "them"}.`,
 
 		signIn: "AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.",
 		noStart: "AGY could not start. Your message was not sent. Send it again.",
@@ -81,11 +85,8 @@ export const messages = agyPlugin.messages({
 	},
 });
 
-export const line = ({ reason }: { readonly reason: LineReason }): MessageData => messages.message(reason);
-
-/** The words for a stored refusal: `about` fills its name, model or machine. */
-export const refusal = ({ reason, about }: { readonly reason: RefusalReason; readonly about: readonly string[] }): MessageData => ({
-	...messages.message("tooSoon"),
-	key: reason,
-	params: [...about],
-});
+/** The words for a stored reason: `about` fills its names. */
+const stored = (key: string, about: readonly string[]): MessageData => ({ ...messages.message("tooSoon"), key, params: [...about] });
+export const line = ({ reason, about = [] }: Pick<Line, "reason" | "about">) => stored(reason, about);
+/** `about` holds a name, a model or a machine. */
+export const refusal = ({ reason, about }: { readonly reason: RefusalReason; readonly about: readonly string[] }) => stored(reason, about);

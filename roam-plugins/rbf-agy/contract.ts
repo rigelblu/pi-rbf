@@ -24,7 +24,7 @@ export type StepState = "ran" | "failed" | "no" | "left" | "unknown";
 
 export type TurnState = "finished" | "stopped" | "unknown";
 export type OutcomeReason = "limit" | "declined" | "refused" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
-export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd" | "lateAnswer";
+export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd" | "lateAnswer" | "leftOut" | "damaged";
 export type RefusalReason =
 	| "signIn"
 	| "noStart"
@@ -33,6 +33,7 @@ export type RefusalReason =
 	| "command"
 	| "noCommandList"
 	| "notOwner"
+	/** Only in chats from before AGY got pictures. */
 	| "image"
 	| "machine"
 	| "missedMessages"
@@ -45,7 +46,9 @@ export const ChatEntry = agyPlugin.entry<{ session: string; folder: string }>("c
 /** AGY has a message when one of these names it, and no `RefusedEntry` does. `own`: AGY started this work by itself. */
 export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; model: string; effort: string | null; own: boolean }>("sent");
 export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null }>("outcome");
-export const LineEntry = agyPlugin.entry<{ turn: string; reason: LineReason }>("line");
+/** `about`: the names of the pictures, for `leftOut` and `damaged`. */
+export type Line = { turn: string; reason: LineReason; about?: string[] };
+export const LineEntry = agyPlugin.entry<Line>("line");
 /** `submissions` were still in Roam's queue, and get their entry later or never. */
 export const RefusedEntry = agyPlugin.entry<{ messages: number[]; submissions: number[]; reason: RefusalReason; about: string[] }>("refused");
 export const WakeEntry = agyPlugin.entry<Record<string, never>>("wake");
