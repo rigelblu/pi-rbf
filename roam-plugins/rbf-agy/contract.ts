@@ -1,4 +1,5 @@
-import { arr, bool, editor, int, invalid, num, obj, oneOf, opt, participant, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, editor, int, invalid, num, obj, oneOf, opt, participant, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
 import { checkFits, misfit } from "./lib/question-typed.ts";
 import { messages } from "./messages.ts";
@@ -11,6 +12,20 @@ export const Agy = agyPlugin.thing("agy", {
 	ticks: {},
 	input: obj({}),
 });
+
+const Now = obj({ conversation: ConversationKey, subagents: arr(str()) });
+/** What AGY is doing in one conversation. A chat with nothing to say has none. */
+export type Now = Static<typeof Now>;
+/** The session's worker serves it to the pages. Nothing of it is stored. */
+export const AgyNow = agyPlugin.remote("now", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	state: { chats: arr(Now) },
+	ticks: { read: { gives: ["chats"] } },
+});
+export const NowRows = agyPlugin.registry<readonly Now[], readonly Now[]>("now-rows", { version: 1 });
 
 export const AGY_TYPE = "agy" as ProviderTypeId;
 export const AGY_API = "agy";

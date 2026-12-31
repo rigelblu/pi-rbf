@@ -1,26 +1,31 @@
-import { Button, CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
+import { Button, Chip, CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
 import { defineFacet, type MessageData, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	BuildIcon,
 	ChatBubbleIcon,
+	createPortal,
 	EditIcon,
 	ErrorLine,
 	ExpandLessIcon,
 	ExpandMoreIcon,
+	PageConnection,
 	type RequestFormProps,
 	requestForm,
 	RowList,
+	SmartToyIcon,
 	TerminalIcon,
 	type ThingSettingsProps,
 	thingPage,
 	useAction,
+	useHeld,
 	useMessages,
 	useMessageText,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
-import { type CardCall, entryRenderer, type ItemCall, type Label, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Component, type ComponentType, type ReactNode, useRef, useState } from "react";
-import { Agy, AgyQuestion, Approval, LineEntry, RefusedEntry, STEP_TOOL, type StepState, WakeEntry } from "./contract.ts";
+import { type CardCall, type ComposerButtonProps, composerPart, entryRenderer, type ItemCall, type Label, toolCard, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Component, type ComponentType, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Agy, AgyNow, AgyQuestion, Approval, LineEntry, RefusedEntry, STEP_TOOL, type StepState, WakeEntry } from "./contract.ts";
 import { line, messages, refusal } from "./messages.ts";
 import { type QuestionAnswer, QuestionForm, type QuestionInput, type QuestionWords } from "./question-form.tsx";
 import styles from "./web.module.css";
@@ -77,27 +82,28 @@ const safe =
 		</Safe>
 	);
 
-type What = { readonly kind: "command" | "edit" | "question" | "tool"; readonly whole: string; readonly short: string };
+type What = { readonly kind: "command" | "edit" | "question" | "subagent" | "tool"; readonly whole: string; readonly short: string; readonly task?: string };
 
 /** What a stored step did. Its fields may be missing: another version of the plugin may have stored it. */
 function whatOf({ args }: CardCall): What | undefined {
-	const { command, file, kind, title } = args.kind === "object" ? args.value : {};
+	const { command, file, kind, task, title } = args.kind === "object" ? args.value : {};
 	if (typeof command === "string") return { kind: "command", whole: command, short: command };
 	if (kind === "edit" && typeof file === "string") return { kind: "edit", whole: file, short: file.split("/").findLast((part) => part !== "") ?? file };
+	if (kind === "subagent" && typeof title === "string") return { kind: "subagent", whole: title, short: title, ...(typeof task === "string" ? { task } : {}) };
 	return typeof title === "string" ? { kind: kind === "question" ? "question" : "tool", whole: title, short: title } : undefined;
 }
 
 /** For a step without a row of its own yet: Roam draws it, and an error here would take the whole chat away. */
-function label(call: CardCall, verbs: { readonly [kind in What["kind"]]?: "running" | "editing" | "asking" } = {}): Label {
+function label(call: CardCall, verbs: { readonly [kind in What["kind"]]?: "running" | "editing" | "asking" | "sending" | "subagent" } = {}): Label {
 	const { kind, short } = whatOf(call) ?? { kind: "tool", short: STEP_TOOL };
 	const verb = verbs[kind];
-	return { kind: kind === "question" ? "tool" : kind, verb: verb === undefined ? messages.message("itself", short) : messages.message(verb), object: short };
+	return { kind: kind === "question" || kind === "subagent" ? "tool" : kind, verb: verb === undefined ? messages.message("itself", short) : messages.message(verb), object: short };
 }
 
-const ICONS = { command: TerminalIcon, edit: EditIcon, question: ChatBubbleIcon, tool: BuildIcon };
-const RAN = { command: "ran", edit: "edited", question: "asked", tool: undefined } as const;
-const STARTED = { command: "started", edit: "startedEditing", question: "asked", tool: "started" } as const;
-const VERBS = { ran: RAN, failed: RAN, no: { command: "didntRun", edit: "didntEdit", question: "asked", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
+const ICONS = { command: TerminalIcon, edit: EditIcon, question: ChatBubbleIcon, subagent: SmartToyIcon, tool: BuildIcon };
+const RAN = { command: "ran", edit: "edited", question: "asked", subagent: "sent", tool: undefined } as const;
+const STARTED = { command: "started", edit: "startedEditing", question: "asked", subagent: "subagent", tool: "started" } as const;
+const VERBS = { ran: RAN, failed: { ...RAN, subagent: "didntSend" }, no: { command: "didntRun", edit: "didntEdit", question: "asked", subagent: "didntSend", tool: "didntRun" }, left: STARTED, unknown: STARTED } as const;
 
 const SHOWN_LINES = 12;
 
@@ -131,6 +137,7 @@ function StepRow({ call }: { readonly call: ItemCall }) {
 	const verb = VERBS[state][what.kind];
 	const Icon = ICONS[what.kind];
 	const code = what.kind === "command";
+	const subagent = what.kind === "subagent";
 	const failed = state === "failed";
 	const measure = (open: boolean) => open && setCut(what.whole !== what.short || what.whole.includes("\n") || item.current!.scrollWidth > item.current!.clientWidth);
 	return (
@@ -146,7 +153,7 @@ function StepRow({ call }: { readonly call: ItemCall }) {
 								</>
 							)}
 							{code ? <InlineCode variant="plain">{what.short}</InlineCode> : <bdi>{what.short}</bdi>}
-							{failed ? ` · ${t("failed")}` : null}
+							{failed && !subagent ? ` · ${t("failed")}` : null}
 						</Ticker.Item>
 					</Ticker.Viewport>
 					<Ticker.End aria-hidden>
@@ -156,7 +163,8 @@ function StepRow({ call }: { readonly call: ItemCall }) {
 			</Ticker.Root>
 			<Collapsible.Panel className={styles.opened}>
 				{cut ? <Text className={styles.quiet}>{code ? <InlineCode variant="plain">{what.whole}</InlineCode> : what.whole}</Text> : null}
-				{state === "ran" || failed ? <Output output={call.output ?? ""} /> : <Text className={styles.quiet}>{call.output}</Text>}
+				{what.task === undefined ? null : <Text className={styles.quiet}>{what.task}</Text>}
+				{subagent && state === "ran" ? null : state === "ran" || failed ? <Output output={call.output ?? ""} /> : <Text className={styles.quiet}>{call.output}</Text>}
 			</Collapsible.Panel>
 		</Collapsible.Root>
 	);
@@ -205,7 +213,48 @@ const Refused = ({ words }: Words) => (
 	</Notice.Root>
 );
 
+const NOW_READ = ["chats"] as const;
+
+function Subagents({ where: { session, conversation } }: ComposerButtonProps) {
+	return session === undefined || conversation === undefined ? null : <SubagentCount session={session} conversation={conversation} />;
+}
+
+type Where = Required<Pick<ComposerButtonProps["where"], "session" | "conversation">>;
+
+/** The subagents at work, above the text box. Roam has no place for a plugin there, so this looks for the composer's header, and stays under the box when Roam has moved it. */
+function SubagentCount({ session, conversation }: { readonly [key in keyof Where]: NonNullable<Where[key]> }) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(AgyNow, { session }, NOW_READ);
+	// The hold keeps its last value while the page has lost Roam, and nobody would update that count.
+	const connected = useRegistry(PageConnection) === "connected";
+	const names = connected && hold.kind === "ready" ? (hold.held.data.chats.find((each) => each.conversation === conversation)?.subagents ?? []) : [];
+	const here = useRef<HTMLSpanElement>(null);
+	const [header, setHeader] = useState<Element | null>();
+	const shows = names.length > 0;
+	useLayoutEffect(() => {
+		if (!shows) return setHeader(undefined);
+		const first = here.current?.closest("[data-composer-below]")?.previousElementSibling?.firstElementChild;
+		// Without its header, the composer's first part is the text field.
+		setHeader(first?.nextElementSibling?.matches("[data-composer-field]") ? first : null);
+	}, [shows]);
+	if (!shows) return null;
+	// Leave nothing in the slot once the place is found: the row under the box takes room as soon as it holds something.
+	if (header === undefined) return <span ref={here} hidden />;
+	const count = (
+		<Chip.Root variant="soft" className={styles.subagents} data-agy-subagents={names.length}>
+			<Chip.Icon>
+				<WorkingMark working />
+			</Chip.Icon>
+			<Chip.Label>
+				{t("subagentsRunning", names.length)} <span className={styles.names}>· {names.join(", ")}</span>
+			</Chip.Label>
+		</Chip.Root>
+	);
+	return header === null ? count : createPortal(count, header);
+}
+
 export default defineFacet((_host, self) => {
+	composerPart(self, { slot: "below", part: "rbf.agy.subagents", component: safe(Subagents, () => []) });
 	thingPage(self, Agy, {
 		title: messages.message("agy"),
 		icon: TerminalIcon,
@@ -219,8 +268,8 @@ export default defineFacet((_host, self) => {
 	requestForm(self, Approval, undefined, { icon: TerminalIcon, description: safe(Asked, ({ input }) => [Approval.describeInput(input)]) });
 	requestForm(self, AgyQuestion, safe(AskedForm, ({ input }) => input.questions.flatMap(({ text, options }) => [text[0], ...options.map(({ name }, i) => `${i + 1}. ${name}`)])), { icon: ChatBubbleIcon, keepDraft: true });
 	toolCard(self, STEP_TOOL, {
-		running: (call) => label(call, { command: "running", edit: "editing", question: "asking" }),
-		describe: (call) => label(call),
+		running: (call) => label(call, { command: "running", edit: "editing", question: "asking", subagent: "sending" }),
+		describe: (call) => label(call, { subagent: "subagent" }),
 		input: () => null,
 		standalone: true,
 		item: safe(StepRow, ({ call }) => [whatOf(call)?.whole ?? STEP_TOOL, call.output]),
