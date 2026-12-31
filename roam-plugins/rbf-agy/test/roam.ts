@@ -56,10 +56,10 @@ export async function withAgy<T>(server: TestServer, use: (agy: Reference<typeof
 
 export const namesOf = (rows: readonly ModelInfo[]) => rows.map(({ name }) => name);
 
-export async function page(before?: (server: TestServer) => Promise<PagePerson | void>): Promise<OpenedPage & Hands> {
+export async function page(before?: (server: TestServer) => Promise<PagePerson | void>, plugin = PLUGIN): Promise<OpenedPage & Hands> {
 	const opened = await openPage(
 		{
-			plugins: [PLUGIN, TEST_MODEL_PROVIDER],
+			plugins: [plugin, TEST_MODEL_PROVIDER],
 			viewport: DESKTOP,
 			as: async (server) => {
 				const who = await before?.(server);

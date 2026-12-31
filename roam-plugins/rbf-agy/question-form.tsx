@@ -1,7 +1,7 @@
 // A question with options, drawn with Roam's own parts. It knows nothing about AGY: what it says comes in as `words`, so another agent's question can use it.
 import { Button, Checkbox, Field, Fieldset, Form, Radio, SelectionControlAndLabel, Separator, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import type { RequestFormProps } from "@earendil-works/pi-roam/v1/web";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type Askable, checkFits, type Given, misfit } from "./lib/question-typed.ts";
 import styles from "./question-form.module.css";
 
@@ -60,7 +60,7 @@ function Ask({ question, given, change, words, disabled, answered, compact, trie
 	const wrong = misfit(question, given);
 	const error = wrong === "long" ? words.tooLong : tried && wrong === "wrong" ? (says === "" ? words.tryAgainAny : words.tryAgain(says)) : undefined;
 	const [pick] = given.picks;
-	const chosen = pick !== undefined ? String(pick) : own || given.text !== "" ? OWN : "";
+	const chosen = pick !== undefined ? String(pick) : own || given.text.trim() !== "" ? OWN : "";
 	const label = typed ? (says === "" ? words.yourAnswer : words.yourAnswerThat(says)) : given.picks.length > 0 ? words.note : chosen === OWN ? words.own : words.noteOrOwn;
 	/** Once answered, what he picked stands out and the rest is grey. Not by disabling them: Roam then fades his pick too. */
 	const lookOf = (picked: boolean) => (!answered ? "" : picked ? styles.mine! : styles.rest!);
@@ -75,7 +75,7 @@ function Ask({ question, given, change, words, disabled, answered, compact, trie
 			{heading ? <Text className={styles.words}>{text[0]}</Text> : null}
 			{text[1] === undefined ? null : <Text className={styles.quiet}>{text[1]}</Text>}
 			{typed ? null : (
-				<Fieldset.Root disabled={disabled && !answered} render={kind === "many" ? undefined : <Radio.Group readOnly={answered} aria-label={text[0]} onValueChange={(value) => choose(String(value))} value={chosen} />}>
+				<Fieldset.Root aria-label={text[0]} disabled={disabled && !answered} render={kind === "many" ? undefined : <Radio.Group readOnly={answered} aria-label={text[0]} onValueChange={(value) => choose(String(value))} value={chosen} />}>
 					<Stack align="stretch" gap={compact ? "xxSmall" : "small"}>
 						{options.map((option, i) => (
 							<Option key={i} at={i + 1} option={option} look={lookOf(given.picks.includes(i + 1))} words={words}>
@@ -125,39 +125,45 @@ export function QuestionForm({ request, input, compact, status, mine, draft, set
 	const place = `${request} ${compact}`;
 	const [tried, setTried] = useState(false);
 	const open = canAnswer || (refreshing && status === "open");
-	// The card stays as tall as it was, so nothing moves under the pointer once he has answered. Roam adds a line of its own to an answered card.
+	const checked = !open && mine?.how === "check";
+	const given = open ? ((draft ?? kept.get(request))?.answers ?? input.questions.map(() => BLANK)) : checked ? undefined : mine?.answers;
+	const drawn = given !== undefined;
+	// While his answer stays drawn, the card stays as tall as it was, so nothing moves under the pointer. Roam adds a line of its own to an answered card.
 	useLayoutEffect(() => {
 		const form = box.current;
 		const card = form?.parentElement;
 		if (!form || !card) return;
-		if (open) return void heights.set(place, card.offsetHeight);
-		const tall = heights.get(place);
+		if (open) {
+			const sized = new ResizeObserver(() => heights.set(place, card.offsetHeight));
+			sized.observe(card);
+			return () => sized.disconnect();
+		}
 		form.style.minBlockSize = "";
-		if (tall !== undefined) form.style.minBlockSize = `${Math.max(form.offsetHeight, tall - (card.offsetHeight - form.offsetHeight))}px`;
-	});
-	const checked = !open && mine?.how === "check";
-	const given = open ? ((draft ?? kept.get(request))?.answers ?? input.questions.map(() => BLANK)) : mine?.answers;
-	if (!open) {
+		const tall = heights.get(place);
+		if (drawn && tall !== undefined) form.style.minBlockSize = `${Math.max(form.offsetHeight, tall - (card.offsetHeight - form.offsetHeight))}px`;
+	}, [open, drawn, place]);
+	useEffect(() => {
 		if (status !== "open") kept.delete(request);
-		if (given === undefined || checked)
-			return (
-				<div ref={box} data-question-answered={status}>
-					{checked ? <Text className={styles.words}>{[words.checked, mine.answers[0]?.text.trim()].filter(Boolean).join("\n")}</Text> : null}
-				</div>
-			);
-	}
+	}, [status, request]);
+	if (!drawn)
+		return (
+			<div ref={box} data-question-answered={status}>
+				{checked ? <Text className={styles.words}>{[words.checked, mine.answers[0]?.text.trim()].filter(Boolean).join("\n")}</Text> : null}
+			</div>
+		);
 	const change = (at: number, one: Given) => {
-		const next: QuestionAnswer = { how: "answer", answers: given!.map((each, i) => (i === at ? one : each)) };
+		if (!open) return;
+		const next: QuestionAnswer = { how: "answer", answers: given.map((each, i) => (i === at ? one : each)) };
 		kept.set(request, next);
 		setDraft(next);
 	};
-	const misfits = input.questions.map((question, i) => misfit(question, given![i] ?? BLANK));
-	const mineSoFar = given!.map(({ text }) => text.trim()).filter(Boolean).join("\n");
+	const misfits = input.questions.map((question, i) => misfit(question, given[i] ?? BLANK));
+	const mineSoFar = given.map(({ text }) => text.trim()).filter(Boolean).join("\n");
 	const busy = pending || !canAnswer;
 	const send = () => {
 		if (busy || misfits.includes("none")) return;
 		setTried(true);
-		if (misfits.every((each) => each === undefined)) void answer({ how: "answer", answers: given!.map(({ picks, text }) => ({ picks: [...picks], text })) });
+		if (misfits.every((each) => each === undefined)) void answer({ how: "answer", answers: given.map(({ picks, text }) => ({ picks: [...picks], text })) });
 	};
 	const check = () => void answer({ how: "check", answers: input.questions.map((_question, i) => ({ picks: [], text: i === 0 ? mineSoFar : "" })) });
 	return (
@@ -168,7 +174,7 @@ export function QuestionForm({ request, input, compact, status, mine, draft, set
 					{input.questions.map((question, i) => (
 						<Stack key={i} align="stretch" gap="medium">
 							{i === 0 ? null : <Separator />}
-							<Ask question={question} given={given![i] ?? BLANK} change={(one) => change(i, one)} words={words} disabled={!open || pending} answered={!open} compact={compact} tried={open && tried} heading={input.questions.length > 1} />
+							<Ask question={question} given={given[i] ?? BLANK} change={(one) => change(i, one)} words={words} disabled={!open || pending} answered={!open} compact={compact} tried={open && tried} heading={input.questions.length > 1} />
 						</Stack>
 					))}
 					{open && failed ? (
