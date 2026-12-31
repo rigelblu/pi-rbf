@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, it } from "node:test";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
-import { PNG, play, Roam, type Session, text } from "./sessions.ts";
+import { play, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
 // Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
@@ -34,14 +34,6 @@ it("10 no agy: AGY isn't signed in when a message is sent", async () => {
 	await s.send("one");
 	await s.sees("line: AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.");
 	assert.deepEqual(s.got(), []);
-});
-
-it("15 refused: a picture", async () => {
-	const s = await roam.session();
-	writeFileSync(join(s.folder, "a.png"), Buffer.from(PNG, "base64"));
-	await s.send("look at ", { parts: [await s.file("a.png")] });
-	await s.sees("line: AGY can't take images in Roam yet. Your message was not sent.");
-	await answers(s, []);
 });
 
 it("35 named file: AGY gets its full path, never its text, as in Pi", async () => {

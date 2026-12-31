@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT, type Context, type JsonValue, reportError, uuidv7 }
 import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { type Conversation, type ConversationId, type Entry, type EntryDraft, type EntryId, type EntryRecord, InboxDoc, type InboxItem, LiveDoc, type SubmissionId } from "@earendil-works/pi-roam/v1/worker";
 import type { Roam } from "./chat.ts";
-import { AGY_API, ChatEntry, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
+import { AGY_API, ChatEntry, type Line, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { Not, Waiting } from "./waiting.ts";
 
@@ -49,6 +49,8 @@ export class Stored {
 	constructor(
 		readonly id: ConversationId,
 		readonly roam: Roam,
+		/** What the chat says right under messages that AGY gets. */
+		readonly lines: (sent: readonly Waiting[]) => readonly Omit<Line, "turn">[],
 	) {}
 
 	/** Reads back to the last message sent. The first time in this worker, back to where AGY's chat opened. */
@@ -133,6 +135,7 @@ export class Stored {
 	/**
 	 * Stores that AGY gets these messages, and in the same commit moves those in Roam's queue to the chat. Left there, Roam
 	 * would start a run on them with whichever model is picked. Answers without the ones Tom took back meanwhile.
+	 * Their lines go in it too: stored on their own during a run, they'd show up later.
 	 */
 	async sent(turn: string, going: readonly Waiting[], { model, effort }: { model: string; effort: string | null }, own = false): Promise<Waiting[]> {
 		const sent = await this.roam.asWorker(async (ctx) =>
@@ -152,6 +155,7 @@ export class Stored {
 					inChat.push({ entry });
 				}
 				if (own || inChat.length > 0) await tx.appendEntry(SentEntry, this.id, { data: { turn, messages: inChat.map(({ entry }) => entry.id), model, effort, own } });
+				for (const line of this.lines(inChat)) await tx.appendEntry(LineEntry, this.id, { data: { turn, ...line } });
 				return inChat;
 			}, ctx),
 		);

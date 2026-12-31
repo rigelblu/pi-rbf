@@ -1,9 +1,7 @@
 // What Tom does while AGY works: he sends more, or picks another model.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { after, beforeEach, it } from "node:test";
-import { alive, eventually, pause, play, PNG, Roam, type Session, text } from "./sessions.ts";
+import { alive, eventually, pause, play, Roam, type Session, text } from "./sessions.ts";
 
 let roam: Roam;
 // Not `before`: it also runs in a file where no test has the name asked for, and then nothing closes Roam.
@@ -116,15 +114,14 @@ it("27 stop then send: AGY got a message in the middle of its turn", async () =>
 	assert.deepEqual(s.got().slice(1), ["use pnpm", "use pnpm, please"]);
 });
 
-it("15 refused: a picture and a command while AGY works, and AGY carries on", async () => {
+it("15 refused: two messages while AGY works, and AGY carries on", async () => {
 	const s = await roam.session();
 	await s.send(works(2_500));
 	await s.sees("step: make");
-	writeFileSync(join(s.folder, "pixel.png"), Buffer.from(PNG, "base64"));
-	await s.send("look", { parts: [await s.file("pixel.png")] });
-	await s.sees(`line: ${text("image")}`);
-	await s.send("/goal ship it");
+	await s.send("/goal test it");
 	await s.sees(`line: ${text("command", "goal")}`);
+	await s.send("/goal ship it");
+	await s.sees(`line: ${text("command", "goal")}`, 2);
 	assert.deepEqual([await s.outcomes(), (await s.queued()).length], [[], 2]);
 	await s.ends();
 	const rows = await s.rows();

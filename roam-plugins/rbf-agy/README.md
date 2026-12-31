@@ -9,7 +9,8 @@ This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. 
 - You see each command AGY runs, with its output
 - When AGY asks before it runs something, you answer in the chat or in the Inbox
 - When AGY asks you a question, you pick an option or write your own answer, in the chat or in the Inbox, and AGY carries on with it
-- Only your own messages go to AGY. A picture, a command like `/goal`, and other people's messages are refused, and the chat says why
+- Only your own messages go to AGY. A command like `/goal`, and other people's messages are refused, and the chat says why
+- A picture you paste, drop, attach or name with `@` goes to AGY with your message
 - A file you name with `@` goes to AGY as its path, as in Pi. AGY opens it itself
 
 It runs on a Mac, and only in sessions that work on that Mac.
@@ -52,6 +53,14 @@ The question shows as a card. Pick an option, add a note if you like, and press 
 - **Ask me in the chat:** AGY lists the question as text and ends its turn. Your next message answers it. It's off while there are words in the field, because they'd be lost
 - **A question waits** until you answer it, or AGY's turn ends. A message you send meanwhile waits too
 - **A question Roam can't show** (a rule it can't check, such as a pattern, or a 9th question at once) goes to the chat
+
+## 🟠⋯ Show AGY a picture
+
+AGY gets the picture and its path, so it can look at it and also use the file. It's sent once, with its message.
+
+- **Up to four pictures in a message:** PNG, JPEG, GIF or WebP, up to 20 MB each. That's Roam's limit. Messages that go to AGY together share AGY's own limit of 30 MB
+- **A picture that stays behind** is named in the chat, under your message, with the reason. AGY reads that it isn't attached, and still gets its path
+- **A large picture** is shrunk by Roam to 2000 pixels at most. AGY is told by how much, so it can map a position back to the file
 
 ## 🟠⋯ When it fails
 
