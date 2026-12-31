@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # The versions `test.sh` last passed with. Change them only after it passes again.
-TESTED_ROAM="1.10.0 (202612211633)"
+TESTED_ROAM="1.12.0 (202612251826)"
 TESTED_AGY="1.6.3"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
