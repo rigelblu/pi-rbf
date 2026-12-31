@@ -80,7 +80,7 @@ exec '${process.execPath}' '${bin}.cjs' "$@"
 	return bin;
 }
 
-type Edit = readonly [file: string, from: string, to: string];
+export type Edit = readonly [file: string, from: string, to: string];
 export const copyPlugin = (to: string) => cpSync(PLUGIN, to, { recursive: true, filter: (file) => file !== join(PLUGIN, "test") });
 
 export class Roam {

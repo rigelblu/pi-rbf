@@ -188,6 +188,8 @@ it("57 crossing: an answer sent around a Stop reaches AGY, or the chat says it d
 			const heard = s.heard().some((each) => typeof each === "object");
 			const told = (await s.rows()).filter((row) => row.includes("before it got your answer")).length;
 			assert.ok(!saved || heard || told === 1, `after ${ms} ms: saved ${saved}, heard ${heard}, told ${told}\n${(await s.rows()).join("\n")}`);
+			const rows = (await s.rows()).filter((row) => row.startsWith("line: "));
+			if (told > 0) assert.equal(rows.at(-1), "line: AGY's turn ended before it got your answer.");
 			assert.ok(!(heard && told > 0), `after ${ms} ms: AGY has it, and the chat says it doesn't`);
 			assert.deepEqual(await s.cards(), []);
 		}),

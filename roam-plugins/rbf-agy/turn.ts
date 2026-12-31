@@ -18,7 +18,7 @@ const NOT_RUN = {
 	unreadable: "AGY sent a request Roam can't show safely, so it was rejected.",
 };
 const NOT_CHANGED = "You said no. AGY didn't change it.";
-const NOT_PICKED = { chat: "You moved this question to the chat.", check: "You asked AGY to check its pick first." };
+const NOT_PICKED = { chat: "You moved this question to the chat.", check: "You asked AGY to check its pick first.", late: "Not answered in time, so AGY asked it in the chat." };
 export const LATE: StepEnd = { state: "unknown", output: "AGY's turn ended before it got your answer." };
 export const NOT_SHOWN: StepEnd = { state: "no", output: "Roam couldn't show this question, so AGY asked it in the chat." };
 export const NOT_ANSWERED: StepEnd = { state: "unknown", output: "Not answered. AGY's turn ended." };
@@ -47,7 +47,7 @@ export type Cards = {
 	close(request: RequestId): Promise<boolean>;
 };
 
-/** AGY waiting for permission. It gets the first answer, and no other. */
+/** AGY waiting for Tom. */
 export class Ask {
 	answered: CardAnswer | undefined;
 
@@ -67,10 +67,12 @@ export class Ask {
 		return { state: "no", output: answer === "no" && kind === "edit" && file !== undefined ? NOT_CHANGED : NOT_RUN[answer as keyof typeof NOT_RUN] };
 	}
 
-	settle(answer: CardAnswer) {
-		if (this.answered !== undefined) return;
+	/** AGY gets the first answer, and no other. Says whether this was it. */
+	settle(answer: CardAnswer): boolean {
+		if (this.answered !== undefined) return false;
 		this.answered = answer;
 		this.reply(answer);
+		return true;
 	}
 }
 
@@ -82,14 +84,13 @@ export class Question extends Ask {
 
 	constructor(
 		readonly form: AgyQuestionForm,
-		reply: (answer: CardAnswer, content: Record<string, unknown> | undefined) => void,
+		reply: (answer: CardAnswer) => void,
 	) {
-		super({ type: AgyQuestion.name, input: { message: form.message ?? "", check: canCheck(form), questions: askedOf(form) } as Static<typeof AgyQuestion.input>, why: "" }, (answer) => reply(answer, this.content));
+		super({ type: AgyQuestion.name, input: { message: form.message ?? "", check: canCheck(form), questions: askedOf(form) } as Static<typeof AgyQuestion.input>, why: "" }, reply);
 	}
 
 	override read({ status, result }: Settled): CardAnswer {
-		if (status === "closed") return "closed";
-		if (status !== "resolved") return "chat";
+		if (status !== "resolved") return ({ declined: "chat", expired: "late", closed: "closed" } as const)[status];
 		const { how, answers } = result as Static<typeof AgyQuestion.answer>;
 		this.content = how === "check" ? checkContent(this.form, answers[0]?.text ?? "") : givenContent(this.form, answers);
 		// Roam has checked it already. Sending AGY a value it didn't offer would be worse than asking again.
@@ -99,9 +100,19 @@ export class Question extends Ask {
 		return "answered";
 	}
 
+	/** Tom's answer is on its way to AGY, or there. */
+	get out(): boolean {
+		return this.answered === "answered" || this.answered === "check";
+	}
+
+	/** How the step ends once AGY has the answer. */
+	get heard(): StepEnd {
+		return this.answered === "check" ? { state: "no", output: NOT_PICKED.check } : { state: "ran", output: this.#lines };
+	}
+
 	override endOn(answer: CardAnswer): StepEnd | undefined {
-		if (answer === "answered") return { state: "ran", output: this.#lines };
-		return answer === "unreadable" ? NOT_SHOWN : { state: "no", output: NOT_PICKED[answer === "check" ? "check" : "chat"] };
+		if (this.out) return undefined;
+		return answer === "unreadable" ? NOT_SHOWN : { state: "no", output: NOT_PICKED[answer === "late" ? "late" : "chat"] };
 	}
 }
 
@@ -157,7 +168,7 @@ export class Turn {
 	tool(update: AcpToolUpdate) {
 		const step = this.steps.get(update.toolCallId) ?? this.add(update.toolCallId, this.running.get(update.toolCallId) ?? callOf(update));
 		if (step.end !== undefined || (update.status !== "completed" && update.status !== "failed")) return;
-		this.end(step, { state: update.status === "failed" ? "failed" : "ran", output: outputOf(update) });
+		this.end(step, step.ask instanceof Question && step.ask.out ? step.ask.heard : { state: update.status === "failed" ? "failed" : "ran", output: outputOf(update) });
 		if (step.left) this.show({ step: { ...step, id: `${STEP_ID}${uuidv7()}`, left: undefined } });
 	}
 
@@ -168,9 +179,9 @@ export class Turn {
 		step.ask?.settle("closed");
 	}
 
-	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. */
+	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. An answer to a question ends it once AGY has it. */
 	settle(step: Step, answer: CardAnswer) {
-		step.ask!.settle(answer);
+		if (!step.ask!.settle(answer)) return;
 		const end = answer === "closed" ? undefined : step.ask!.endOn(answer, step.call);
 		if (end !== undefined) this.end(step, end);
 	}

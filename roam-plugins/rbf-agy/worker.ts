@@ -92,11 +92,12 @@ export default defineFacet((host, self) => {
 		},
 		withdraw: (request) => roam!.asWorker(async (ctx) => void (await (await ctx.get(SessionRequestWrites, { session: session! })).withdraw({ request }, ctx))).catch(failed),
 		close: async (request) => {
-			const answered = () => roam!.asWorker(async (ctx) => (await (await requests(ctx)).read({ request }, ctx)).status);
-			const before = await answered();
+			// Withdrawn even when it can't be read: left open, it would take an answer AGY never gets.
+			const status = () => roam!.asWorker(async (ctx) => (await (await requests(ctx)).read({ request }, ctx)).status).catch(failed);
+			const before = (await status()) ?? "open";
 			if (before !== "open") return before === "resolved";
 			await desk.withdraw(request);
-			return (await answered()) === "resolved";
+			return (await status()) === "resolved";
 		},
 		withdrawOld: () =>
 			(old ??= roam!

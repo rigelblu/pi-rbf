@@ -112,7 +112,7 @@ export class Chat {
 		answer.done();
 	}
 
-	/** Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes. It runs nothing: AGY does. */
+	/** Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes or his answer. It runs nothing: AGY does. */
 	async step(call: string, signal: AbortSignal | undefined, cards: Cards): Promise<(StepEnd & { readonly endsRun?: true }) | undefined> {
 		const turn = this.#turn;
 		const step = turn?.step;
@@ -170,10 +170,15 @@ export class Chat {
 
 	/** Closes the card of a question AGY no longer waits on. An answer that crossed the end of the turn is told as such, or Tom would think AGY has it. */
 	async #closeQuestion(turn: Turn, step: Step, card: RequestId | undefined, cards: Cards): Promise<void> {
-		if (card === undefined || step.end !== undefined || !(step.ask instanceof Question)) return;
+		if (card === undefined || step.end !== undefined || !(step.ask instanceof Question) || step.ask.out) return;
 		const late = await cards.close(card);
-		if (late) this.#stored.owe(turn.id, "lateAnswer");
+		if (late) this.#tooLate(turn);
 		turn.end(step, late ? LATE : NOT_ANSWERED);
+	}
+
+	/** Under the line that says how the turn ended. */
+	#tooLate(turn: Turn) {
+		void turn.ended.then(() => this.#stored.owe(turn.id, "lateAnswer"));
 	}
 
 	async #stop(turn: Turn): Promise<void> {
@@ -486,13 +491,19 @@ export class Chat {
 		}
 		if (step === undefined || step.end !== undefined || step.left || step.ask !== undefined) step = turn.add(id, askCall(parsed.form.questions[0]!.text[0]!));
 		return new Promise((done, failed) => {
-			step.ask = new Question(parsed.form, (answer, content) => {
+			const ask = new Question(parsed.form, (answer) => {
 				log("answered", { turn: turn.id, answer });
-				if (content === undefined) failed(new AcpRpcError(-32603, answer === "chat" ? AGY_QUESTION_CLOSED : "Roam could not show the question"));
+				if (!ask.out) return failed(new AcpRpcError(-32603, answer === "chat" ? AGY_QUESTION_CLOSED : answer === "late" ? "Nobody answered the question in time. Ask it in the chat." : "Roam could not show the question"));
 				// AGY can go away with the answer on its way.
-				else done(new AcpReply({ action: "accept", content }, (delivered) => void (delivered || this.#stored.owe(turn.id, "lateAnswer"))));
+				done(
+					new AcpReply({ action: "accept", content: ask.content }, (delivered) => {
+						if (!delivered) this.#tooLate(turn);
+						turn.end(step, delivered ? ask.heard : LATE);
+					}),
+				);
 			});
-			turn.asks.add(step.ask);
+			step.ask = ask;
+			turn.asks.add(ask);
 		});
 	}
 
