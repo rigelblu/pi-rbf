@@ -97,6 +97,7 @@ set -e
 grep '^ *[✔✖] ' "$T/out.txt" | grep -Ev -- '-test\.ts \(' | grep -E "^ *✔ (${NAME:-.})" >/dev/null || fail "No test passed for \"$NAME\"."
 grep -Eq '^ℹ skipped 0' "$T/out.txt" || fail "Some tests were skipped."
 ! grep -q "outie-marker-23" "$T/out.txt" || fail "A log holds a post's words."
+! { [[ -s "$T/tmp/keys.txt" ]] && grep -qFf "$T/tmp/keys.txt" "$T/out.txt"; } || fail "A log holds the key in a post's address."
 for _ in {1..80}; do pgrep -f "$T" >/dev/null || break; sleep 0.25; done
 ! pgrep -fl "$T" || fail "These are still running."
 echo "Pictures, if any: $SHOTS"

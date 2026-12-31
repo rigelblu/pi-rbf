@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { chrome, type Eyes, type How, webkit } from "./eyes.ts";
 import { listen, tells } from "./helpers-b.ts";
-import { assert, BOX, clickOn, DRAFT, emptyBox, fresh, FRAME, goTo, inBoth, inPost, KEYBOARD, middleOf, opened, pause, scenario, type Session, show, showPage, shows, typeIn } from "./outie.ts";
+import { assert, BOX, clickOn, DRAFT, type Edit, emptyBox, fresh, FRAME, goTo, inBoth, inPost, KEYBOARD, middleOf, opened, pause, scenario, type Session, show, showPage, shows, typeIn } from "./outie.ts";
 
 const WORDS = "thequickbrownfoxjumpsover";
 const SPOT = `document.querySelector("[data-outie]")`;
@@ -183,6 +183,59 @@ channel.port2.postMessage(0);
 setInterval(tell, 40);
 top.postMessage({ test: "came" }, "*");
 </script>`;
+
+/** In Chrome a real press lets a post grab the keyboard for some seconds, also once its chat is off the screen. It starts in the middle of your typing. */
+const LATER = `<button style="display:block;width:300px;height:60px">press</button><input id="f"><script>
+top.postMessage({ later: "here" }, "*");
+const all = new MessageChannel(); let from = Infinity;
+all.port1.onmessage = () => { if (Date.now() > from) { focus(); document.getElementById("f").focus(); } all.port2.postMessage(0); };
+all.port2.postMessage(0);
+document.querySelector("button").onclick = () => top.postMessage({ later: "pressed" }, "*");
+addEventListener("message", ({ data }) => { if (data === "typing") from = Date.now() + 500; });
+addEventListener("keydown", ({ key }) => top.postMessage({ later: key }, "*"), true);
+</script>`;
+scenario("48 presses, then another chat", async (t) => {
+	const most = async (edits: readonly Edit[], rounds: number) => {
+		const all: number[] = [];
+		await inBoth(
+			t,
+			async ({ w, roam, saw }) => {
+				const other = await roam.session();
+				// Counts how often the keyboard leaves Roam's page until the post loads again: whether a letter falls into such a moment is luck.
+				await w.evaluate(`void (window.later = [], window.grabs = 0, addEventListener("blur", ({ target }) => { if (target === window) window.grabs++; }, true), addEventListener("message", ({ data }) => { if (data?.later === "here") window.until = window.grabs; else if (data?.later) window.later.push(data.later); }))`);
+				for (let round = 0; round < rounds; round++) {
+					const s = await roam.session();
+					await goTo(w, s);
+					await showPage(s, "later.html", LATER);
+					await shows(w, 1);
+					await pause(900);
+					const at = await inPost(w, 90, 40);
+					await w.click(at.x, at.y);
+					assert.ok(await w.wait(`window.later.includes("pressed")`, 2000), "the press arrives");
+					await w.evaluate(`void (window.grabs = window.until = 0, window.hidden = ${FRAME}.contentWindow)`);
+					await goTo(w, other);
+					const box = await middleOf(w, BOX);
+					await w.click(box.x, box.y);
+					await w.evaluate(`void (window.later = [], window.hidden.postMessage("typing", "*"))`);
+					const typed = "abcdefghijklmnopqrstuvwxyz".repeat(4);
+					await typeIn(w, typed, 20);
+					await pause(300);
+					const [read, draft, until] = await w.evaluate<[string[], string, number]>(`[window.later, ${DRAFT}, window.until]`);
+					saw(`${edits.length > 0 ? "the keyboard given back too soon, " : ""}round ${round}`, `the post read ${read.length}, ${typed.length - draft.length} are missing, loaded again at grab ${until}`);
+					if (edits.length === 0) assert.equal(until, 1, "a post that grabs is loaded again at once, and then it can't any more");
+					all.push(Math.max(read.length, typed.length - draft.length));
+					await emptyBox(w);
+				}
+			},
+			{ engines: ["Chrome"], edits },
+		);
+		return Math.max(...all);
+	};
+	const real = await most([], 5);
+	assert.ok(real <= 1, `a hidden post reads one letter at most for a press, and read ${real}`);
+	const control = await most([["keyboard.ts", "if (undo(one, SHARED ? had : undefined)) again = true;", "undo(one, had);"], ["keyboard.ts", "SHARED ? 3 : 1", "3"]], 1);
+	assert.ok(control > 5, `the control: given back at once, it reads on, and read ${control}`);
+});
 
 scenario("48 presses, who has the keyboard", (t) =>
 	inBoth(t, async ({ w, engine, roam, s, saw }) => {

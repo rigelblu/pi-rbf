@@ -36,6 +36,12 @@ export type Eyes = {
 	/** Two fingers over the page. */
 	wheel(x: number, y: number, dx: number, dy: number, times?: number): Promise<void>;
 	size(width: number, height: number): Promise<void>;
+	/** Chrome only: from now on it's a phone or a tablet of this size, pressed with fingers. */
+	hand?(width: number, height: number): Promise<void>;
+	/** Chrome only: from now on it takes any certificate. WebKit's window does for this Mac's own names. */
+	trust?(): Promise<void>;
+	/** Chrome only: where your fingers are now. None ends the touch. */
+	fingers?(type: "touchStart" | "touchMove" | "touchEnd", at: readonly { x: number; y: number }[]): Promise<void>;
 	dark(on: boolean): Promise<void>;
 	shot(name: string): Promise<void>;
 	/** What the browser was asked to open or load so far, one line each. */
@@ -131,6 +137,12 @@ export async function chrome(s: Session): Promise<Eyes> {
 			for (let i = 0; i < times; i++) await mouseEvent({ type: "mouseWheel", x, y, deltaX: dx, deltaY: dy });
 		},
 		size,
+		hand: async (width, height) => {
+			await b.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+			await b.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+		},
+		trust: async () => void (await b.call("Security.setIgnoreCertificateErrors", { ignore: true })),
+		fingers: async (type, touchPoints) => void (await b.call("Input.dispatchTouchEvent", { type, touchPoints })),
 		dark: async (on) => void (await b.colorScheme(on ? "dark" : "light")),
 		shot: async (name) => void (await b.screenshot(shotOf(name))),
 		asked: async () => {
