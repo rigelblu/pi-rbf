@@ -32,9 +32,7 @@ export type StepEnd = { readonly state: StepState; readonly output: string };
 export type Step = { readonly id: string; readonly agyId: string; readonly call: StepCall; end?: StepEnd; left?: true | undefined; ask?: Ask };
 type Shown = { readonly text: string } | { readonly thinking: string } | { readonly step: Step } | { readonly over: true };
 
-/** What Roam shows Tom, as one of the plugin's request types. */
 export type Card = ({ readonly type: typeof Approval.name; readonly input: Static<typeof Approval.input> } | { readonly type: typeof AgyQuestion.name; readonly input: Static<typeof AgyQuestion.input> }) & { readonly why: string };
-/** How Roam says a request ended. `result` is Tom's answer. */
 export type Settled = { readonly status: "resolved" | "declined" | "expired" | "closed"; readonly result?: unknown };
 /** `closed`: nobody can answer it anymore. */
 export type CardAnswer = "yes" | "closed" | keyof typeof NOT_RUN | "answered" | keyof typeof NOT_PICKED;
@@ -56,7 +54,6 @@ export class Ask {
 		readonly reply: (answer: CardAnswer) => void,
 	) {}
 
-	/** What Tom's answer on the card means. */
 	read({ status }: Settled): CardAnswer {
 		return ({ resolved: "yes", declined: "no", expired: "late", closed: "closed" } as const)[status];
 	}
@@ -76,9 +73,7 @@ export class Ask {
 	}
 }
 
-/** AGY's question. Its answer goes back as the content AGY's form asks for. */
 export class Question extends Ask {
-	/** What AGY gets, once Tom has answered. */
 	content: Record<string, unknown> | undefined;
 	#lines = "";
 
@@ -220,7 +215,6 @@ export function endOf({ stopReason, unconfirmed, diverged }: AcpPromptResult, wh
 	return ["finished", stopReason === "refusal" ? "declined" : "limit"];
 }
 
-/** The call a question shows under, whether AGY made one or not. */
 export const askCall = (question: string): StepCall => ({ name: ASK_QUESTION, kind: "question", title: cleanText(question).slice(0, 2_000) || ASK_QUESTION });
 
 export function callOf({ name, kind, title, rawInput }: Partial<AcpToolUpdate>): StepCall {

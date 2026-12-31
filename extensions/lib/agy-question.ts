@@ -33,7 +33,7 @@ export type FormAnswer =
 	| { kind: "number"; number: number }
 	| { kind: "yesno"; yes: boolean };
 export type UnsupportedCause = "mode" | "schema" | "empty" | "count" | "options" | "format" | "type" | "title" | "bounds";
-/** `at` counts questions from 1; `question` in `FormResult` counts from 0. */
+/** `at` counts questions from 1. */
 export type ParsedForm = { ok: true; form: AgyQuestionForm } | { ok: false; cause: UnsupportedCause; at?: number };
 
 type Obj = Record<string, unknown>;
@@ -241,7 +241,6 @@ export function optionParts(title: string): AskedOption {
 	return { name: short ?? name, gain: gain ?? "", cost: cost ?? "", recommended: name !== title };
 }
 
-/** The form as a page or an alert shows it. Pi's own words for a yes/no question's options, as in Pi's form. */
 export function askedOf({ questions }: AgyQuestionForm): AskedQuestion[] {
 	return questions.map((question) => {
 		const options = question.kind === "yesno" ? ["Yes", "No"].map(optionParts) : "options" in question ? question.options.map(({ title }) => optionParts(title)) : [];
@@ -252,7 +251,6 @@ export function askedOf({ questions }: AgyQuestionForm): AskedQuestion[] {
 	});
 }
 
-/** AGY's reply for what a page or an alert sent back, or `undefined` when a part of it doesn't fit its question. */
 export function givenContent(form: AgyQuestionForm, given: readonly Given[]): Record<string, unknown> | undefined {
 	const asked = askedOf(form);
 	if (given.length !== asked.length || asked.some((question, i) => misfit(question, given[i]!) !== undefined)) return undefined;
@@ -273,13 +271,12 @@ export function givenContent(form: AgyQuestionForm, given: readonly Given[]): Re
 /** Whether every question has a field, so "check it first" can go out as a written answer. */
 export const canCheck = (form: AgyQuestionForm): boolean => form.questions.every((question) => "otherKey" in question && question.otherKey !== undefined);
 
-/** The instruction in every question's field, or AGY takes the empty ones as answered with nothing. His own words go in the first. */
+/** The instruction in every question's field, or AGY takes the empty ones as answered with nothing. */
 export function checkContent(form: AgyQuestionForm, words: string): Record<string, unknown> | undefined {
 	if (!canCheck(form)) return undefined;
 	return Object.fromEntries(form.questions.map((question, i) => [(question as { otherKey: string }).otherKey, checkWords(i === 0 ? words : "")]));
 }
 
-/** An answer as the step's row shows it: each pick with its number, then his words. */
 export function givenLines(form: AgyQuestionForm, given: readonly Given[]): string {
 	const asked = askedOf(form);
 	return asked

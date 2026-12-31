@@ -188,7 +188,6 @@ function Asked({ input: { kind, what, more } }: { readonly input: Static<typeof 
 	);
 }
 
-/** AGY's question, in Roam's own look. The words are the plugin's, so the form can serve other agents too. */
 function AskedForm(props: RequestFormProps<QuestionInput, QuestionAnswer>) {
 	const { t } = useMessages(messages);
 	const plain = ["send", "checkFirst", "checkFirstHint", "askInChat", "recommended", "ownAnswer", "noteOrOwn", "note", "own", "yourAnswer", "tryAgainAny", "tooLong", "notSaved", "meanwhile", "checked"] as const;

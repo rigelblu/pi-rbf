@@ -93,18 +93,15 @@ export type Askable = {
 const typedOf = ({ kind, fits: { integer = false, minimum, maximum, ...text } }: Askable): TypedQuestion =>
 	kind === "number" ? { kind, integer, ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) } : { kind: "text", ...text };
 
-/** What a text or number question takes, in words. Empty for one that takes anything, and for a choice. */
 export const saysOf = (question: Askable): string => (question.kind === "text" || question.kind === "number" ? typedField(typedOf(question)).phrase : "");
 
 /** Tom's words when he wants AGY to check its pick first. They go out as a written answer: AGY's own program answers a refused question, and its model never reads why. */
 export const CHECK_FIRST = "I haven't picked yet. First run the convo-is-very-best skill on your recommendation, then ask me this again.";
-/** The instruction with his own words under it. */
 export const checkWords = (words: string): string => (words.trim() === "" ? CHECK_FIRST : `${CHECK_FIRST}\n\n${words.trim()}`);
 
 const tooLong = (words: string) => new TextEncoder().encode(JSON.stringify(words)).length > AGY_FIELD_MAX_BYTES;
 export const checkFits = (words: string): boolean => !tooLong(`${CHECK_FIRST}\n\n${words}`);
 
-/** Why AGY can't get this answer: there is none yet, its words are too long, or it doesn't fit the question. `undefined` when it can. */
 export function misfit(question: Askable, { picks, text }: Given): "none" | "long" | "wrong" | undefined {
 	const words = text.trim();
 	// Uncut: Roam saves it as it came.
