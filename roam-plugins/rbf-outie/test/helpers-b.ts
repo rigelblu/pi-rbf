@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createServer, type IncomingHttpHeaders, request } from "node:http";
+import { createServer, get, type IncomingHttpHeaders, request } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname } from "node:path";
@@ -57,6 +57,16 @@ export const pressable = async (w: Eyes, what: string, selector: string): Promis
 	assert.deepEqual(hidden, [], `${w.engine}: ${what}: each can be pressed`);
 	return seen;
 };
+
+/** What Roam's server answers a frame that asks for this page. */
+export const answered = (src: string) =>
+	new Promise<{ status?: number; type?: string; text: string }>((done, fail) => {
+		get(src, { headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "cross-site" } }, (res) => {
+			let text = "";
+			res.setEncoding("utf8").on("data", (chunk) => (text += chunk));
+			res.on("end", () => done({ status: res.statusCode, type: res.headers["content-type"], text }));
+		}).on("error", fail);
+	});
 
 /** What a page of the outie's own says, read as the owner reads it: three clicks on the words in its middle copy them. `size`: the post's own. */
 export const wordsInPost = async (w: Eyes, size: { wide: number; high: number }): Promise<string> => {

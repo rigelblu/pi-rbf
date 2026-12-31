@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { get } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { boxOf, listen, swipe, telling, tells, wordsInPost } from "./helpers-b.ts";
+import { answered, boxOf, listen, swipe, telling, tells, wordsInPost } from "./helpers-b.ts";
 import { assert, BOX, FACE, FIXTURES, FRAME, inBoth, inPost, pane, pause, scenario, type Session, show, showPage, shows } from "./outie.ts";
 
 const ffmpeg = (words: string[]) => execFileSync(process.env.OUTIE_FFMPEG!, ["-v", "error", "-y", ...words], { maxBuffer: 100_000_000 });
@@ -31,16 +30,6 @@ const WAYS = `<script>
 </script>`;
 type Size = { wide: number; high: number };
 type Way = Cut & { way: string };
-
-/** What Roam's server answers a frame that asks for this page. */
-const served = (src: string) =>
-	new Promise<string>((done, fail) => {
-		get(src, { headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "cross-site" } }, (res) => {
-			let text = "";
-			res.on("data", (chunk) => (text += chunk));
-			res.on("end", () => done(text));
-		}).on("error", fail);
-	});
 
 scenario("38 files", (t) =>
 	inBoth(t, async ({ w, engine, s, saw }) => {
@@ -141,7 +130,7 @@ scenario("38 files", (t) =>
 
 		await put(s, file("one.pdf"));
 		const words = "A PDF doesn't show here. ⌥⇧O opens this page in your browser";
-		assert.ok((await served(await w.evaluate<string>(`${FRAME}.src`))).includes(words), "the outie is served its own words for a PDF");
+		assert.ok((await answered(await w.evaluate<string>(`${FRAME}.src`))).text.includes(words), "the outie is served its own words for a PDF");
 		const copied = await wordsInPost(w, { wide, high });
 		saw("for a PDF the outie says", copied);
 		assert.equal(copied, words, "for a PDF the outie says that it can't, and what to press");
