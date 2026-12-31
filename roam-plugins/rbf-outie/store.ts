@@ -6,6 +6,8 @@ const Posts = outie.table("posts", {
 	columns: { session: SessionId, n: int(), url: str(), before: str(), stuck: bool() },
 	key: ["session"],
 });
+/** The last post of a chat that you've seen, on any device. A table of its own: with a new shape for `posts`, the version before this one couldn't post any more. */
+const Seen = outie.table("seen", { version: 1, columns: { session: SessionId, n: int() }, key: ["session"] });
 const Clicks = outie.table("clicks", {
 	version: 1,
 	columns: { session: SessionId, key: str(), text: str() },
@@ -54,6 +56,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(Store, (_params, self) => {
 		const posts = self.table(Posts);
 		const clicks = self.table(Clicks);
+		const seen = self.table(Seen);
 		const clicksOf = (session: SessionId) => query(Clicks).where((row) => eq(row.session, session));
 		return {
 			posts: self.queries(
@@ -80,6 +83,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					if (row?.n === n && row.stuck !== stuck) tx.put(posts, { ...row, session, stuck });
 					return null;
 				}, ctx),
+			seen: self.queries(seen, { reads: ["n"], map: ({ n }) => ({ n }) }, { of: ({ session }: { session: SessionId }) => query(Seen).where((row) => eq(row.session, session)) }),
+			// It only rises, and never past the newest: a device that's behind can't make a post new again.
+			saw: ({ session, n }, ctx) =>
+				self.tx(async (tx) => {
+					const newest = (await tx.get(posts, { session }))?.n ?? 0;
+					const was = (await tx.get(seen, { session }))?.n ?? 0;
+					if (n > was && n <= newest) tx.put(seen, { session, n });
+					return null;
+				}, ctx),
 			clicked: ({ session, key, text }, ctx) =>
 				self.tx(async (tx) => {
 					const keys = new Set([key]);
@@ -96,6 +108,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			forget: ({ session }, ctx) =>
 				self.tx(async (tx) => {
 					tx.delete(posts, { session });
+					tx.delete(seen, { session });
 					tx.deleteWhere(clicks, (row) => eq(row.session, session));
 					return null;
 				}, ctx),

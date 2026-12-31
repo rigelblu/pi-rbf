@@ -7,9 +7,11 @@ export const outie = plugin("rbf.outie");
 export const POSTS = 50;
 export const KEYS = 20;
 
-/** What a chat's page follows: its newest post, and where this Roam serves it. */
+/**
+ * What a chat's page follows: its newest post, and where this Roam serves it. `seen`: the last post you've seen on any device.
+ */
 export const Newest = outie.remote("newest", {
-	version: 1,
+	version: 2,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -17,8 +19,9 @@ export const Newest = outie.remote("newest", {
 		post: union([nul(), obj({ n: int(), src: str(), cleared: bool(), stuck: bool() })]),
 		machine: union([nul(), MachineId]),
 		name: str(),
+		seen: int(),
 	},
-	methods: { browse: method(obj({ at: str() })) },
+	methods: { browse: method(obj({ at: str() })), saw: method(obj({ n: int() }), int()) },
 });
 
 /**
@@ -37,6 +40,8 @@ export const Page = outie.remote("page", {
 /** `before`: the posts before it, the oldest first, as JSON. `stuck`: Roam's page stood still while it was open, and hasn't moved since. */
 export const PostRow = obj({ n: int(), url: str(), before: str(), stuck: bool() });
 
+export const SeenRow = obj({ n: int() });
+
 /** Where each chat's posts are served, a port of its own: `place` answers `:<port>`, and `forget` ends it. */
 export const Door = outie.local("door", {
 	version: 1,
@@ -52,6 +57,8 @@ export const Store = outie.local("store", {
 		post: method(obj({ session: SessionId }), union([nul(), PostRow])),
 		put: method(obj({ session: SessionId, url: str() }), PostRow),
 		stuck: method(obj({ session: SessionId, n: int(), stuck: bool() })),
+		seen: queries(SeenRow, { of: obj({ session: SessionId }) }),
+		saw: method(obj({ session: SessionId, n: int() })),
 		clicked: method(obj({ session: SessionId, key: str(), text: str() })),
 		saved: method(obj({ session: SessionId }), str()),
 		forget: method(obj({ session: SessionId })),
