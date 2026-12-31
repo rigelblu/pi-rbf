@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.38.0 (2026-12-31)
+## 🟠⋯ Added for End Users
+- 2026-12-31 - feat | write to your agents in Pi Roam in your own agent prompt box: one line tall until you write more, with your skills under `/` anywhere in a sentence, each a blue word once picked, and words that say when a message reaches a busy agent (`↵ at its next step`, `⌥↵ when it's done`). A message that ends in a path, like `look at /Volumes/disk/shop`, sends with Enter. The + and ⌘U add a file; *Feature*, *Machine* and *Folder* in it say "Coming soon". Drafts, uploads, `@`, `/compact` and the figures stay Roam's own. A message that ends in one word after a `/`, like `put it in /etc`, picks a skill when one matches: press Escape first, or write `/etc/`. Prompt templates aren't listed under `/`. Install it with `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. No **Apply** there → the plugin's README has the command that does the same. Take it out with `install.sh --remove`, and Roam's own box is back with your draft in it. Not tried on a phone. Tested with Roam 1.12.0 (202612251826) (#pi-104.1)
+
+---
+
 # 🔵⋯ v0.37.2 (2026-12-31)
 ## 🟠⋯ Changed for End Users
 - 2026-12-31 - feat | open any page in your outie in Pi Roam without it sending something out unseen: a page loads its own files, Figma boards, Google Fonts, and an app of yours on this Mac, in a frame. Anything else from the web is kept from it, and a line at its bottom names the site for a few seconds: `Blocked: cdn.example.com`. To allow a site, add it to `FROM_WEB` in `roam-plugins/rbf-outie/pages.ts` and install again. It isn't a full lock against a script written to get around it: the plugin's README says how, and what that could send. To get it, run `bash roam-plugins/rbf-outie/install.sh` again and press **Apply** on Roam's **Plugins** page (#pi-83.3)
