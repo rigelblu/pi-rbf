@@ -1,0 +1,417 @@
+/* Tom's design language, by its own names (00-style-tokens-roam.json). A test compares each value with that file. */
+:global([data-composer]),
+:global([data-suggestions]),
+:global([data-mention-type="pi.prompt.skill"]),
+.menu {
+	--rbf-page-float: light-dark(#ffffff, #333333);
+	--rbf-line-box: light-dark(#dbdbdb, #ffffff29);
+	--rbf-text-main: light-dark(#111111, #f6f6f6);
+	--rbf-text-soft: light-dark(#5c5c5c, #b0b0b0);
+	--rbf-text-link: light-dark(#2a6581, #78b5d4);
+	--rbf-fill-soft: light-dark(#0000000f, #ffffff17);
+	--rbf-fill-press: light-dark(#0000001f, #ffffff2e);
+	--rbf-fill-main: #2a6581;
+	--rbf-fill-main-point: #225369;
+	--rbf-fill-main-press: #193f50;
+	--rbf-shadow-box: 0 1px 2px light-dark(#0000000d, #0000004d), 0 3px 10px light-dark(#0000000f, #00000059);
+	--rbf-shadow-float: 0 1px 2px light-dark(#0000001f, #00000066), 0 6px 22px light-dark(#00000021, #00000080);
+	--rbf-round-box: 14px;
+	--rbf-round-icon: 8px;
+	--rbf-round-part: 6px;
+	--rbf-size-box-most: 180px;
+	--rbf-size-icon: 32px;
+	--rbf-size-glyph: 20px;
+	--rbf-size-row: 36px;
+	--rbf-size-menu: 284px;
+	--rbf-size-skills-most: 264px;
+	--rbf-font: -apple-system, system-ui, sans-serif;
+	--rbf-type-read: 400 16px / 24px var(--rbf-font);
+	--rbf-type-row: 400 15px / 21px var(--rbf-font);
+	--rbf-type-note: 400 12px / 18px var(--rbf-font);
+}
+
+/* The box. Roam stacks his words over a row of buttons. Here they share one row, with the buttons at its bottom. */
+:global([data-composer-field][data-composer-field]) {
+	flex-direction: row;
+	align-items: flex-end;
+	gap: 4px;
+	padding: 6px 8px;
+	border: 1px solid var(--rbf-line-box);
+	border-radius: var(--rbf-round-box);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-box);
+}
+
+:global([data-composer-field] > div:last-child) {
+	display: contents;
+}
+
+:global([data-composer-field] > :first-child) {
+	flex: 1 1 0;
+	min-inline-size: 0;
+	margin-inline: 0;
+	max-block-size: min(var(--rbf-size-box-most), 40dvh);
+	font: var(--rbf-type-read);
+}
+
+:global([data-composer-field] [data-message]) {
+	min-block-size: 36px;
+	padding: 6px;
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-read);
+}
+
+:global([data-composer-field] [data-message][data-empty]::before) {
+	inset-inline: 6px;
+	color: var(--rbf-text-soft);
+}
+
+/* The hint is ours (ROAM_WORDS.placeholder). In a helper's chat it's Roam's own, and stays whole. */
+@container (inline-size < 320px) {
+	:global([data-composer-field] [data-message][data-empty][aria-placeholder="/ for skills, @ to mention"]:not([data-composing])::before) {
+		content: "/ for skills";
+	}
+}
+
+/* Our + opens Roam's own file picker, so Attach only has to be in the page. If our + breaks, Attach is back. */
+:global([data-composer-field]:has([data-rbf-plus]) [data-composer-attach]) {
+	display: none;
+}
+
+.plus {
+	order: -1;
+}
+
+.plus.plus,
+:global([data-composer-field] [data-composer-chat-mode]),
+:global([data-composer-field] [data-composer-send]),
+:global([data-composer-field] [data-composer-stop]) {
+	flex: none;
+	inline-size: var(--rbf-size-icon);
+	block-size: var(--rbf-size-icon);
+	margin: 0 0 2px;
+	border-radius: var(--rbf-round-icon);
+	color: var(--rbf-text-soft);
+}
+
+.plus.plus::before,
+:global([data-composer-field] [data-composer-chat-mode]::before),
+:global([data-composer-field] [data-composer-send]::before),
+:global([data-composer-field] [data-composer-stop]::before) {
+	--icon-button-fill: transparent;
+	--icon-button-fill-hover: var(--rbf-fill-soft);
+	--icon-button-fill-active: var(--rbf-fill-press);
+
+	inline-size: 100%;
+	block-size: 100%;
+	box-shadow: none;
+	transition: background-color 150ms;
+}
+
+.plus.plus > svg,
+:global([data-composer-field] [data-composer-send] > svg),
+:global([data-composer-field] [data-composer-stop] > svg) {
+	inline-size: var(--rbf-size-glyph);
+	block-size: var(--rbf-size-glyph);
+}
+
+.plus[data-popup-open]::before {
+	--icon-button-fill: var(--rbf-fill-press);
+	--icon-button-fill-hover: var(--rbf-fill-press);
+}
+
+:global([data-composer-field] [data-composer-send]:not([data-disabled], :disabled)) {
+	color: #ffffff;
+}
+
+:global([data-composer-field] [data-composer-send]:not([data-disabled], :disabled)::before) {
+	--icon-button-fill: var(--rbf-fill-main);
+	--icon-button-fill-hover: var(--rbf-fill-main-point);
+	--icon-button-fill-active: var(--rbf-fill-main-press);
+}
+
+:global([data-composer-field] [data-composer-stop]) {
+	color: var(--rbf-text-main);
+}
+
+:global([data-composer-field] [data-composer-stop]::before) {
+	--icon-button-fill: var(--rbf-fill-soft);
+	--icon-button-fill-hover: var(--rbf-fill-press);
+}
+
+:global([data-composer-field] button:focus-visible),
+:global([data-composer-footer] :is(button, [role="combobox"]):focus-visible) {
+	outline: 2px solid var(--rbf-text-link);
+	outline-offset: 2px;
+}
+
+/* The line under the box. */
+:global([data-composer-footer][data-composer-footer]) {
+	flex-wrap: nowrap;
+	align-items: center;
+	justify-content: flex-end;
+	block-size: 26px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+:global([data-composer-footer] button) {
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.keys {
+	display: flex;
+	flex: none;
+	gap: 16px;
+	margin-inline: 14px auto;
+	white-space: nowrap;
+}
+
+.right {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	min-inline-size: 0;
+	overflow: visible;
+}
+
+/* Only the model's name gives way. */
+.right > * {
+	flex: none;
+}
+
+.right > .model {
+	display: flex;
+	flex: 0 1 auto;
+	min-inline-size: 0;
+}
+
+@container (inline-size < 460px) {
+	:global([data-composer-footer]):has(.keys) .right {
+		display: none;
+	}
+}
+
+/* On a touch screen Enter adds a line, so the two keys say nothing there. With its keyboard up, Roam hides the line. */
+@media (pointer: coarse) and (not (any-pointer: fine)) {
+	.keys {
+		display: none;
+	}
+
+	:global([data-composer][data-keyboard-up]:has([data-composer-field]:focus-within) [data-composer-footer][data-composer-footer]) {
+		display: none;
+	}
+}
+
+/* Roam lets both grow a little as they open. Here nothing moves: they only fade in. */
+.menu.menu,
+:global([data-suggestions][data-suggestions]) {
+	transform: none;
+}
+
+/* The + menu. */
+.menu.menu {
+	box-sizing: border-box;
+	inline-size: var(--rbf-size-menu);
+	min-inline-size: 0;
+	padding: 6px;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	font: var(--rbf-type-row);
+}
+
+.item.item {
+	block-size: var(--rbf-size-row);
+	padding: 0 10px;
+	border-radius: var(--rbf-round-part);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+}
+
+.item.item[data-highlighted] {
+	background: var(--rbf-fill-soft);
+}
+
+.item.item:active:not([data-disabled]) {
+	background: var(--rbf-fill-press);
+}
+
+.item.item > :first-child {
+	inline-size: 18px;
+	block-size: 18px;
+	color: var(--rbf-text-soft);
+}
+
+.item.item > :nth-child(2) {
+	padding-inline-start: 10px;
+}
+
+/* Roam sizes what's at a row's end as an icon. */
+.item.item > :last-child {
+	inline-size: auto;
+	block-size: auto;
+}
+
+.aside {
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	white-space: nowrap;
+}
+
+.gap {
+	block-size: 10px;
+}
+
+/* The list under "/" and "@": as wide as the box, and 8 px above it. web.tsx says where the box is (useListPlace). */
+:global([data-suggestions][data-suggestions]) {
+	container-type: inline-size;
+	box-sizing: border-box;
+	inline-size: min(36rem, var(--available-width));
+	max-block-size: min(var(--rbf-size-skills-most), var(--available-height));
+	max-inline-size: none;
+	padding: 6px;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+	overflow-x: hidden;
+}
+
+/* Roam writes its own place, at the cursor, on the element itself. */
+:global(:root[data-rbf-list] [data-side]:has(> [data-suggestions])) {
+	position: fixed !important;
+	inset: auto auto calc(var(--rbf-list-bottom) + 8px) var(--rbf-list-left) !important;
+	transform: none !important;
+}
+
+:global(:root[data-rbf-list] [data-suggestions][data-suggestions]) {
+	inline-size: var(--rbf-list-width);
+	max-block-size: min(var(--rbf-size-skills-most), calc(var(--rbf-list-top) - 16px));
+}
+
+:global([data-suggestions] [role="group"] > [aria-hidden]) {
+	padding: 6px 10px 2px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+:global([data-suggestions] [data-suggestion][data-suggestion]) {
+	block-size: var(--rbf-size-row);
+	padding: 0 10px;
+	border-radius: var(--rbf-round-part);
+	font: var(--rbf-type-row);
+}
+
+:global([data-suggestions] [data-suggestion][data-highlighted]) {
+	background: var(--rbf-fill-soft);
+}
+
+:global([data-suggestions] [data-suggestion]:active:not([data-stale], [data-disabled])) {
+	background: var(--rbf-fill-press);
+}
+
+/* Roam's row is an icon, a name, and what it does. */
+:global([data-suggestions] [data-suggestion] > span + span) {
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+/* Skills and commands: no icon, a blue name, and what each does lined up beside it. */
+:global([data-suggestions] [role="listbox"]) {
+	display: grid;
+	grid-template-columns: fit-content(60%) minmax(0, 1fr);
+}
+
+:global([data-suggestions] [role="group"]) {
+	grid-column: 1 / -1;
+}
+
+:global([data-suggestions] [data-suggestion-group="pi.prompt.skill"]),
+:global([data-suggestions] [data-suggestion-group="rbf.agent-prompt-box.compact"]) {
+	display: grid;
+	grid-template-columns: subgrid;
+}
+
+:global([data-suggestions] [data-suggestion-group="pi.prompt.skill"] > *),
+:global([data-suggestions] [data-suggestion-group="rbf.agent-prompt-box.compact"] > *) {
+	grid-column: 1 / -1;
+}
+
+:global([data-suggestions] [data-suggestion-group="pi.prompt.skill"] > [data-suggestion]),
+:global([data-suggestions] [data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion]) {
+	display: grid;
+	grid-template-columns: subgrid;
+	column-gap: 18px;
+}
+
+:global([data-suggestion-group="pi.prompt.skill"] > [data-suggestion] > svg) {
+	display: none;
+}
+
+:global([data-suggestion-group="pi.prompt.skill"] > [data-suggestion] > span:first-of-type),
+:global([data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion] > span:first-of-type) {
+	color: var(--rbf-text-link);
+}
+
+:global([data-suggestion-group="pi.prompt.skill"] > [data-suggestion] > span + span),
+:global([data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion] > span + span) {
+	margin: 0;
+	padding: 0;
+}
+
+@container (inline-size < 460px) {
+	:global([data-suggestions] [data-suggestion-group="pi.prompt.skill"] > [data-suggestion][data-suggestion]),
+	:global([data-suggestions] [data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion][data-suggestion]) {
+		grid-template-columns: minmax(0, 1fr);
+		align-content: center;
+		block-size: 46px;
+	}
+}
+
+/* A picked skill is a blue word in his sentence, in the box and in a sent message. Roam draws a pill: an icon, then a
+   label in a box of its own. Every box around the word goes, or the line grows by a pixel. */
+:global([data-chip-content]:has(> [data-mention-type="pi.prompt.skill"])),
+:global([data-mention-copy]:has(> [data-mention-type="pi.prompt.skill"])),
+:global([data-mention-type="pi.prompt.skill"][data-mention-type]),
+:global([data-mention-type="pi.prompt.skill"][data-mention-type] > :last-child),
+:global([data-mention-type="pi.prompt.skill"][data-mention-type] > :last-child > :last-child) {
+	display: inline;
+	max-inline-size: none;
+	margin: 0;
+	padding: 0;
+	overflow: visible;
+	font: inherit;
+	vertical-align: baseline;
+	white-space: inherit;
+}
+
+:global([data-mention-type="pi.prompt.skill"][data-mention-type]) {
+	border: 0;
+	border-radius: 0;
+	background: none;
+	box-shadow: none;
+}
+
+:global([data-mention-type="pi.prompt.skill"][data-mention-type]),
+:global([data-mention-type="pi.prompt.skill"][data-mention-type] > :last-child) {
+	color: var(--rbf-text-link);
+}
+
+:global([data-mention-type="pi.prompt.skill"] > :has(> svg)) {
+	display: none;
+}
+
+:global([data-mention-type="pi.prompt.skill"] > :last-child::before) {
+	content: "/";
+}
+
+/* The keys are on it, before a Backspace takes it out. */
+:global([data-chip-id][data-selected] [data-mention-type="pi.prompt.skill"][data-mention-type]) {
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--rbf-text-link) 18%, transparent);
+}

@@ -11,7 +11,7 @@ let root = "";
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("a Roam plugin's test.sh", () => {
-	it("is looked at for every plugin", () => expect(plugins).toEqual(expect.arrayContaining(["rbf-agy", "rbf-outie", "rbf-ymd"])));
+	it("is looked at for every plugin", () => expect(plugins).toEqual(expect.arrayContaining(["rbf-agent-prompt-box", "rbf-agy", "rbf-outie", "rbf-ymd"])));
 
 	// `cd "$(mktemp -d …)"` stays where it is when mktemp fails. The script then took the folder it was run from for its own, and deleted it at the end.
 	it.each(plugins)("%s leaves the folder it's run from alone when it can't make its own", { timeout: 60_000 }, (plugin) => {
