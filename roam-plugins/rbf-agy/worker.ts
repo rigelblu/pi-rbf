@@ -81,6 +81,9 @@ export default defineFacet((host, self) => {
 		return chats.get(id);
 	};
 	const failed = (error: unknown) => reportError("rbf.agy: withdrawing a request", error, BACKGROUND_CONTEXT);
+	const unread = (error: unknown): undefined => {
+		reportError("rbf.agy: reading a request", error, BACKGROUND_CONTEXT);
+	};
 	const requests = async (ctx: Ctx<PiRoamPrincipal>) => await ctx.get(SessionRequests, { session: session! });
 	const desk: Desk = {
 		// Not Roam's `raiseAsAgents`: a Stop would cut it off, and leave a card nobody withdraws.
@@ -93,11 +96,12 @@ export default defineFacet((host, self) => {
 		withdraw: (request) => roam!.asWorker(async (ctx) => void (await (await ctx.get(SessionRequestWrites, { session: session! })).withdraw({ request }, ctx))).catch(failed),
 		close: async (request) => {
 			// Withdrawn even when it can't be read: left open, it would take an answer AGY never gets.
-			const status = () => roam!.asWorker(async (ctx) => (await (await requests(ctx)).read({ request }, ctx)).status).catch(failed);
+			const status = () => roam!.asWorker(async (ctx) => (await (await requests(ctx)).read({ request }, ctx)).status).catch(unread);
 			const before = (await status()) ?? "open";
 			if (before !== "open") return before === "resolved";
 			await desk.withdraw(request);
-			return (await status()) === "resolved";
+			const after = await status();
+			return after === undefined ? undefined : after === "resolved";
 		},
 		withdrawOld: () =>
 			(old ??= roam!

@@ -11,7 +11,7 @@ import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./
 import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
-import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
+import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn, UNSURE } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
@@ -170,10 +170,11 @@ export class Chat {
 
 	/** Closes the card of a question AGY no longer waits on. An answer that crossed the end of the turn is told as such, or Tom would think AGY has it. */
 	async #closeQuestion(turn: Turn, step: Step, card: RequestId | undefined, cards: Cards): Promise<void> {
-		if (card === undefined || step.end !== undefined || !(step.ask instanceof Question) || step.ask.out) return;
+		if (card === undefined || !(step.ask instanceof Question) || step.ask.out) return;
 		const late = await cards.close(card);
 		if (late) this.#tooLate(turn);
-		turn.end(step, late ? LATE : NOT_ANSWERED);
+		// When AGY ended the question itself, the step has its end already.
+		turn.end(step, late === undefined ? UNSURE : late ? LATE : NOT_ANSWERED);
 	}
 
 	/** Under the line that says how the turn ended. */

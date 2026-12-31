@@ -20,7 +20,7 @@ const NOT_RUN = {
 const NOT_CHANGED = "You said no. AGY didn't change it.";
 const NOT_PICKED = { chat: "You moved this question to the chat.", check: "You asked AGY to check its pick first.", late: "Not answered in time, so AGY asked it in the chat." };
 export const LATE: StepEnd = { state: "unknown", output: "AGY's turn ended before it got your answer." };
-const UNSURE: StepEnd = { state: "unknown", output: "AGY's turn ended, and it may not have got your answer." };
+export const UNSURE: StepEnd = { state: "unknown", output: "AGY's turn ended, and it may not have got your answer." };
 export const NOT_SHOWN: StepEnd = { state: "no", output: "Roam couldn't show this question, so AGY asked it in the chat." };
 export const NOT_ANSWERED: StepEnd = { state: "unknown", output: "Not answered. AGY's turn ended." };
 /** The call AGY makes first when it has a question. The question comes after it, with the same id. */
@@ -42,8 +42,8 @@ export type Cards = {
 	raise(card: Card, to: string): Promise<RequestId>;
 	answer(request: RequestId): Promise<Settled | undefined>;
 	withdraw(request: RequestId): Promise<void>;
-	/** Closes a card, and says whether Tom had answered it by then. */
-	close(request: RequestId): Promise<boolean>;
+	/** Closes a card, and says whether Tom had answered it by then. `undefined`: Roam couldn't be read. */
+	close(request: RequestId): Promise<boolean | undefined>;
 };
 
 /** AGY waiting for Tom. */
@@ -96,12 +96,12 @@ export class Question extends Ask {
 		return "answered";
 	}
 
-	/** Tom's answer is on its way to AGY, or there. */
+	/** Tom's answer is on its way to AGY, or was handed to it. Whether AGY read it, nobody knows. */
 	get out(): boolean {
 		return this.answered === "answered" || this.answered === "check";
 	}
 
-	/** How the step ends once AGY has the answer. */
+	/** How the step ends once the answer was handed to AGY. */
 	get heard(): StepEnd {
 		return this.answered === "check" ? { state: "no", output: NOT_PICKED.check } : { state: "ran", output: this.#lines };
 	}
@@ -178,7 +178,7 @@ export class Turn {
 		step.ask?.settle("closed");
 	}
 
-	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. An answer to a question ends it once AGY has it. */
+	/** Gives AGY its answer. A no ends the step: AGY can report a rejected one as completed. An answer to a question ends it once it was handed over. */
 	settle(step: Step, answer: CardAnswer) {
 		if (!step.ask!.settle(answer)) return;
 		const end = answer === "closed" ? undefined : step.ask!.endOn(answer, step.call);
@@ -219,7 +219,7 @@ export function endOf({ stopReason, unconfirmed, diverged }: AcpPromptResult, wh
 	return ["finished", stopReason === "refusal" ? "declined" : "limit"];
 }
 
-export const askCall = (question: string): StepCall => ({ name: ASK_QUESTION, kind: "question", title: cleanText(question).slice(0, 2_000) || ASK_QUESTION });
+export const askCall = (question: string): StepCall => ({ name: ASK_QUESTION, kind: "question", title: cleanText(question, 2_000) || ASK_QUESTION });
 
 export function callOf({ name, kind, title, rawInput }: Partial<AcpToolUpdate>): StepCall {
 	const { CommandLine: command, TargetFile: file, questions } = rawInput ?? {};

@@ -9,9 +9,9 @@ const LATE = "AGY's turn ended before it got your answer.";
 const later = "await new Promise((done) => setTimeout(done, 400));";
 
 /** `then` runs with AGY's question open, in a Roam whose plugin has `edit`. */
-const crossing = (name: string, edit: Edit, then: (s: Session) => Promise<void>) =>
+const crossing = (name: string, edit: Edit, then: (s: Session) => Promise<void>, ...more: Edit[]) =>
 	it(name, async () => {
-		const roam = await Roam.start({ edits: [edit] });
+		const roam = await Roam.start({ edits: [edit, ...more] });
 		try {
 			const s = await roam.session();
 			await s.send(ASKS);
@@ -53,7 +53,8 @@ crossing("64 crossing: AGY goes away before anyone knows whether it got the answ
 });
 
 const READS = "(await (await requests(ctx)).read({ request }, ctx)).status";
-crossing("65 its end: the card closes although Roam can't read it", ["worker.ts", READS, `(await Promise.reject<{ status: "open" }>(new Error("planned"))).status`], async (s) => {
+const UNREAD = '(await Promise.reject<{ status: "open" }>(new Error("planned"))).status';
+crossing("65 its end: the card closes although Roam can't read it", ["worker.ts", READS, UNREAD], async (s) => {
 	const { request } = await s.card();
 	await s.stop();
 	await s.sees(`line: ${text("stop")}`);
@@ -61,6 +62,22 @@ crossing("65 its end: the card closes although Roam can't read it", ["worker.ts"
 	await assert.rejects(s.pickIn(request, [{ picks: [1] }]));
 	assert.deepEqual(await s.cards(), []);
 });
+
+crossing(
+	"65 its end: Roam can't read his answer as AGY goes away, and the row doesn't say that there was none",
+	["worker.ts", HANDS_OVER, `if (settled !== undefined) ${later} ${HANDS_OVER}`],
+	async (s) => {
+		const { request } = await s.card();
+		await answers(s);
+		await pause(120);
+		process.kill(s.pids().at(-1)!, "SIGKILL");
+		await s.sees(`line: ${text("lost")}`);
+		await s.ends();
+		assert.equal((await s.read(request)).outcome!.kind, "resolved");
+		assert.ok((await s.rows()).includes("output: [unknown] AGY's turn ended, and it may not have got your answer."), (await s.rows()).join("\n"));
+	},
+	["worker.ts", READS, UNREAD],
+);
 
 const RAISES = "const request = { type, input, why, to: [to as PersonId], origin, invocation: String(taskId) };";
 crossing("66 can't show: a card Roam won't raise goes to the chat", ["worker.ts", RAISES, `${RAISES} if (type === AgyQuestion.name) throw new Error("planned");`], async (s) => {
