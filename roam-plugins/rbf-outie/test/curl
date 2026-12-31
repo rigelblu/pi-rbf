@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""A made-up `curl` for one test: it answers as the plugin does, 403 while other devices are on, and as the real one does when a port is shut (7) or silent (28).
+It goes by the words in the settings file that it last heard of. `deaf`: it missed the change, and looks again once something else happens in the folder, or with
+"always" never. `pi`: "closed" when Pi Roam isn't open, "hangs" when it is and says nothing,
+"taken" when another program gets the port just before the plugin does."""
+import json, os, sys
+at = os.environ["FAKE"]; state = json.load(open(f"{at}/state.json")); pi = state.get("pi"); deaf = state.get("deaf")
+if sys.argv[-1] != "http://127.0.0.1:48444/": sys.exit("that isn't the plugin's address")
+def read(path): return open(path).read() if os.path.exists(path) else ""
+heard, now = read(f"{at}/heard"), read(f"{at}/data/rbf.outie.json")
+if pi == "taken" and now: print("200", end=""); sys.exit()
+if pi == "closed": heard = ""
+elif pi != "hangs" and heard != now:
+    stamp = str(os.stat(f"{at}/data").st_mtime_ns); seen = read(f"{at}/seen")
+    if not deaf or (deaf != "always" and seen not in ("", stamp)): heard = now; open(f"{at}/seen", "w").close()
+    elif deaf != "always": open(f"{at}/seen", "w").write(stamp)
+open(f"{at}/heard", "w").write(heard)
+print("403" if heard and pi != "hangs" else "000", end="")
+sys.exit(28 if pi == "hangs" else 0 if heard else 7)
