@@ -20,6 +20,7 @@ const NOT_RUN = {
 const NOT_CHANGED = "You said no. AGY didn't change it.";
 const NOT_PICKED = { chat: "You moved this question to the chat.", check: "You asked AGY to check its pick first.", late: "Not answered in time, so AGY asked it in the chat." };
 export const LATE: StepEnd = { state: "unknown", output: "AGY's turn ended before it got your answer." };
+const UNSURE: StepEnd = { state: "unknown", output: "AGY's turn ended, and it may not have got your answer." };
 export const NOT_SHOWN: StepEnd = { state: "no", output: "Roam couldn't show this question, so AGY asked it in the chat." };
 export const NOT_ANSWERED: StepEnd = { state: "unknown", output: "Not answered. AGY's turn ended." };
 /** The call AGY makes first when it has a question. The question comes after it, with the same id. */
@@ -110,6 +111,9 @@ export class Question extends Ask {
 		return answer === "unreadable" ? NOT_SHOWN : { state: "no", output: NOT_PICKED[answer === "late" ? "late" : "chat"] };
 	}
 }
+
+/** How a step ends when AGY's turn does and AGY didn't say. */
+export const cutOff = ({ ask }: Step): StepEnd => (ask instanceof Question && ask.out ? UNSURE : CUT_OFF);
 
 export class Turn {
 	readonly id = uuidv7();

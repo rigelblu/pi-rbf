@@ -49,7 +49,7 @@ crossing("64 crossing: the answer can't be written, as AGY goes away", ["lib/agy
 crossing("64 crossing: AGY goes away before anyone knows whether it got the answer", ["lib/agy-acp.ts", WRITES, `if (handed) ${later} ${WRITES}`], async (s) => {
 	await answers(s);
 	await dies(s);
-	await saysLate(s, "Not known if it finished.");
+	await saysLate(s, "AGY's turn ended, and it may not have got your answer.");
 });
 
 const READS = "(await (await requests(ctx)).read({ request }, ctx)).status";

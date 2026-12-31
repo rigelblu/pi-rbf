@@ -11,7 +11,7 @@ import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./
 import { messages } from "./messages.ts";
 import { agyBinary } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
-import { Ask, askCall, type Cards, CUT_OFF, callOf, cardOf, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
+import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, sift, typed, type Waiting } from "./waiting.ts";
 
 /** After AGY has gone on for this long, a step stops waiting for its command. */
@@ -129,7 +129,7 @@ export class Chat {
 				const left = movedOn !== undefined && Date.now() - movedOn > LET_GO_MS;
 				const cut = turn.state === "unknown" || step.ask?.answered === "closed";
 				if (cut) await this.#closeQuestion(turn, step, card, cards);
-				const end: StepEnd | undefined = step.end ?? (cut ? CUT_OFF : left ? LEFT : undefined);
+				const end: StepEnd | undefined = step.end ?? (cut ? cutOff(step) : left ? LEFT : undefined);
 				if (end !== undefined || Date.now() - looked > LOOK_MS) {
 					looked = Date.now();
 					if (turn.abort.signal.aborted || (await this.#makesRoom(turn))) {
@@ -137,7 +137,7 @@ export class Chat {
 						await turn.ended;
 						await this.#notSent(turn.placed.splice(0), "tooSoon", []);
 						if (this.#running.size > 0) await this.#leave(turn.why);
-						return { ...(step.end ?? CUT_OFF), endsRun: true };
+						return { ...(step.end ?? cutOff(step)), endsRun: true };
 					}
 				}
 				if (end !== undefined) {
@@ -161,7 +161,7 @@ export class Chat {
 			reportError("rbf.agy: waiting for a step", error, BACKGROUND_CONTEXT);
 			if (step.ask !== undefined && step.ask.answered === undefined) turn.settle(step, "unreadable");
 			if (step.end === undefined) step.left = true;
-			return step.end ?? (turn.state === undefined ? LEFT : CUT_OFF);
+			return step.end ?? (turn.state === undefined ? LEFT : cutOff(step));
 		} finally {
 			const { answered } = step.ask ?? {};
 			if (card !== undefined && (answered === "unreadable" || (answered === "closed" && !(step.ask instanceof Question)))) await cards.withdraw(card);
