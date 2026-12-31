@@ -2,10 +2,10 @@ import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, request, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer as createTwin, type Server as Listener } from "node:net";
 import { basename, extname, join, sep } from "node:path";
-import { pipeline } from "node:stream";
+import { type Duplex, pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createGzip, gzip } from "node:zlib";
@@ -33,6 +33,8 @@ const SITE = "!site";
 /** The largest page to read whole, which only a page needs: its text is changed on the way. */
 const LARGEST = 50_000_000;
 
+/** Letters of cookies that no app leaves by itself. */
+const MUCH = 8000;
 const SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads";
 const LOOPBACK = ["localhost", "127.0.0.1"];
 /** Roam's page has one of this Mac's two names for itself, the outie the other: two origins, so neither can read the other. `web.tsx` picks by the same rule. */
@@ -431,6 +433,11 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 		}
 	};
 
+	/**
+	 * Hands a request on to Roam itself, without its cookies. A post's script can leave some for this Mac's name, and the browser sends them to every port of it:
+	 * enough of them and Roam refuses the browser for good. Roam sets none.
+	 */
+	const lead = ({ url, method, headers: { cookie: _, ...headers } }: IncomingMessage, { roam }: On) => request({ host: "127.0.0.1", port: roam, path: url, method, headers });
 	/** The network's own word for who asks. It takes this name off anything that a device sends itself. */
 	const isOwn = ({ headers }: IncomingMessage, now: On | null): now is On => now !== null && headers["tailscale-user-login"] === now.owner;
 	/** The one server that other devices reach, by way of your private network. It's open only while they're on. */
@@ -438,15 +445,54 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 	let over = false;
 	let busy = false;
 	let told = false;
-	const afar = createServer((req, res) => {
+	// A post's script can leave cookies for this Mac's name, and the browser sends them along to every port. Take them in, or Node refuses the request.
+	// No limit on how long a request takes: Node's five minutes would cut off a large file from a phone.
+	const afar = createServer({ maxHeaderSize: 4 * 1024 * 1024, requestTimeout: 0 }, (req, res) => {
 		const refuse = (status: number) => void res.writeHead(status, { "cache-control": "no-store" }).end();
 		if (!isOwn(req, on)) return refuse(403);
+		if (req.headers.host === `${on.host}:${ROAM}`) {
+			const asked = lead(req, on).on("response", (answer) => {
+				delete answer.headers["set-cookie"];
+				// Whatever a script left there goes too, so nothing else at this Mac's name chokes on it.
+				if ((req.headers.cookie ?? "").length > MUCH) answer.headers["clear-site-data"] = '"cookies"';
+				res.writeHead(answer.statusCode ?? 502, answer.headers);
+				pipeline(answer, res, () => {});
+			});
+			asked.on("error", () => (res.headersSent ? res.destroy() : refuse(502)));
+			res.on("close", () => asked.destroy());
+			req.pipe(asked);
+			return;
+		}
 		const session = at.chatOf((req.url ?? "").split("/")[1] ?? "");
 		if (session === undefined) return refuse(404);
 		void hand(session, req, res, on).catch((error) => {
 			report(error);
 			res.destroy();
 		});
+	});
+	// Roam's live connection. The server forgets it once it's handed over, so keep it: `off` ends it too.
+	const live = new Set<Duplex>();
+	afar.on("upgrade", (req, socket, first) => {
+		socket.on("error", () => socket.destroy());
+		if (!isOwn(req, on) || req.headers.host !== `${on.host}:${ROAM}`) return void socket.destroy();
+		live.add(socket);
+		const asked = lead(req, on)
+			.on("upgrade", (answer, roam, more) => {
+				const said = answer.rawHeaders.flatMap((each, n) => (n % 2 === 0 ? [`${each}: ${answer.rawHeaders[n + 1]}`] : []));
+				socket.write(`HTTP/1.1 101 Switching Protocols\r\n${said.join("\r\n")}\r\n\r\n`);
+				socket.write(more);
+				roam.write(first);
+				roam.on("error", () => socket.destroy()).on("close", () => socket.destroy());
+				socket.on("close", () => roam.destroy());
+				roam.pipe(socket).pipe(roam);
+			})
+			.on("response", () => socket.destroy())
+			.on("error", () => socket.destroy());
+		socket.on("close", () => {
+			live.delete(socket);
+			asked.destroy();
+		});
+		asked.end();
 	});
 	const listenAfar = (): void => {
 		if (over || on === null || busy) return;
@@ -460,6 +506,7 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 			listenAfar();
 		});
 		afar.closeAllConnections();
+		for (const each of live) each.destroy();
 	};
 	afar.on("listening", () => {
 		told = false;
@@ -467,7 +514,8 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 	});
 	// Another program has the port, or the version of this plugin that an update takes over from. Without a listener for it, the error would end Roam's server.
 	afar.on("error", (error) => {
-		busy = false;
+		// It can also come while it listens, and a second `listen` would throw.
+		busy = afar.listening;
 		if (!told) report(new Error(`other devices wait for port ${LISTEN}: ${error.message}`));
 		told = true;
 		setTimeout(listenAfar, 1000).unref();
@@ -477,9 +525,11 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 		place,
 		/** Whose devices may ask from now on, or nobody's. */
 		devices: (now: On | null): void => {
+			// What's open was let in by the old words, so it ends with them.
+			const isOther = on === null || now === null || on.owner !== now.owner || on.host !== now.host || on.roam !== now.roam;
 			on = now;
-			if (now === null) shut();
-			else listenAfar();
+			if (isOther) shut();
+			listenAfar();
 		},
 		forget: (session: SessionId) => {
 			at.forget(session);
