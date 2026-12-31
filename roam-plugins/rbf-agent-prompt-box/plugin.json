@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.agent-prompt-box",
+	"version": "0.1.0",
+	"title": "Agent prompt box",
+	"description": "A one-line agent prompt box in Pi Roam, with your skills under / anywhere in a message, and words that say when a message arrives."
+}
