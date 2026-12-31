@@ -295,5 +295,8 @@ it("21 logs: nothing Tom or AGY wrote is in a log", async () => {
 	await s.send(play(["text", word], ["start", "a", word], ["done", "a", word]));
 	await s.send(`/goal ${word}`);
 	await s.ends();
+	await s.send(play(["quiz", "b", [{ q: word, options: [word, "other"] }]]));
+	await s.pickIn((await s.card()).request, [{ picks: [1], text: word }]);
+	await s.ends(2);
 	await pause(300);
 });

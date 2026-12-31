@@ -87,7 +87,7 @@ export const AgyQuestion = agyPlugin.request("question", {
 				/** The question, then its longer description if it has one. */
 				text: arr(str()),
 				kind: oneOf("one", "many", "yesno", "text", "number"),
-				/** `gain` and `cost` are empty when AGY gave none, as in every real option seen so far. */
+				/** `gain` and `cost` are empty when AGY gave none. */
 				options: arr(obj({ name: str(), gain: str(), cost: str(), recommended: bool() })),
 				writeIn: bool(),
 				/** What a text or a number has to be, in words. */
@@ -109,7 +109,6 @@ export const AgyQuestion = agyPlugin.request("question", {
 		const [first, ...more] = questions;
 		return [first?.text[0] ?? "", ...(more.length === 0 ? [] : [messages.in(undefined)("andMore", more.length)])].join(" ");
 	},
-	// Before Roam saves it, so the question stays open for an answer that fits, from the page or from any other program.
 	validateAnswer: ({ check, questions }, { how, answers }) => {
 		const fits = answers.length === questions.length && (how === "check" ? check && answers.every(({ picks, text }, i) => picks.length === 0 && (i === 0 ? checkFits(text) : text === "")) : questions.every((question, i) => misfit(question, answers[i]!) === undefined));
 		if (!fits) throw invalid("args", "rbf.agy: the answer doesn't fit AGY's question", { message: messages.message("misfit") });

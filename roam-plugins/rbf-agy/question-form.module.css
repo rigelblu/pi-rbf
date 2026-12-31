@@ -49,7 +49,6 @@
 	gap: var(--semantic-dimension-space-gap-small);
 }
 
-/* The quietest of the three, away from the two that answer. */
 .first {
 	margin-inline-end: auto;
 }

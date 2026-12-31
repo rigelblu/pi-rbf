@@ -46,7 +46,6 @@ type AskProps = {
 	readonly disabled: boolean;
 	readonly answered: boolean;
 	readonly compact: boolean;
-	/** Whether to say what is wrong with the answer. Not before a first Send. */
 	readonly tried: boolean;
 	readonly heading: boolean;
 };

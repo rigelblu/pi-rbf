@@ -37,7 +37,7 @@ describe("what a page gets", () => {
 });
 
 describe("an answer", () => {
-	const [colour, fruit, sure, count, name] = askedOf(form(COLOUR, FRUIT, SURE, COUNT, NAME)) as [Askable, Askable, Askable, Askable, Askable];
+	const [colour, fruit, sure, count, name] = askedOf(form(COLOUR, FRUIT, SURE, COUNT, NAME)).map((each): Askable => each) as [Askable, Askable, Askable, Askable, Askable];
 	const given = (picks: number[], text = "") => ({ picks, text });
 	it.each([
 		["a pick", colour, given([2]), undefined],
