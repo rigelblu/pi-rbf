@@ -59,7 +59,7 @@ bash roam-plugins/rbf-agy/install.sh --check
 
 It changes nothing. It names each installed file that differs from this repo, and says when your Roam or AGY isn't the version the plugin was last tested with. If only a version differs, run the tests (below).
 
-Last tested with Roam 1.10.0 (202612211633) and AGY 1.6.3.
+Last tested with Roam 1.12.0 (202612251826) and AGY 1.6.3.
 
 ## 🟠⋯ Take it out
 

@@ -3,6 +3,7 @@ import { DEFAULT_PROMPT_CACHE, ModelCatalog, type ModelId, type ModelInfo, Model
 import { People, serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
 import { AGY_TYPE, Agy, Approval, OWNER_ID, OWNER_NAME } from "./contract.ts";
+import { LEVELS } from "./lib/agy-native.ts";
 import { messages } from "./messages.ts";
 import { definitionOf, type Listing, listModels } from "./models.ts";
 import { agyPlugin } from "./plugin.ts";
@@ -19,8 +20,9 @@ const NOT_READ: Read = { listing: { kind: "listed", models: [] }, at: { kind: "n
 const NO_WARMING = { ...DEFAULT_PROMPT_CACHE, warm: false };
 
 const infoOf = (model: Parameters<typeof definitionOf>[0]): ModelInfo => {
-	const { id, name, reasoning, contextWindow, cost } = definitionOf(model);
-	return { model: id as ModelId, name, reasoning, contextWindow, cost };
+	const { id, name, reasoning, thinkingLevelMap, contextWindow, cost } = definitionOf(model);
+	const thinkingLevels = reasoning ? LEVELS.filter((level) => thinkingLevelMap[level] !== null) : (["off"] as const);
+	return { model: id as ModelId, name, reasoning, thinkingLevels: [...thinkingLevels], contextWindow, cost };
 };
 
 export default defineFacet((host, self) => {

@@ -33,10 +33,11 @@ const shown = () =>
 		const { rows } = await until(agy.models, ({ rows }) => rows.length > 0, within("the models", ctx));
 		const definitions = (await server!.host.registry(ModelDefinitions, ctx)).value.get(Agy.name)!.value;
 		const found: Record<string, unknown> = {};
-		for (const { model } of rows.toSorted((a, b) => (a.model < b.model ? -1 : 1))) {
+		for (const { model, thinkingLevels } of rows.toSorted((a, b) => (a.model < b.model ? -1 : 1))) {
 			const { thinkingLevelMap, reasoning } = (await definitions.definition(undefined as never, model, ctx)) as { thinkingLevelMap: Record<string, string | null>; reasoning: boolean };
 			found[model] = Object.keys(thinkingLevelMap).filter((level) => thinkingLevelMap[level] !== null);
 			assert.equal(reasoning, (found[model] as string[]).length > 0);
+			assert.deepEqual(thinkingLevels, reasoning ? found[model] : ["off"]);
 		}
 		assert.equal(rows.length, Object.keys(found).length);
 		return found;
