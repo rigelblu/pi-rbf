@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""A made-up `tailscale` for one test: keeps its shares in $FAKE/state.json, writes each order to $FAKE/orders with whether the settings file was there.
+`silent`: the looks that fail, by their number. `name`: the Mac's name now. `no`: the port it refuses. `drops`: the one it says yes to and doesn't keep."""
+import json, os, sys
+at = os.environ["FAKE"]; state, words = json.load(open(f"{at}/state.json")), sys.argv[1:]
+name = state.get("name", "mac.example.ts.net")
+if words[-1] == "--json":
+    open(f"{at}/looks", "a").write("x")
+    if os.path.getsize(f"{at}/looks") in state.get("silent", []): sys.exit("Tailscale didn't answer")
+print("Warning: client version \"1\" != tailscaled server version \"2\"", file=sys.stderr)
+if words == ["status", "--json"]:
+    print(json.dumps({"BackendState": state["is"], "Self": {"DNSName": f"{name}.", "UserID": 7, **({"Tags": ["tag:x"]} if state.get("tag") else {})}, "User": {"7": {"LoginName": "owner@example.com"}}, "CertDomains": state["certs"]})); sys.exit()
+if state["is"] != "Running": sys.exit("Tailscale is stopped.")
+if words == ["serve", "status", "--json"]: print(json.dumps(state["shares"])); sys.exit()
+open(f"{at}/orders", "a").write(" ".join(words) + ("   [the settings file is there]" if os.path.exists(f"{at}/data/rbf.outie.json") else "") + "\n")
+shares = state["shares"]
+if words == ["serve", "reset"]: shares.clear()
+else:
+    port = next(w.split("=")[1] for w in words if w.startswith("--https="))
+    if state.get("no") == port: sys.exit(f"error: I say no to {port}")
+    if state.get("drops") == port: sys.exit()
+    if words[-1] == "off":
+        if f"{name}:{port}" not in shares.get("Web", {}): sys.exit("error: failed to remove web serve: handler does not exist")
+        del shares["Web"][f"{name}:{port}"]
+        if not any(each.endswith(f":{port}") for each in shares["Web"]): del shares["TCP"][port]
+        for part in ("TCP", "Web"):  # it keeps no empty ones
+            if not shares[part]: del shares[part]
+    else:
+        shares.setdefault("TCP", {})[port] = {"HTTPS": True}; shares.setdefault("Web", {})[f"{name}:{port}"] = {"Handlers": {"/": {"Proxy": words[-1]}}}
+# All of it or nothing, as the real one: there a service keeps the shares, and your ⌃C doesn't reach it.
+json.dump(state, open(f"{at}/state.new", "w")); os.replace(f"{at}/state.new", f"{at}/state.json")

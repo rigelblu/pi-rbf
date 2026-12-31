@@ -9,6 +9,8 @@ An agent's outie shows beside its chat in Pi Roam, as in cmux: the pages it make
 - ⌥⇧O opens the page in your browser
 - What you select with the mouse is copied
 
+- On your phone and your other computers: the same pages, beside the same chats (below, *Your other devices*)
+
 Record and `↗ All posts` aren't there yet. They come with `#pi-83.2`.
 
 # 🔵⋯ Install it
@@ -22,7 +24,38 @@ Record and `↗ All posts` aren't there yet. They come with `#pi-83.2`.
 
 **Update it:** the install command again, then **Apply**. A page that's open loads again.
 
-**Take it out:** `bash roam-plugins/rbf-outie/install.sh --remove`, then **Apply**. Every page file stays. Roam keeps the plugin's two small tables, so an install later finds your clicks again.
+**Take it out:** `bash roam-plugins/rbf-outie/install.sh --remove`, then **Apply**. Every page file stays. Roam keeps the plugin's three small tables, so an install later finds your clicks again.
+
+# 🔵⋯ Your other devices
+Open this Mac's Pi Roam on your phone, or in a browser on another computer, over your own private network (Tailscale). It's off until you turn it on, and only your own devices get in.
+
+**Turn it on,** once for each Mac that has agents:
+1. Open Pi Roam on that Mac. Then run `bash roam-plugins/rbf-outie/devices.sh on` in this repo. It says what it adds to Tailscale, asks once, and prints an address like `https://<that Mac>:48440`
+2. In Pi Roam there: **Your settings**, **Sign-ins and security**, **Sign in another device**. Open that link on your device, or read its QR code, with Tailscale on
+3. On a phone, keep the page as an icon: **Share**, **Add to Home Screen**
+
+**Turn it off:** `bash roam-plugins/rbf-outie/devices.sh off`. **How it stands:** the same with `status`. Neither touches anything else you share in Tailscale.
+
+**Take one device out** (a lost phone): **Your settings**, **Sign-ins and security** on the Mac. Its open page is gone within a second.
+
+- **The Mac has to be awake, with Pi Roam open.** With this plugin off, your other devices get no Pi Roam from that Mac either
+- **On a phone** a chat with a page you haven't seen opens on that page. If you're in the chat already, its tab gets a dot. Two fingers show a page closer, and one moves it
+- **On an iPhone, a link can need a second tap.** When you've held a finger on a word and it's selected, the first tap on a link does nothing. Seen in a simulated iPhone, cause not found
+- **What you've read or cleared** counts on every device
+- **An app that runs on the Mac** doesn't show on another device. The page says so
+- **Who can open a page:** a device on your private network, under your name there, with an address that only a signed-in Pi Roam knows. The rules are in `pages.ts`, at `afar` and in `hand`
+- **While it's on and Pi Roam is closed,** nothing of ours listens. A program that takes the plugin's port then gets what your devices send. `devices.sh status` says so
+- **What's left open:** a script made for it can leave words of its own in the device's browser, for another such script to find. It can't read your pages or chats that way
+
+| What you see | What it is | What to do |
+| --- | --- | --- |
+| The browser can't open the page | Tailscale is off on the device, or the Mac is asleep | Turn Tailscale on. Wake the Mac |
+| An empty page, or 502 | Pi Roam isn't open on that Mac | Open it there |
+| `Signed out` | The device isn't let in yet, or was taken out | Step 2 |
+| `This page didn't open` in every chat | A part is missing | `devices.sh status` says which |
+| `on` names a port | You use that one in Tailscale for something else | Free it. The twelve numbers are in `devices.ts` and in `devices.sh`, and both must say the same |
+| `devices.sh` says Pi Roam doesn't answer yet, missed it, or doesn't say anything | Now and then Pi Roam misses the change, or it hangs. After `off`, other devices may still get in until you do this | Quit Pi Roam and open it again. Then `devices.sh status` |
+| `on` says there are no certificates | Tailscale can't make a secure address yet | Turn on **HTTPS Certificates** in its admin page, under DNS |
 
 # 🔵⋯ What a page may load
 - **Its own files,** Figma boards, Google Fonts, and an app of yours on this Mac, in a frame
@@ -45,7 +78,7 @@ Record and `↗ All posts` aren't there yet. They come with `#pi-83.2`.
 In the folder that `pane.py` uses in cmux too (`CM126_DIR`, or its default). When that default is on a disk this Mac doesn't have, pages made in Roam go to `~/.local/state/cm-126/`.
 
 # 🔵⋯ Work on it
-- `bash roam-plugins/rbf-outie/test.sh` runs every scenario in a throwaway Roam, in Chrome and in WebKit, the Mac app's engine. `test.sh "5 typing"` runs one, and `test.sh types` checks the types
+- `bash roam-plugins/rbf-outie/test.sh` runs every scenario in a throwaway Roam, in Chrome and in WebKit, the Mac app's engine. `test.sh "5 typing"` runs one, and `test.sh types` checks the types. For another device a small program stands in for Tailscale (`test/network.ts`): no test touches the real one
 - It was last tested with Pi Roam 1.12.0
-- A page counts as hostile, because an agent can copy one from anywhere. The lock is in `pages.ts` (what a page may load), `keyboard.ts` (who may have the keyboard) and `layer.ts` (the frame). With Roam in Chrome one gap stays: for five seconds after a click in it, the page in front can take the keyboard
+- A page counts as hostile, because an agent can copy one from anywhere. The lock is in `pages.ts` (what a page may load), `keyboard.ts` (who may have the keyboard) and `layer.ts` (the frame). For another device, `elsewhere.ts` says where its frame may go. With Roam in Chrome two gaps stay. For five seconds after a click in it, the page in front can take the keyboard. And a page behind the chat can read one letter after each press in the chat, before it's loaded again
 - The files, and why each is as it is: `rb-drive/projects/v0.x/06_plan-execute/pi-83-feat-use-agents-outie-in-pi-roam-on-desktop/14_design-technical-system.md`

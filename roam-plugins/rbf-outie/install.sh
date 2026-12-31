@@ -2,7 +2,7 @@
 # Puts the outie plugin into Pi Roam, takes it out, or says what no longer matches this repo.
 #   install.sh            copy it to ~/.config/pi/plugins/rbf-outie/, and build the program that lets an agent look at its page
 #   install.sh --check    name each installed file that differs, and a Roam version it wasn't tested with. Changes nothing; exits 1 if it names any
-#   install.sh --remove   take out only what install.sh put there. Every page file stays, and so do Roam's two tables
+#   install.sh --remove   take out only what install.sh put there. Every page file stays, and so do Roam's three tables
 # PI_ROAM_APP says where Roam is, when it isn't in its usual place.
 set -euo pipefail
 
