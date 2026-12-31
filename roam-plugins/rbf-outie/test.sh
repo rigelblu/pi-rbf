@@ -18,7 +18,9 @@ NAME="${1:-}"
 fail() { echo "$*" >&2; exit 1; }
 [[ -d "$RUNTIME/pi-roam/node_modules" ]] || fail "Pi Roam isn't at $APP. Set PI_ROAM_APP."
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rbf-outie.XXXXXX")" && pwd -P)"
+# Keep these two lines apart: ../test-scripts.test.ts says why.
+T="$(mktemp -d "${TMPDIR:-/tmp}/rbf-outie.XXXXXX")"
+T="$(cd "${T:?}" && pwd -P)"
 RUN=""
 WEBKIT=""
 # Roam's terminals go on after Roam quits, and macOS has 511 for all programs together. Each one's `pi-env hold` has this run's home, and its shell is in a folder of this run.

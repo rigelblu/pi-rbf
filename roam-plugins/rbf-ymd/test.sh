@@ -14,7 +14,9 @@ RUNTIME="$APP/Contents/Resources/runtime"
 fail() { echo "$*" >&2; exit 1; }
 [[ -d "$RUNTIME/pi-roam/node_modules" ]] || fail "Pi Roam isn't at $APP. Set PI_ROAM_APP."
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rbf-ymd.XXXXXX")" && pwd -P)"
+# Keep these two lines apart: ../test-scripts.test.ts says why.
+T="$(mktemp -d "${TMPDIR:-/tmp}/rbf-ymd.XXXXXX")"
+T="$(cd "${T:?}" && pwd -P)"
 trap 'pkill -9 -f "$T" 2>/dev/null || true; command rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp"
 ln -s "$RUNTIME/pi-roam/node_modules" "$T/node_modules"
