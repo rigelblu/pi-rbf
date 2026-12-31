@@ -12,7 +12,7 @@ TESTED_ROAM="1.12.0 (202612251826)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HOME/.config/pi/plugins"
 DEST="$ROOT/rbf-outie"
-FILES="plugin.json contract.ts messages.ts store.ts chat.ts commands.ts pages.ts inside.ts picture.ts picture.swift server.ts layer.ts keyboard.ts window-icon.ts web.tsx roam-cmux"
+FILES="plugin.json devices.ts contract.ts messages.ts store.ts chat.ts commands.ts pages.ts inside.ts picture.ts picture.swift server.ts layer.ts keyboard.ts window-icon.ts web.tsx roam-cmux"
 BUILT="picture"
 # Keep the same as `NOTES` in server.ts and `notes` in roam-cmux.
 NOTES="$HOME/.local/state/rbf-outie"

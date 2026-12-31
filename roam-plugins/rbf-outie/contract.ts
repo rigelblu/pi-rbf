@@ -8,7 +8,8 @@ export const POSTS = 50;
 export const KEYS = 20;
 
 /**
- * What a chat's page follows: its newest post, and where this Roam serves it. `seen`: the last post you've seen on any device.
+ * What a chat's page follows: its newest post, and where this Roam serves it. `away`: the first port of the posts' own on another device, 0 while those are off.
+ * `seen`: the last post you've seen on any device.
  */
 export const Newest = outie.remote("newest", {
 	version: 2,
@@ -19,6 +20,7 @@ export const Newest = outie.remote("newest", {
 		post: union([nul(), obj({ n: int(), src: str(), cleared: bool(), stuck: bool() })]),
 		machine: union([nul(), MachineId]),
 		name: str(),
+		away: int(),
 		seen: int(),
 	},
 	methods: { browse: method(obj({ at: str() })), saw: method(obj({ n: int() }), int()) },

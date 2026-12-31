@@ -63,7 +63,7 @@ const HEAR = `void (() => {
 const ADDRESS = /update-\d{4}-\d{2}-\d{2}T[\d.]+Z\.html/;
 
 /** Has Roam accept the name, as you would for a phone: Roam refuses any it wasn't given. */
-const ACCEPTS: Edit = ["server.ts", "self.contribute(Http, { csp:", `self.contribute(Http, { hosts: ["${FAR}"], csp:`];
+const ACCEPTS: Edit = ["server.ts", "hosts: on === null ? [] :", `hosts: on === null ? ["${FAR}"] :`];
 
 scenario("15 others", (t) =>
 	inBoth(t, async ({ w, engine, roam, s }) => {

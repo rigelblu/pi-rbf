@@ -9,12 +9,13 @@ import { fileURLToPath } from "node:url";
 import { pluginFile } from "@earendil-works/chord/plugins";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, invalid, type SessionId } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { admitOwner, Http, OneThing, ServerRuntime, Things, WorkerRunners } from "@earendil-works/pi-roam/v1/server";
+import { admitOwner, ConfigFiles, configFile, Http, OneThing, PublicAddresses, ServerRuntime, Things, WorkerRunners } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
 import { chatOf, keptTerminals } from "./chat.ts";
 import { commands } from "./commands.ts";
 import { Door, Newest, outie, Page, Store } from "./contract.ts";
+import { Devices, FIRST, MANY, onOf, ROAM, SCHEME } from "./devices.ts";
 import { messages } from "./messages.ts";
 import { addresses, bodyOf, listen, postServer } from "./pages.ts";
 import { pictures } from "./picture.ts";
@@ -58,7 +59,8 @@ function openInBrowser(url: string): void {
 	});
 }
 
-export default defineFacet((host) => {
+export default defineFacet((host, facet) => {
+	facet.contribute(ConfigFiles, [Devices]);
 	const at = addresses();
 	serveStore(host);
 
@@ -86,6 +88,7 @@ export default defineFacet((host) => {
 			saw: (session, sight) => void (deleted.has(session) || seen.saw(session, sight)),
 			report,
 		});
+		self.on(self.follow(configFile(self, Devices).attach), ({ value }) => pages.devices(onOf(value)));
 		const place = async (session: SessionId) => {
 			refuse(session);
 			return pages.place(session);
@@ -177,6 +180,7 @@ export default defineFacet((host) => {
 			const base = self.writable("");
 			const row = self.liveQuery(store.posts.of, { session }, { first: 1 });
 			const seen = self.liveQuery(store.seen.of, { session }, { first: 1 });
+			const devices = self.follow(configFile(self, Devices).attach);
 			// Give a chat a port only once it has a post. If it has one, do that before the page's first look: it asks only then about a post that stopped Roam.
 			const serve = async () => base.set(await door.place({ session }, BACKGROUND_CONTEXT));
 			self.open(
@@ -196,6 +200,7 @@ export default defineFacet((host) => {
 					if (post === undefined || base === "") return null;
 					return { n: post.n, src: at.of(base, session, post.url), cleared: CLEARED.test(post.url), stuck: post.stuck };
 				}),
+				away: self.derive([devices], ([state]) => (onOf(state) === null ? 0 : FIRST)),
 				seen: self.derive([seen], ([{ rows }]) => rows[0]?.n ?? 0),
 				// Answer with this Mac's clock: a chat's mark goes by the time of its answers.
 				saw: async ({ n }, ctx) => {
@@ -265,6 +270,22 @@ export default defineFacet((host) => {
 			await door.forget({ session }, ctx);
 			await store.forget({ session }, ctx);
 		});
-		self.contribute(Http, { csp: { "frame-src": ["'self'", "http://localhost:*", "http://127.0.0.1:*"] } });
+		const devices = self.follow(configFile(self, Devices).attach);
+		self.contribute(
+			Http,
+			self.derive([devices], ([state]) => {
+				const on = onOf(state);
+				const posts = on === null ? [] : Array.from({ length: MANY }, (_, nth) => `${SCHEME}://${on.host}:${FIRST + nth}`);
+				return {
+					hosts: on === null ? [] : [`${on.host}:${ROAM}`],
+					csp: { "frame-src": ["'self'", "http://localhost:*", "http://127.0.0.1:*", ...posts] },
+				};
+			}),
+		);
+		// *Sign in another device* makes its link there.
+		self.contribute(PublicAddresses, self.derive([devices], ([state]) => {
+			const on = onOf(state);
+			return on === null ? null : { kind: "host" as const, origin: `${SCHEME}://${on.host}:${ROAM}` };
+		}));
 	});
 });

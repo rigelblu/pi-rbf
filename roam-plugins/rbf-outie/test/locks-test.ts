@@ -338,7 +338,7 @@ scenario("13 locks", (t) =>
 	}, { edits: [ASKABLE] }),
 );
 
-const FRAMES = "`frame-ancestors http://${otherName(name)}:*`";
+const FRAMES = "`frame-ancestors ${way.above}`";
 const OFF: readonly Edit[] = [
 	["pages.ts", `if (SEEN.has(dest) && site === "same-origin") {`, `if (dest === "") {`],
 	["pages.ts", `if (req.method !== "GET" || !(SHOWN.has(dest) || (within && NESTED.has(dest)))) return send(403);`, `if (req.method !== "GET") return send(403);`],
