@@ -70,6 +70,75 @@ const STORAGE = `
 	}
 `;
 
+/**
+ * On another device only, ahead of all the rest. The chats a window shows take turns at its ten addresses there, so nothing a post leaves may stay in the browser.
+ * `mark`: the chat's own. `saved`: its saved clicks, as JSON.
+ */
+const AWAY = (mark: string, saved: string) => `
+	try {
+		// Another chat's post was at this address before.
+		if (sessionStorage.getItem("rbf.chat") !== "${mark}") {
+			sessionStorage.clear();
+			sessionStorage.setItem("rbf.chat", "${mark}");
+		}
+	} catch {}
+	// Take them from the prototype and not from navigator's own objects: WebKit makes those anew when memory is short, whole again.
+	for (const [from, name] of [[window, "indexedDB"], [window, "caches"], [window, "cookieStore"], [window.StorageManager?.prototype, "getDirectory"], [Navigator.prototype, "storageBuckets"]])
+		if (from && name in from) Object.defineProperty(from, name, { value: undefined });
+	const jar = new Map(); // A cookie would go to every address of that Mac's name.
+	Object.defineProperty(Document.prototype, "cookie", {
+		get: () => [...jar].map(([name, value]) => name + "=" + value).join("; "),
+		set: (text) => {
+			const [, name, value] = /^\\s*([^=;]*)=([^;]*)/.exec(String(text)) ?? [];
+			if (!name) return;
+			if (/max-age=0|expires=thu, 01 jan 1970/i.test(text)) jar.delete(name.trim());
+			else jar.set(name.trim(), value.trim());
+		},
+	});
+	const own = new Map(${saved.replaceAll("<", "\\u003c")});
+	// Your place in a post is this window's own: at another width it's another place in the text.
+	try { own.set("rbf.places", sessionStorage.getItem("rbf.places")); } catch {}
+	const owed = new Map(); // A click that the link lost goes again, the newest of each, until that Mac has it.
+	let later;
+	const pay = () => {
+		for (const [key, text] of owed)
+			fetch(location.origin + root + "!clicks", { method: "POST", keepalive: true, body: JSON.stringify([key, text]) }).then(
+				() => { if (owed.get(key) === text) owed.delete(key); },
+				() => { clearTimeout(later); later = setTimeout(pay, 5000); },
+			);
+	};
+	Object.defineProperty(window, "localStorage", { value: {
+		getItem: (key) => own.get(String(key)) ?? null,
+		setItem: (key, text) => {
+			key = String(key);
+			own.set(key, String(text));
+			if (key === "rbf.places") sessionStorage.setItem(key, text);
+			else if (seen && ${SAVED}.test(key)) { owed.set(key, String(text)); pay(); }
+		},
+		removeItem: (key) => void own.delete(String(key)),
+		clear: () => own.clear(),
+		key: (at) => [...own.keys()][at] ?? null,
+		get length() { return own.size; },
+	} });
+	// Tell Roam's page once there's something to see, or once all has come and there's nothing.
+	const here = () => parent.postMessage({ outieHere: true }, "*");
+	const look = () => {
+		if (document.body?.innerText.trim() || document.body?.querySelector("img, svg, canvas, video, iframe")) here();
+		else setTimeout(look, 50);
+	};
+	if (seen) { look(); addEventListener("load", here); }
+	// Figma's own link on a board needs a window, and a post has none there. So its last line has one.
+	addEventListener("DOMContentLoaded", () => {
+		for (const board of document.querySelectorAll('iframe[src^="https://embed.figma.com/"]')) {
+			const from = new URL(board.src), link = document.createElement("a"), node = from.searchParams.get("node-id");
+			link.href = "https://www.figma.com" + from.pathname + (node ? "?node-id=" + node : "");
+			link.textContent = "Open in Figma";
+			link.style.cssText = "color: inherit; padding: 14px 4px; margin: -14px 0";
+			(document.querySelector("footer") ?? document.body).append(" \\u00b7 ", link);
+		}
+	});
+`;
+
 /** The keys a page may save: the list's own, from pane.py, and your place in each post. */
 export const SAVED = /^(?:cm126\.toc\.me\.|rbf\.places$)/;
 /** Your saved clicks go in as the page starts, and each new one comes out. */
@@ -81,7 +150,8 @@ const CLICKS = (saved: string) => `
 			set.call(this, key, text);
 			if (this === localStorage && ${SAVED}.test(key)) tell("!clicks", [String(key), String(text)]);
 		};
-	} catch {}
+	} catch {}`;
+const DONE = `
 	addEventListener("click", (event) => {
 		if (event.detail > 0 && event.target.closest?.("#cm126-toc")) parent.postMessage({ outieDone: true }, "*");
 	}, true);
@@ -173,6 +243,20 @@ const PINCH = `
 	addEventListener("gesturestart", (event) => { event.preventDefault(); was = zoom; });
 	addEventListener("gesturechange", (event) => { event.preventDefault(); closer(was * event.scale, event.clientX, event.clientY); });
 	addEventListener("gestureend", (event) => event.preventDefault());
+`;
+
+/** One finger moves a post that's shown closer: on a touch screen nothing else can. */
+const FINGER = `
+	let finger;
+	addEventListener("touchstart", (event) => { finger = zoom > 1 && event.touches.length === 1 ? event.touches[0] : undefined; }, { passive: true });
+	addEventListener("touchmove", (event) => {
+		if (!finger || event.touches.length !== 1) { finger = undefined; return; }
+		event.preventDefault();
+		const now = event.touches[0];
+		// Go by the screen: the post moves along under the finger.
+		scrollBy(...closer(zoom, 0, 0, finger.screenX - now.screenX, finger.screenY - now.screenY));
+		finger = now;
+	}, { passive: false });
 `;
 
 /**
@@ -332,12 +416,12 @@ export const inner = `<script>(() => {${CALLS}${STORAGE}${LINKS}${STAY}
 	addEventListener("securitypolicyviolation", (event) => { if (event.isTrusted) parent.postMessage({ outieKept: event.blockedURI }, "*"); }, true);
 })()</script>`;
 
-/** What the server puts at the top of every post. `saved`: the chat's saved clicks, as JSON. `posts`: its last posts, as JSON. */
-export const inside = (root: string, saved: string, posts: string) => `<script>(() => {${CALLS}
+/** What the server puts at the top of every post. `saved`: the chat's saved clicks, as JSON. `posts`: its last posts, as JSON. `mark`: the chat's, on another device only. */
+export const inside = (root: string, saved: string, posts: string, mark?: string) => `<script>(() => {${CALLS}
 	const root = ${JSON.stringify(root)};
 	// Save nothing off screen, where the post is the top page: that's an agent's picture, and its load would write over your clicks.
 	const seen = top !== window;
 	const tell = (what, value) => seen && fetch(location.origin + root + what, { method: "POST", keepalive: true, body: JSON.stringify(value) }).catch(() => {});
-${CLICKS(saved)}${LINKS}${STAY}${WORDS}${BLOCKED}${COPY}${PINCH}${TRAIL(posts)}${LOOK}
+${mark === undefined ? CLICKS(saved) : AWAY(mark, saved)}${DONE}${LINKS}${STAY}${WORDS}${BLOCKED}${COPY}${PINCH}${mark === undefined ? "" : FINGER}${TRAIL(posts)}${LOOK}
 	if (seen) ${sized(root)}
 })()</script>`;
