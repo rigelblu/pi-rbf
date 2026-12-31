@@ -45,8 +45,8 @@ export function resolveAgySelection(model: AgyModelConfig, level: string | undef
 } {
 	if (model.id === REMOVED_MODEL_ID)
 		throw new Error(AGY_COPY.bootstrap);
-	if (!isGeminiId(model.id))
-		throw new Error(AGY_COPY.unsupported); // a chat saved on a Claude or GPT-OSS model fails safe
+	if (!isOfferedId(model.id))
+		throw new Error(AGY_COPY.unsupported); // a chat saved on another model, such as GPT-OSS, fails safe
 	if (!model.reasoning) {
 		if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(model.id))
 			throw new Error(AGY_COPY.unsupported);
@@ -66,7 +66,7 @@ import { VERSION, getAgentDir, parseArgs, BorderedLoader, FooterComponent, Think
 import * as piAi from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type RefreshModelsContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Editor, Key, Text, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences } from "@earendil-works/pi-tui";
-import { AGY_EXECUTABLE, AGY_PROVIDER, LEVELS, MIN_PI_VERSION, BOUNDS, isGeminiId, parseAgyCatalogue, parseVersion, versionAtLeast, sanitizeDisplayText, type AgyCatalogueModel, type ControllerTracer } from "./lib/agy-native.js";
+import { AGY_EXECUTABLE, AGY_PROVIDER, LEVELS, MIN_PI_VERSION, BOUNDS, isOfferedId, parseAgyCatalogue, parseVersion, versionAtLeast, sanitizeDisplayText, type AgyCatalogueModel, type ControllerTracer } from "./lib/agy-native.js";
 import { AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL, AGY_ACP_CONVERSATION, AGY_ACP_DISPATCH, AGY_ACP_COMPLETION, AGY_ACP_REFUSAL, AGY_ACP_WAKE, AGY_COMPACTION, AGY_WAKE_MARKER, AGY_WAKE_GONE, RECOVERY_COPY, RecoveryError, HANDED_OVER, isSendableContent, readSavedSession, appendEvidence, selectAcpContinuation, fingerprint, entryFingerprint, branchFingerprint, historyFingerprint, isForeignEntry, type SavedSession } from "./lib/agy-recovery.js";
 import { AcpOwner, AcpConfigError, contextCountOf, type AcpContextCount, AcpStartError, AcpCancelTimeoutError, isAcpUpFrontRefusal, ACP_COPY, ACP_DEFINITE_STOP_REASONS, WAKE_QUIET_MS, type AcpPromptBlock, type AcpSelection, type AcpToolUpdate, type AcpWakeResult } from "./lib/agy-acp-session.js";
 import { AcpLostError, AcpOversizeRequestError, AcpReply, AcpRpcError } from "./lib/agy-acp.js";
@@ -782,7 +782,7 @@ export function createRbfAgy(options: AgyProviderOptions = {}) {
 		function branch() { return ctx!.sessionManager.getBranch() as any[]; }
 		function cliPriorUse() { return (ctx!.sessionManager.getEntries() as any[]).some(e => e?.type === "custom" && [AGY_PROVENANCE, AGY_DISPATCH, AGY_COMPLETION, AGY_REFUSAL].includes(e.customType) || e?.type === "message" && e.message?.role === "assistant" && !["aborted", "error", "length"].includes(e.message.stopReason) && Array.isArray(e.message.content) && e.message.content.some((c: any) => c?.type === "toolCall" && c.name === "agy_controlled")); }
 		async function refreshModels(c: RefreshModelsContext): Promise<ProviderModelConfig[]> {
-			const stored = ((c.stored?.models ?? []) as Model<any>[]).filter(m => m.id !== REMOVED_MODEL_ID && isGeminiId(m.id)).map(m => ({ id: m.id, name: m.name, reasoning: m.reasoning, thinkingLevelMap: m.thinkingLevelMap, input: ["text", "image"] as ("text" | "image")[], cost: m.cost, contextWindow: m.contextWindow, maxTokens: 0 }));
+			const stored = ((c.stored?.models ?? []) as Model<any>[]).filter(m => m.id !== REMOVED_MODEL_ID && isOfferedId(m.id)).map(m => ({ id: m.id, name: m.name, reasoning: m.reasoning, thinkingLevelMap: m.thinkingLevelMap, input: ["text", "image"] as ("text" | "image")[], cost: m.cost, contextWindow: m.contextWindow, maxTokens: 0 }));
 			if (!c.allowNetwork) {
 				return stored;
 			}

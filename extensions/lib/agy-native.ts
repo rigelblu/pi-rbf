@@ -399,10 +399,10 @@ export function parsePermissionRequest(params: unknown, expectedAcpSessionId: st
 
 export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const EFFORTS = LEVELS.slice(1).join("|");
-const EFFORT_ROW = new RegExp(`^(gemini-.+)-(${EFFORTS})$`);
+const EFFORT_ROW = new RegExp(`^((?:gemini|claude)-.+)-(${EFFORTS})$`);
 const EFFORT_IN_NAME = new RegExp(`\\s*\\((${EFFORTS})\\)\\s*$`, "i");
-// Decisions 2026-11-22 (Tom): only Gemini models go through pi-21, because Google's ACP docs offer third-party models only to some IDE clients. Done in code, so no setting brings Claude or GPT-OSS back.
-export const isGeminiId = (id: unknown): id is string => typeof id === "string" && id.startsWith("gemini-");
+// AGY's Gemini and Claude models (#pi-115). GPT-OSS and anything else stays out until Tom asks for it.
+export const isOfferedId = (id: unknown): id is string => typeof id === "string" && /^(?:gemini|claude)-/.test(id);
 
 export interface AgyCatalogueModel {
 	id: string;
@@ -425,8 +425,8 @@ export function parseAgyCatalogue(text: string): AgyCatalogueModel[] {
 		if (cols.length !== 2 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(id) || !name?.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) || seen.has(id))
 			throw new Error("Invalid or ambiguous AGY model catalogue", { cause: line });
 		seen.add(id);
-		if (!isGeminiId(id))
-			continue; // every row is still validated above; only Gemini rows reach Pi's model list
+		if (!isOfferedId(id))
+			continue; // every row is still validated above
 		const [, family, effort] = id.match(EFFORT_ROW) ?? [];
 		if (!family) {
 			if (!models.has(id))
