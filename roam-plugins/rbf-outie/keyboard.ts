@@ -1,6 +1,7 @@
 // Who may have the keyboard. For five seconds after a press in it, the engine lets a post take the keyboard by script, and what you type next would be the
 // post's to read. A post can also hand it over in the middle of your typing.
 
+import { TOUCH } from "./elsewhere.ts";
 import { type Laid, laid, layer } from "./layer.ts";
 
 /**
@@ -11,8 +12,10 @@ export const SHARED = "GestureEvent" in window;
 /** After a post handed the keyboard over, the first Return within this time sends nothing. */
 const HOLD = 10_000;
 const ONCE = 5000;
-/** At this grab since your last press the post loads again. To the engine, nobody has pressed in it then. */
-const GRABS = 3;
+/** In Chrome, how long a grab may take from what had the keyboard to the post: measured, 2 ms. */
+const MOMENT = 250;
+/** At this grab since your last press the post loads again. To the engine, nobody has pressed in it then. In Chrome it reads what you type during a grab. */
+const GRABS = SHARED ? 3 : 1;
 
 type Had = { readonly from: HTMLElement; readonly at?: Range };
 
@@ -41,18 +44,19 @@ export function setBox(focus: () => void): () => void {
 
 /** Roam opens an agent's view without taking the keyboard, but the split moves the chat's box, and a moved box loses it. */
 export function keepBox(): void {
-	if (document.activeElement === document.body && last?.isContentEditable) toBox?.();
+	if (!TOUCH.matches && document.activeElement === document.body && last?.isContentEditable) toBox?.();
 }
 
 /** Gives the keyboard back to where you were typing: a terminal, or the message box. */
 export function back(): void {
+	if (TOUCH.matches) return;
 	if (isTerminal(typed)) typed?.focus({ preventScroll: true });
 	else toBox?.();
 }
 
 /** `back`, when a post asks for it: never to a terminal, and the next Return in the box is held back once. */
 export function handBack(): void {
-	if (isTerminal(typed)) return;
+	if (TOUCH.matches || isTerminal(typed)) return;
 	back();
 	handed = Date.now();
 }
@@ -87,27 +91,43 @@ const restore = ({ from, at }: Had) => {
 	if (at !== undefined) getSelection()?.setBaseAndExtent(at.startContainer, at.startOffset, at.endContainer, at.endOffset);
 };
 
-const undo = (one: Laid, had: Had | undefined) => {
+/** Answers whether it loaded the post again: then nothing in there has the keyboard any more. */
+const undo = (one: Laid, had?: Had): boolean => {
 	const { frame, box } = one;
-	if (document.activeElement !== frame || frame === inside) return;
-	if (one.grabs < GRABS) frame.blur();
+	if (document.activeElement !== frame || frame === inside) return false;
+	const again = one.grabs >= GRABS;
+	if (!again) frame.blur();
 	else {
 		one.grabs = 0;
 		// Put the frame back where it is: that loads it again.
 		box.insertBefore(frame, frame.nextSibling);
 	}
 	if (had !== undefined) restore(had);
+	return again;
+};
+
+/**
+ * In Chrome, puts the keyboard back only once it has left the post (`isFree`). Sooner, Roam's page shows it in the message box while the post still gets all you
+ * type.
+ */
+const giveBack = (had: Had, isFree: () => boolean, tries = 20): void => {
+	if (document.activeElement !== document.body) return;
+	if (isFree()) restore(had);
+	else if (tries > 0) setTimeout(giveBack, 10, had, isFree, tries - 1);
 };
 
 /** On `blur`: of what had the keyboard, and then of the window when it has gone into a frame. */
 const guard = ({ target }: FocusEvent) => {
 	if (target instanceof HTMLElement) {
 		const selection = target.isContentEditable ? getSelection() : null;
-		before = { from: target, at: selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined };
-		queueMicrotask(() => {
-			// Forget it only in a microtask: a grab by a post's script goes on before this runs.
-			before = undefined;
-		});
+		const had: Had = { from: target, at: selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined };
+		before = had;
+		const forget = () => {
+			if (before === had) before = undefined;
+		};
+		// Forget it, but not before a grab by a post's script goes on. That's at once, and in Chrome a moment later.
+		if (SHARED) queueMicrotask(forget);
+		else setTimeout(forget, MOMENT);
 		return;
 	}
 	const frame = document.activeElement;
@@ -124,8 +144,13 @@ const guard = ({ target }: FocusEvent) => {
 		// script that grabs is another page's.
 		const had = before;
 		one.grabs += 1;
-		queueMicrotask(() => undo(one, had));
-		setTimeout(undo, 0, one, had);
+		let again = false;
+		const end = () => {
+			if (undo(one, SHARED ? had : undefined)) again = true;
+		};
+		queueMicrotask(end);
+		setTimeout(end);
+		if (!SHARED && had !== undefined) setTimeout(giveBack, 0, had, () => again || document.hasFocus());
 	} else inside = frame;
 };
 

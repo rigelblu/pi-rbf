@@ -77,6 +77,11 @@ final class QuietWindow: NSWindow {
 		window.orderBack(nil)
 		window.makeFirstResponder(view)
 	}
+	/// Takes any certificate, for a test's own https server. This window opens nothing but what a test gives it.
+	func webView(_ v: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+		guard ["localhost", "127.0.0.1"].contains(challenge.protectionSpace.host), let trust = challenge.protectionSpace.serverTrust else { return completionHandler(.performDefaultHandling, nil) }
+		completionHandler(.useCredential, URLCredential(trust: trust))
+	}
 	func webView(_ v: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
 		let url = action.request.url
 		asked.append("\(action.targetFrame == nil ? "new window" : action.targetFrame!.isMainFrame ? "page" : "frame") \(url?.absoluteString ?? "")")

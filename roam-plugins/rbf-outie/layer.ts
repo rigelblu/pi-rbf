@@ -1,9 +1,13 @@
 // A frame that leaves the page loads again when it's back, and Roam takes a chat's views out of its page when you go to another chat. So the posts live in a
 // layer of their own, and each is laid over its pane. That way a post stays as you left it, as in cmux.
 
+import { AWAY, narrow } from "./elsewhere.ts";
+
 /** Roam's own Mac app, by the channel it gives its page. */
 const APP = (window as { webkit?: { messageHandlers?: Record<string, unknown> } }).webkit?.messageHandlers?.piHost !== undefined;
 const KEEP = 10;
+/** A phone has less memory than a Mac, so it keeps fewer. */
+const keeps = () => (AWAY && Math.min(screen.width, screen.height, innerWidth) < 600 ? 3 : KEEP);
 /** Room for Roam's divider. Keep it the same as the inset of `.divider::before` in Roam's `plugins/layout/pane-splits.module.css`. */
 export const EDGE = 4;
 
@@ -13,6 +17,11 @@ export type Laid = {
 	readonly n: number;
 	readonly box: HTMLDivElement;
 	readonly frame: HTMLIFrameElement;
+	/** Which of another device's addresses it has. */
+	readonly slot: number;
+	/** When it was asked for, and whether there's something to see. On this Mac it's there at once. */
+	readonly since: number;
+	here: boolean;
 	at: readonly [closer: number, left: number, up: number];
 	/** The pane's size when it was last in sight. */
 	room: readonly [width: number, height: number];
@@ -30,11 +39,15 @@ layer.style.cssText = "position: fixed; z-index: 0; width: 0; height: 0; top: 0;
 layer.dataset.outieLayer = "";
 
 // Let the pointer through while a press from Roam's page lasts: Roam looks for its own pane under it. Show the posts half see-through while a tab is dragged:
-// Roam's mark, `data-drop`, lies under them. That name isn't published, so an update can change it.
+// Roam's mark, `data-drop`, lies under them. That name isn't published, so an update can change it. Nor are `data-coding-chip` and `data-coding-unseen`, Roam's
+// own dot on a view it has just opened: with more than one device that can be a post you've read already.
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
 	[data-outie-layer][data-press] iframe { pointer-events: none !important }
 	body:has([data-drop]) > [data-outie-layer] iframe { opacity: .5 }
+	[data-outie-soon] { animation: rbf-outie-soon 0s 1s both }
+	@keyframes rbf-outie-soon { from { visibility: hidden } to { visibility: visible } }
+	[data-outie-read] [data-coding-chip="side:rbf.outie.pane"] [role=tab] > :is([data-coding-unseen], :has(+ [data-coding-unseen])) { display: none }
 `);
 let ending: ReturnType<typeof setTimeout> | undefined;
 const press = (on: boolean): void => {
@@ -83,34 +96,52 @@ export function draw(one: Laid): void {
 	].join("; ");
 }
 
+/** Takes away the posts shown longest ago, until `most` are left. Never one in sight. */
+const trim = (most: number): void => {
+	for (const [each, { box, frame }] of laid) {
+		if (laid.size <= most) break;
+		if (!frame.inert) continue;
+		box.remove();
+		laid.delete(each);
+	}
+};
+/** The lowest address that no other kept post has. */
+const freeSlot = (session: string): number => {
+	const taken = new Set([...laid].filter(([each]) => each !== session).map(([, { slot }]) => slot));
+	let slot = 0;
+	while (taken.has(slot)) slot += 1;
+	return slot;
+};
+
 /** The chat's post in its frame: the one kept, or a new one for a new post. `before` is called ahead of its first request. */
-export function frameOf(session: string, { key, n, src, before }: { key: string; n: number; src: string; before: () => void }): Laid {
+export function frameOf(session: string, { key, n, src, before }: { key: string; n: number; src: (slot: number) => string; before: () => void }): Laid {
 	let now = laid.get(session);
+	// First, so that an address is free for this one.
+	if (now === undefined) trim(keeps() - 1);
+	const slot = now?.slot ?? freeSlot(session);
 	if (now?.key !== key) {
 		now?.box.remove();
 		const frame = document.createElement("iframe");
 		frame.title = "Outie";
 		frame.setAttribute("sandbox", `allow-scripts allow-same-origin allow-forms allow-modals allow-downloads${APP ? " allow-popups allow-popups-to-escape-sandbox" : ""}`);
+		// How that Mac knows that Roam's page asked for it.
+		if (AWAY) frame.referrerPolicy = "origin";
 		frame.allow = "fullscreen";
 		frame.tabIndex = -1;
 		const box = document.createElement("div");
-		const made: Laid = { key, n, box, frame, at: [1, 0, 0], room: [0, 0], grabs: 0 };
+		const made: Laid = { key, n, box, frame, slot, since: Date.now(), here: !AWAY, at: [1, 0, 0], room: [0, 0], grabs: 0 };
 		box.append(stop(() => made), frame, stop(() => made));
 		laid.set(session, made);
+		narrow();
 		before();
-		frame.src = src;
+		frame.src = src(slot);
 		layer.append(box);
 		new ResizeObserver(() => draw(made)).observe(box);
 		now = made;
 	}
 	laid.delete(session);
 	laid.set(session, now);
-	for (const [each, { box, frame }] of laid) {
-		if (laid.size <= KEEP) break;
-		if (!frame.inert) continue;
-		box.remove();
-		laid.delete(each);
-	}
+	trim(keeps());
 	return now;
 }
 

@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportError, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, type EpochMs, reportError, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import { type Command, command, pageHold, plugin, useAction, useCommand, useHeld, useMe, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
 import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
 import {
@@ -8,10 +8,12 @@ import {
 	type SideCommandsProps,
 	sidePart,
 	type SideTabNameProps,
+	useMarkRead,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Component, type ComponentType, type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Newest, outie, Page } from "./contract.ts";
+import { AWAY, BASE } from "./elsewhere.ts";
 import { back, enter, handBack, keepBox, mayVisit, setBox, SHARED, watchKeyboard } from "./keyboard.ts";
 import { anchorOf, draw, EDGE, frameOf, isLeaving, laid, lay, openLayer, putAway, scheme } from "./layer.ts";
 import { messages } from "./messages.ts";
@@ -19,7 +21,13 @@ import { WINDOW } from "./window-icon.ts";
 
 /** Keep the same rule as `otherName` in pages.ts: the outie is never at Roam's own name for this Mac. */
 const HOST = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
-const ELSEWHERE = !["localhost", "127.0.0.1"].includes(location.hostname);
+/** `src`: the post's address on its own Mac, from the port on. `first`: the first port of the posts' own on another device. */
+const addressOf = (src: string, first: number) => (slot: number) => (AWAY ? `${BASE}:${first + slot}${src.replace(/^:\d+/, "")}` : `http://${HOST}${src}`);
+/**
+ * A stuck post would stop this page for good, so the server hears that it's alive. Not on another device: a phone that sleeps falls silent too, and
+ * a good post would be held back.
+ */
+const WATCHES = SHARED && !AWAY;
 
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => {
@@ -64,7 +72,7 @@ const Plain = () => <svg viewBox="0 0 32 32" width="16" height="16" aria-hidden=
 const Browse: Command = { id: outie.id("browse"), title: messages.message("browse"), icon: Plain, keys: ["alt+shift+o"] };
 const Pane = plugin("rbf.outie").sidePart<undefined>("pane");
 
-const useNewest = (session: SessionId) => useHeld(Newest, { session }, ["post", "machine", "name"]);
+const useNewest = (session: SessionId) => useHeld(Newest, { session }, ["post", "machine", "name", "away", "seen"]);
 const heldOf = (hold: ReturnType<typeof useNewest>) => (hold.kind === "ready" ? hold.held : undefined);
 const useSeen = (session: SessionId) => useSyncExternalStore(listen, () => kept(session).seen);
 const useScheme = () =>
@@ -80,25 +88,38 @@ function Follow({ session, open }: SideCommandsProps<undefined>) {
 	const post = held?.data.post;
 	const action = useAction(held);
 	const browse = () => action.run((ctx) => held!.plain.browse({ at: laid.get(session)?.page ?? "" }, ctx));
-	useCommand(Browse, post && !ELSEWHERE ? browse : undefined);
+	useCommand(Browse, post && !AWAY ? browse : undefined);
 	const known = useMe() !== undefined;
+	const isReady = held !== undefined;
 	const n = post?.n;
 	const cleared = post?.cleared;
+	const narrow = useNarrowViewport();
+	const read = held?.data.seen ?? 0;
+	/** You've just come to this chat, and weren't in it when a post arrived. */
+	const comes = useRef(true);
 	useEffect(() => {
 		count(chats, session, 1);
 		return () => count(chats, session, -1);
 	}, [session]);
 	useEffect(() => {
 		// Wait until Roam knows who you are: only then has it read this chat's saved layout, and an outie opened earlier would save a fresh one over it.
-		if (!known || n === undefined) return;
+		if (!known || !isReady) return;
+		if (n === undefined) {
+			comes.current = false;
+			return;
+		}
 		const soon = setTimeout(() => {
-			const { closed } = kept(session);
+			const { closed, seen } = kept(session);
+			// On another device where the outie and the chat take turns, a post you haven't seen anywhere comes first.
+			const isFirst = AWAY && !isShutOut(held.data) && narrow && comes.current && n > Math.max(seen, read) && !cleared && closed !== n;
+			comes.current = false;
+			if (isFirst) return void open(undefined, { focus: true });
 			if (there(outies, session) || closed === n || (cleared && closed === n - 1)) return;
 			keep(session, { opened: n });
 			open(undefined, { focus: false });
 		});
 		return () => clearTimeout(soon);
-	}, [n, known, session]);
+	}, [n, known, session, isReady]);
 	return null;
 }
 
@@ -110,7 +131,7 @@ function Name({ session, onName }: SideTabNameProps<undefined>) {
 	const post = newest?.post;
 	const name = newest?.name ?? "Outie";
 	const n = post?.n;
-	const seen = useSeen(session);
+	const seen = Math.max(useSeen(session), newest?.seen ?? 0);
 	const last = useRef(n);
 	last.current = n;
 	useEffect(() => {
@@ -131,6 +152,13 @@ function Name({ session, onName }: SideTabNameProps<undefined>) {
 	// looked at.
 	const dotted = useNarrowViewport() && isWaiting && seen >= kept(session).opened;
 	useEffect(() => onName(dotted ? `${name} ●` : name), [name, dotted, onName]);
+	// Leave Roam's own dot only while it's the one that says a post waits.
+	const roams = isWaiting && !dotted;
+	useEffect(() => {
+		if (roams) return;
+		document.documentElement.toggleAttribute("data-outie-read", true);
+		return () => void document.documentElement.toggleAttribute("data-outie-read", false);
+	}, [roams]);
 	useEffect(() => {
 		if (!isWaiting) return;
 		waiting.add(session);
@@ -159,7 +187,7 @@ function Alive() {
 	const hold = useHeld(Page, PAGE, []);
 	const held = hold.kind === "ready" ? hold.held : undefined;
 	useEffect(() => {
-		if (held === undefined || !SHARED) return;
+		if (held === undefined || !WATCHES) return;
 		const now = () => {
 			const posts = [...laid].map(([session, { n }]) => ({ session: session as SessionId, n }));
 			held.plain.alive({ posts, seen: !document.hidden }, BACKGROUND_CONTEXT).catch(() => {});
@@ -186,25 +214,39 @@ const Quiet = ({ children }: { children: ReactNode }) => (
 	</div>
 );
 
-/** Roam's own address, by any of this Mac's names. No post has a link there. */
+/** Keep the same as `ROAM` in devices.ts. */
+const ROAM = 48440;
+/** Roam's own address, by any of its Mac's names. No post has a link there. */
 const isRoam = (link: string) => {
 	try {
-		const { port, hostname } = new URL(link);
-		return port === location.port && ["localhost", "127.0.0.1", "[::1]", location.hostname].includes(hostname);
+		const { port, hostname, host } = new URL(link);
+		return (port === location.port && ["localhost", "127.0.0.1", "[::1]", location.hostname].includes(hostname)) || (AWAY && host === `${location.hostname}:${ROAM}`);
 	} catch {
 		return true;
 	}
 };
+/** An app on the agent's Mac, by its address. On another device it would be one on that device. */
+const isApp = (link: string) => URL.canParse(link) && /^(?:localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[::ffff:(?:7f[\da-f]{2}:[\da-f]{1,4}|0:0)\])$/.test(new URL(link).hostname.replace(/\.$/, ""));
 /** Opens a website for a post, as Roam's own links do. */
 const visit = (href: string) => {
-	if (!/^(?:https?|mailto|tel):/i.test(href) || isRoam(href)) return;
+	if (!/^(?:https?|mailto|tel):/i.test(href) || isRoam(href) || (AWAY && isApp(href))) return;
 	Object.assign(document.createElement("a"), { href, target: "_blank", rel: "noopener noreferrer" }).click();
+};
+
+/** Other devices are off on the post's Mac, or Roam was reached there in a way that posts can't take. */
+const isShutOut = (newest: { readonly away: number } | undefined) => AWAY && newest !== undefined && (newest.away === 0 || location.port !== String(ROAM));
+const isLooked = () => document.visibilityState === "visible";
+const onLook = (tell: () => void) => {
+	document.addEventListener("visibilitychange", tell);
+	return () => document.removeEventListener("visibilitychange", tell);
 };
 
 /** Chats that have shown a post on this page. It still runs, so none of those posts stopped it, also when Roam moves the outie while one opens. */
 const ran = new Set<SessionId>();
 /** How long a post waits for `Alive` before the outie says that it can't show it. */
 const PATIENCE = 5000;
+/** How long a post on its way to another device may take before there's something to see. A big one is quick too: it says so with its first words. */
+const LATE = 10_000;
 
 const BESIDE: CSSProperties = { position: "absolute", inset: 0 };
 const ALONE: CSSProperties = { position: "relative", flex: 1, minHeight: 0 };
@@ -225,16 +267,27 @@ function Outie({ session }: { session: SessionId }) {
 	useLayoutEffect(keepBox, []);
 	const shown = useRef<{ n?: number; yours: boolean }>({ yours: false });
 	if (shown.current.n !== post?.n) shown.current = { n: post?.n, yours: frame.current !== null && document.activeElement === frame.current };
+	const isShut = isShutOut(newest);
+	const looked = useSyncExternalStore(onLook, isLooked);
+	const [way, setWay] = useState<"coming" | "late" | "here">("here");
+	const { onShown } = useMarkRead(session);
 	useEffect(() => {
-		if (post) keep(session, { seen: post.n });
-	}, [post?.n, session]);
+		// One that's still on its way hasn't been seen, nor one in a window that's hidden.
+		if (!looked || !post || held === undefined || isShut || (AWAY && !laid.get(session)?.here)) return;
+		keep(session, { seen: post.n });
+		void action.run(async (ctx) => {
+			const now = await held.plain.saw({ n: post.n }, ctx);
+			// Where the outie and the chat take turns, the post is what your agent wants you to read. So the chat isn't unread any more.
+			if (AWAY && narrow) onShown(now as EpochMs);
+		});
+	}, [post?.n, session, way, isShut, looked, held === undefined]);
 
 	// Hold a stuck post back until you say so: it would stop Roam again each time the chat opens. Ask once, at the first look at the chat on this page.
 	const asks = useRef<number | undefined>(undefined);
 	if (asks.current === undefined && newest !== undefined) asks.current = post?.stuck && !ran.has(session) ? post.n : 0;
 	const [anyway, setAnyway] = useState(false);
 	const stuck = post != null && post.n === asks.current && !anyway;
-	const watched = useSyncExternalStore(listen, () => say !== undefined || !SHARED);
+	const watched = useSyncExternalStore(listen, () => say !== undefined || !WATCHES);
 	const [waited, setWaited] = useState(false);
 	const alone = !watched && waited;
 	useEffect(() => {
@@ -243,7 +296,9 @@ function Outie({ session }: { session: SessionId }) {
 		const soon = setTimeout(setWaited, PATIENCE, true);
 		return () => clearTimeout(soon);
 	}, [watched]);
-	const key = post && !stuck && !ELSEWHERE && watched ? `${post.n} ${post.src}` : undefined;
+	const [tries, setTries] = useState(0);
+	const again = () => setTries((n) => n + 1);
+	const key = post && !stuck && !isShut && watched ? `${post.n} ${post.src}${tries > 0 ? ` ${tries}` : ""}` : undefined;
 	useLayoutEffect(() => {
 		if (post && !stuck) ran.add(session);
 	}, [post?.n, session, stuck]);
@@ -253,7 +308,7 @@ function Outie({ session }: { session: SessionId }) {
 		const mine = frameOf(session, {
 			key,
 			n: post.n,
-			src: `http://${HOST}${post.src}`,
+			src: addressOf(post.src, newest?.away ?? 0),
 			before: () => say?.(),
 		});
 		frame.current = mine.frame;
@@ -270,6 +325,28 @@ function Outie({ session }: { session: SessionId }) {
 			if (had) mine.frame.blur();
 		};
 	}, [key, session]);
+	// On another device the link can drop while a post is on its way, and a page that never came would be kept empty. So ask again: at your tap, when the device is
+	// back on its network, and when you come back to it.
+	useLayoutEffect(() => {
+		const mine = laid.get(session);
+		if (!AWAY || key === undefined || mine === undefined) return setWay("here");
+		const back = () => void (document.visibilityState === "visible" && !mine.here && again());
+		if (!mine.here && Date.now() - mine.since > LATE) return back();
+		setWay(mine.here ? "here" : "coming");
+		const soon = setTimeout(() => void (mine.here || setWay("late")), LATE);
+		addEventListener("online", back);
+		document.addEventListener("visibilitychange", back);
+		return () => {
+			clearTimeout(soon);
+			removeEventListener("online", back);
+			document.removeEventListener("visibilitychange", back);
+		};
+	}, [key, session]);
+	// Hide it meanwhile: an empty frame is white in the dark, and it would cover the words that say a post is on its way.
+	useLayoutEffect(() => {
+		const mine = laid.get(session);
+		if (AWAY && mine !== undefined && key !== undefined) mine.box.style.visibility = way === "here" ? "" : "hidden";
+	}, [way, key, session]);
 	useLayoutEffect(() => {
 		if (frame.current) frame.current.style.colorScheme = theme ?? "light dark";
 	}, [theme, key]);
@@ -294,6 +371,12 @@ function Outie({ session }: { session: SessionId }) {
 				return;
 			}
 			if (!own) return;
+			if (data.outieHere === true && !mine.here) {
+				mine.here = true;
+				mine.box.style.visibility = "";
+				setWay("here");
+				if (shown.current.yours && document.activeElement === document.body) enter(mine.frame);
+			}
 			if (data.outieDone === true && inIt) handBack();
 			if (typeof data.outieAt === "string") mine.page = data.outieAt;
 			const zoom = data.outieZoom;
@@ -301,7 +384,8 @@ function Outie({ session }: { session: SessionId }) {
 				mine.at = [Math.min(5, Math.max(1, zoom[0])), zoom[1], zoom[2]];
 				draw(mine);
 			}
-			if (data.outieBrowse === true && pressed && held !== undefined && mayVisit()) {
+			// Never from another device: the browser would open on this post's Mac, with nobody in front of it.
+			if (data.outieBrowse === true && !AWAY && pressed && held !== undefined && mayVisit()) {
 				void action.run((ctx) => held.plain.browse({ at: mine.page ?? "" }, ctx)).then((done) => {
 					if (done.kind === "failed") (source as Window).postMessage({ outieSays: done.error }, origin);
 				});
@@ -312,7 +396,7 @@ function Outie({ session }: { session: SessionId }) {
 	}, [side, machine, session, held, action]);
 
 	const words = () => {
-		if (ELSEWHERE && post) return "Your outie shows on the Mac where Pi Roam runs";
+		if (isShut && post) return "Your outie shows on the Mac where Pi Roam runs";
 		if (stuck)
 			return (
 				<>
@@ -326,11 +410,28 @@ function Outie({ session }: { session: SessionId }) {
 		if (hold.kind === "failed" || (post && alone)) return "Your outie couldn't show this page";
 		return newest === undefined ? null : "Nothing here yet";
 	};
-	const place = { width: "100%", height: "100%", outlineOffset: 1 - EDGE, anchorName: anchorOf(session) } as CSSProperties;
+	const room = { width: "100%", height: "100%", outlineOffset: 1 - EDGE, anchorName: anchorOf(session) } as CSSProperties;
 	return (
 		<div data-outie={post ? post.n : "none"} style={narrow ? ALONE : BESIDE}>
-			{post && !stuck && !ELSEWHERE && !alone ? (
-				<div ref={spot} data-outie-spot="" role="group" aria-label="Outie" tabIndex={0} onFocus={() => void (isLeaving() || enter(frame.current))} style={place} />
+			{post && !stuck && !isShut && !alone ? (
+				<div ref={spot} data-outie-spot="" role="group" aria-label="Outie" tabIndex={0} onFocus={() => void (isLeaving() || way !== "here" || enter(frame.current))} style={room}>
+					{way === "here" ? null : (
+						<Quiet>
+							<span role="status">
+								{way === "coming" ? (
+									<span data-outie-soon="">Opening this page</span>
+								) : (
+									<>
+										This page didn't open.{" "}
+										<button type="button" onClick={again} style={{ ...LINK, padding: 15, margin: -15 }}>
+											Try again
+										</button>
+									</>
+								)}
+							</span>
+						</Quiet>
+					)}
+				</div>
 			) : (
 				<Quiet>{words()}</Quiet>
 			)}

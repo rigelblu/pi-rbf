@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, request } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { TestContext } from "node:test";
 import { SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { addView } from "./helpers-a.ts";
 import { chrome, webkit } from "./eyes.ts";
+import { FRONT, LISTEN, listens, turnOn } from "./network.ts";
 import { assert, BOX, inBoth, pause, post, scenario, SHOWN, shows, WORDS, type Edit, type Session } from "./outie.ts";
 
 const FAR = "phone.localhost";
@@ -63,13 +65,20 @@ const HEAR = `void (() => {
 const ADDRESS = /update-\d{4}-\d{2}-\d{2}T[\d.]+Z\.html/;
 
 /** Has Roam accept the name, as you would for a phone: Roam refuses any it wasn't given. */
-const ACCEPTS: Edit = ["server.ts", "hosts: on === null ? [] :", `hosts: on === null ? ["${FAR}"] :`];
+const ACCEPTS: readonly Edit[] = [["server.ts", "hosts: on === null ? [] : [", `hosts: on === null ? ["${FAR}"] : ["${FAR}", `], ["devices.ts", "LISTEN = 48444", `LISTEN = ${LISTEN}`]];
 
-scenario("15 others", (t) =>
+scenario("15 others", async (t) => {
+	for (const on of [false, true]) await others(t, on);
+});
+const others = (t: TestContext, on: boolean) =>
 	inBoth(t, async ({ w, engine, roam, s }) => {
 		const open = (as: Session) => (engine === "Chrome" ? chrome(as) : webkit(as));
 
-		// By another name, as from a phone.
+		// By another name, as from a phone. Also while other devices are on: posts come only by the network's own name.
+		if (on) {
+			turnOn(roam, { host: "network.localhost" });
+			await listens(roam);
+		}
 		const far = await tunnel(roam.server.port);
 		const phone = await open({ path: s.path, roam: { me: roam.me, server: { port: far.port, host: roam.server.host } } } as unknown as Session);
 		try {
@@ -83,10 +92,16 @@ scenario("15 others", (t) =>
 			assert.ok(await phone.wait(`${WORDS} === "Your outie shows on the Mac where Pi Roam runs"`, 9000), `${engine}: by another name the outie says where it shows, and says ${await phone.evaluate(WORDS)}`);
 			await pause(1000);
 			assert.equal(await phone.evaluate(`document.querySelectorAll("iframe").length`), 0, `${engine}: and holds no page`);
+			await phone.size(393, 852);
+			await phone.reload();
+			assert.ok(await phone.wait(BOX, 15_000), `${engine}: in a narrow window the chat comes first, since the outie has nothing to show`);
+			await pause(1500);
+			assert.equal(await phone.evaluate(FRONT), "the chat");
 		} finally {
 			await phone.close();
 			far.close();
 		}
+		if (on) return;
 
 		// A second person in the chat.
 		const ann = await roam.guest("Ann");
@@ -113,5 +128,4 @@ scenario("15 others", (t) =>
 		} finally {
 			await guest.close();
 		}
-	}, { edits: [ACCEPTS] }),
-);
+	}, { edits: ACCEPTS });
