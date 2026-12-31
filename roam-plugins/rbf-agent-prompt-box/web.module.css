@@ -108,7 +108,6 @@
 	transition: background-color 150ms;
 }
 
-.plus.plus > svg,
 :global([data-composer-field] [data-composer-send] > svg),
 :global([data-composer-field] [data-composer-stop] > svg) {
 	inline-size: var(--rbf-size-glyph);
@@ -208,6 +207,12 @@
 .menu.menu,
 :global([data-suggestions][data-suggestions]) {
 	transform: none;
+}
+
+/* An icon is 18 px, but Send's and Stop's are size.glyph. */
+.plus.plus > svg {
+	inline-size: 18px;
+	block-size: 18px;
 }
 
 /* The + menu. */
