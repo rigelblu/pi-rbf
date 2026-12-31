@@ -1,9 +1,14 @@
 import { expect, it } from "vitest";
-import { AgySubagents, subagentShortName } from "./agy-subagent-rows.js";
+import { AgySubagents, subagentName, subagentShortName } from "./agy-subagent-rows.js";
 
 it("the short name is the role, else the type, on one line", () => {
 	expect([{ Role: "File Reader", TypeName: "research" }, { TypeName: "research" }, { Role: " \n ", TypeName: "research" }, { Role: "File\nReader" }, { Role: 5 }, {}, "text", undefined].map(subagentShortName)).toEqual(["File Reader", "research", "research", "File Reader", "Unnamed subagent", "Unnamed subagent", "Unnamed subagent", "Unnamed subagent"]);
 	expect(Array.from(subagentShortName({ Role: "é".repeat(100) }))).toHaveLength(60);
+});
+
+it("a name nobody can see is no name", () => {
+	for (const blank of ["\u200b\u200b", "\u3164", "\u2800 \u2800"]) expect([subagentShortName({ Role: blank }), subagentName({ Role: blank, TypeName: "research" })]).toEqual(["Unnamed subagent", "research"]);
+	expect(subagentShortName({ Role: "👩\u200d💻" })).toContain("👩");
 });
 
 it("workingNames lists those at work, oldest first, and only them", () => {
