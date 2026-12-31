@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { parseAgyCatalogue, resolveAgySelection, toAgyProviderModel } from "./rbf-agy.js";
 const families = ["gemini-4-argon", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-hydrogen"];
-// What Pi's model list holds once only Gemini rows are kept (Decisions 2026-11-22): four families and one single Orchestrator.
+// Four Gemini families and one single Orchestrator.
 const inventory = [...families.flatMap(id => ["low", "medium", "high"].map(level => `${id}-${level}\t${id} (${level})`)), "gemini-pro-orchestrator-neon\tOrchestrator (Neon)"].join("\n");
-// What the fake `agy models` prints: the same, plus the rows Pi must drop.
-const served = [inventory, ...["claude-opus-5-5", "claude-sonnet-5-5"].flatMap(id => ["low", "medium", "high"].map(level => `${id}-${level}\t${id} (${level})`)), "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)"].join("\n");
+// What the fake `agy models` prints: the same, plus Claude's rows, and one that Pi must drop.
+const CLAUDE = ["claude-opus-5-5", "claude-sonnet-5-5"];
+const served = [inventory, ...CLAUDE.flatMap(id => ["low", "medium", "high"].map(level => `${id}-${level}\t${id} (${level})`)), "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)"].join("\n");
 describe("family effort resolution", () => {
 	it("makes all 13 published variants reachable through five Pi models", () => {
 		const models = parseAgyCatalogue(inventory);
@@ -63,29 +64,33 @@ describe("family effort resolution", () => {
 	describe("AGY 1.5.14's model list", () => {
 		const real = readFileSync(join(import.meta.dirname, "test-support/fixtures/agy-models-1.5.14.txt"), "utf8");
 		const efforts = (id: string) => { const m = toAgyProviderModel(parseAgyCatalogue(real).find(x => x.id === id)!); return Object.entries(m.thinkingLevelMap as Record<string, string | null>).filter(([, v]) => v !== null).map(([k]) => k); };
-		it("keeps only the Gemini rows: Neon and Hydrogen with low to xhigh, Argon and Flash with low to high, and each Orchestrator as one model with no effort", () => {
+		it("keeps the Gemini and Claude rows: Neon and Hydrogen with low to xhigh, Argon, Flash and Claude with low to high, and each Orchestrator as one model with no effort", () => {
 			const models = parseAgyCatalogue(real);
 			expect(efforts("gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
 			expect(efforts("gemini-4-hydrogen")).toEqual(["low", "medium", "high", "xhigh"]);
-			for (const id of ["gemini-4-argon", "gemini-3.8-flash"]) expect(efforts(id)).toEqual(["low", "medium", "high"]);
+			for (const id of ["gemini-4-argon", "gemini-3.8-flash", ...CLAUDE]) expect(efforts(id)).toEqual(["low", "medium", "high"]);
 			for (const id of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-g1-pro"]) {
 				const m = toAgyProviderModel(models.find(x => x.id === id)!);
 				expect(m.reasoning).toBe(false);
 				expect(efforts(id)).toEqual([]);
 				expect(resolveAgySelection(m, undefined)).toEqual({ nativeModel: id });
 			}
-			// Decisions 2026-11-22 (Tom): only Gemini models go through pi-21. The Claude and GPT-OSS rows never reach Pi's model list.
-			expect(models.map(m => m.id).sort()).toEqual(["gemini-3.8-flash", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator-g1-pro", "gemini-pro-orchestrator-neon"]);
+			// GPT-OSS never reaches Pi's model list.
+			expect(models.map(m => m.id).sort()).toEqual([...CLAUDE, "gemini-3.8-flash", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator-g1-pro", "gemini-pro-orchestrator-neon"]);
 			expect(real.split("\n").filter(l => /^(claude-|gpt-oss)/.test(l))).toHaveLength(7);
 		});
-		it("refuses a model that is not Gemini with the unsupported copy, whatever its rows or its effort, so a chat saved on one fails safe", () => {
-			for (const id of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
-				const family = toAgyProviderModel({ id, name: id, variants: { low: `${id}-low`, medium: `${id}-medium`, high: `${id}-high` } });
-				for (const level of ["low", "medium", "high", undefined]) expect(() => resolveAgySelection(family, level)).toThrow(/does not support the requested model or effort/);
-			}
+		it("resolves a Claude model's efforts to the rows AGY lists, by its name, and refuses the ones it lacks (#pi-115)", () => {
+			const [sonnet] = parseAgyCatalogue(["low", "medium", "high"].map(level => `claude-sonnet-5-5-${level}\tClaude Sonnet 5.5 (${level[0].toUpperCase()}${level.slice(1)})`).join("\n"));
+			expect(sonnet).toMatchObject({ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" });
+			const model = toAgyProviderModel(sonnet);
+			expect(model.name).toBe("Claude Sonnet 5.5 (AGY agent)");
+			for (const level of ["low", "medium", "high"]) expect(resolveAgySelection(model, level)).toEqual({ nativeModel: `claude-sonnet-5-5-${level}`, nativeEffort: level });
+			for (const level of ["xhigh", "off", undefined]) expect(() => resolveAgySelection(model, level)).toThrow(/does not support the requested model or effort/);
+		});
+		it("refuses a model that's neither Gemini nor Claude with the unsupported copy, so a chat saved on one fails safe", () => {
 			expect(() => resolveAgySelection(toAgyProviderModel({ id: "gpt-oss-120b-medium", name: "GPT-OSS 120B", variants: {}, fixed: "gpt-oss-120b-medium" }), undefined)).toThrow(/does not support the requested model or effort/);
 			// The same models as Pi's catalogue held them before: a restored cache row is refused too.
-			expect(parseAgyCatalogue("claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)")).toEqual([]);
+			expect(parseAgyCatalogue("gpt-oss-120b-medium\tGPT-OSS 120B (Medium)")).toEqual([]);
 		});
 		it("names a family without its effort, whichever row comes first, and leaves xhigh null where AGY lists no such row", () => {
 			expect(parseAgyCatalogue("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-high\tGemini 4 Neon (High)")[0]).toMatchObject({ id: "gemini-4-neon", name: "Gemini 4 Neon" });
@@ -100,14 +105,14 @@ describe("family effort resolution", () => {
 	// AGY 1.5.16 (Decisions 2026-11-24): the saved output of the real `agy models` (27 rows).
 	it("groups AGY 1.5.16's Carbon rows into one model with low to high, so its effort can change inside a chat", () => {
 		const models = parseAgyCatalogue(readFileSync(join(import.meta.dirname, "test-support/fixtures/agy-models-1.5.16.txt"), "utf8"));
-		expect(models.map(m => m.id).sort()).toEqual(["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]);
+		expect(models.map(m => m.id).sort()).toEqual([...CLAUDE, "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]);
 		const carbon = toAgyProviderModel(models.find(m => m.id === "gemini-4-carbon")!);
 		expect(carbon).toMatchObject({ name: "Gemini 4 Carbon (AGY agent)", reasoning: true });
 		for (const level of ["low", "medium", "high"]) expect(resolveAgySelection(carbon, level)).toEqual({ nativeModel: `gemini-4-carbon-${level}`, nativeEffort: level });
 		expect(() => resolveAgySelection(carbon, "xhigh")).toThrow(/model or effort/);
 		for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]) expect(resolveAgySelection(toAgyProviderModel(models.find(m => m.id === id)!), undefined)).toEqual({ nativeModel: id });
 	});
-	it("shows each of AGY 1.6.2's Gemini models once, with the efforts AGY lists for it", () => {
+	it("shows each of AGY 1.6.2's Gemini and Claude models once, with the efforts AGY lists for it", () => {
 		const models = parseAgyCatalogue(readFileSync(join(import.meta.dirname, "test-support/fixtures/agy-models-1.6.2.txt"), "utf8")).map(toAgyProviderModel);
 		const shown = Object.fromEntries(models.map(m => [m.id, [m.name, ...Object.entries(m.thinkingLevelMap as Record<string, string | null>).filter(([, v]) => v !== null).map(([k]) => k)]]));
 		expect(shown).toEqual({
@@ -117,6 +122,7 @@ describe("family effort resolution", () => {
 			"gemini-4-hydrogen": ["Gemini Hydrogen (AGY agent)", "low", "medium", "high", "xhigh"],
 			"gemini-pro-orchestrator-neon": ["Orchestrator (Neon) (AGY agent)"],
 			"gemini-pro-orchestrator": ["Orchestrator (Carbon) (AGY agent)"],
+			...Object.fromEntries([["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"]].map(([id, name]) => [id, [`${name} (AGY agent)`, "low", "medium", "high"]])),
 		});
 		expect(resolveAgySelection(models.find(m => m.id === "gemini-helium")!, "medium")).toEqual({ nativeModel: "gemini-helium-medium", nativeEffort: "medium" });
 	});
@@ -263,7 +269,7 @@ describe('host and metadata admission', () => {
 		await h.ready;
 		const publish = vi.fn();
 		const models = await h.registration.refreshModels({ allowNetwork: true, signal: new AbortController().signal, publish });
-		expect(models).toHaveLength(5);
+		expect(models).toHaveLength(5 + CLAUDE.length);
 		expect(publish).toHaveBeenCalledOnce();
 		expect(launches(h).map(l => l.args)).toEqual([['models']]);
 	});
@@ -344,18 +350,18 @@ describe('model catalogue discovery', () => {
 	it('discovers only real native models with no task input', async () => {
 		const h = harness(); await h.ready;
 		const rows = await h.registration.refreshModels({ allowNetwork: true, publish: async () => {} });
-		expect(rows.map((m: any) => m.id)).toEqual([...families, 'gemini-pro-orchestrator-neon']);
+		expect(rows.map((m: any) => m.id)).toEqual([...families, 'gemini-pro-orchestrator-neon', ...CLAUDE]);
 		expect(launches(h).map(l => l.args)).toEqual([['models']]);
 	});
-	it('keeps Claude and GPT-OSS rows out of the model list, from the native list and from a restored cache (Decisions 2026-11-22: Gemini only)', async () => {
+	it('keeps GPT-OSS rows out of the model list and Claude rows in it, from the native list and from a restored cache (#pi-115)', async () => {
 		const h = harness(); await h.ready;
 		const online = await h.registration.refreshModels({ allowNetwork: true, publish: async () => {} });
-		expect(online.map((m: any) => m.id).filter((id: string) => !id.startsWith('gemini-'))).toEqual([]);
+		expect(online.map((m: any) => m.id).filter((id: string) => !id.startsWith('gemini-'))).toEqual(CLAUDE);
 		const real = full(toAgyProviderModel(parseAgyCatalogue(inventory)[0]));
 		const claude = full(toAgyProviderModel({ id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', variants: { low: 'claude-sonnet-5-5-low', high: 'claude-sonnet-5-5-high' } }));
 		const gpt = full(toAgyProviderModel({ id: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B', variants: {}, fixed: 'gpt-oss-120b-medium' }));
 		const cached = await h.registration.refreshModels({ allowNetwork: false, stored: { models: [claude, gpt, real] } });
-		expect(cached.map((m: any) => m.id)).toEqual([real.id]);
+		expect(cached.map((m: any) => m.id)).toEqual([claude.id, real.id]);
 		expect(h.logs()).toEqual([{ args: ['models'] }]); // the one native `agy models` of the online refresh; the cache load starts nothing
 	});
 	it('drops the retired placeholder from a restored cache while preserving real rows', async () => {
