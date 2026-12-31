@@ -208,7 +208,7 @@ async function refused(w: Eyes, s: Session, other: Session, saw: (what: string, 
 	assert.match(inner["reads"]!, /^refused/, `${at}: a page inside the post can't read the post`);
 	assert.equal(await w.evaluate(`(${FRAME}).style.transform`), "", `${at}: a page inside the post can't make it bigger`);
 
-	assert.equal(got["roamConnection"], "refused", `${at}: it's refused when it connects to Roam with Roam's own token`);
+	assert.match(got["roamConnection"]!, /^refused/, `${at}: it's refused when it connects to Roam with Roam's own token`);
 	assert.doesNotMatch(got["roamText"]!, /^READ|no answer/, `${at}: it can't read Roam's page: ${got["roamText"]}`);
 	assert.match(got["roamDocument"]!, /^refused/, `${at}: nor Roam's document: ${got["roamDocument"]}`);
 	assert.equal(got["roamHeld"], "nothing inside", `${at}: nor hold Roam's page in a frame`);

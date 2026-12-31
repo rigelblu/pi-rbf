@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { listen as atLocalhost } from "../pages.ts";
 import { listen, overRestarts, swipe, tells } from "./helpers-b.ts";
-import { assert, BOX, FRAME, goTo, inPost, pause, scenario, showPage, shows } from "./outie.ts";
+import { assert, type Edit, BOX, FRAME, goTo, inPost, pause, scenario, showPage, shows } from "./outie.ts";
 
 type At = { who: string; y: number; born: number; tall: number; link: { x: number; y: number } | null };
 
@@ -12,6 +12,9 @@ const page = (who: string, more = `<div style="height:2500px"></div>`) => `<!doc
 	addEventListener("message", (event) => { if (typeof event.data?.scroll === "number") scrollTo(0, event.data.scroll); });
 	setInterval(() => { const link = document.querySelector("a[id=link]")?.getBoundingClientRect(); top.postMessage({ test: "at", who: "${who}", born, y: Math.round(scrollY), tall: document.documentElement.scrollHeight, link: link ? { x: link.x + link.width / 2, y: link.y + link.height / 2 } : null }, "*"); }, 40);
 </script>`;
+
+/** The late picture comes from a server of the test's own, which the list of what a page may load keeps out. */
+const LATE: Edit = ["pages.ts", "`default-src ${always}`", "`default-src ${always} http://localhost:*`"];
 
 scenario("45 place", async (t) => {
 	// A picture that comes late, so the post that holds it grows while it loads.
@@ -127,7 +130,7 @@ scenario("45 place", async (t) => {
 			await is("back from it", "L", 0);
 			await pause(600);
 			await follow("and so it does the next time");
-		});
+		}, [LATE]);
 	} finally {
 		held.close();
 	}

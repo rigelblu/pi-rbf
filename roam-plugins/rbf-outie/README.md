@@ -24,6 +24,13 @@ Record and `↗ All posts` aren't there yet. They come with `#pi-83.2`.
 
 **Take it out:** `bash roam-plugins/rbf-outie/install.sh --remove`, then **Apply**. Every page file stays. Roam keeps the plugin's two small tables, so an install later finds your clicks again.
 
+# 🔵⋯ What a page may load
+- **Its own files,** Figma boards, Google Fonts, and an app of yours on this Mac, in a frame
+- **Nothing else from the web.** The page says `Blocked:` and the site's name for a few seconds. It can't say so for everything: a script that runs in the background (a worker) and some frames inside the page are blocked without a word. To allow a site, add it to `FROM_WEB` in `pages.ts`, for what it's needed for, and install again
+- **It isn't a full lock.** A script written on purpose to get around it can still send something out: by the part of a browser made for video calls, by getting the browser ready for a site, or by opening a site in your own browser. You'd see only the last one
+- **What such a script could send:** its own page, the names of the chat's last 50, and what you pressed in their lists and how far you scrolled. Roam, other pages and your files are kept from it either way, except a script or style file (`.js`, `.mjs`, `.css`) in the folder of one of the chat's last 50 pages, or in a folder below it
+- **In your browser the list doesn't count:** ⌥⇧O opens the page's own file there, as it is
+
 # 🔵⋯ If it fails
 - **The agent says `the outie plugin isn't installed in Pi Roam`** → run the install command above, then **Apply**
 - **The agent says `this isn't a Pi Roam chat, or Roam didn't load the outie plugin`** → look on Roam's **Plugins** page. It lists `rbf.outie` under *Plugins not loaded*, with the reason

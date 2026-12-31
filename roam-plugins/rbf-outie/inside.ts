@@ -92,7 +92,7 @@ const WORDS = `
 	let note, gone;
 	// Make the element before its words: a screen reader reads out only what changes in one that's already there.
 	const line = () => {
-		if (note) return;
+		if (note?.isConnected) return;
 		note = document.documentElement.appendChild(document.createElement("div"));
 		note.setAttribute("role", "status");
 		note.style.cssText = "all: initial; position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2147483647; opacity: 0; padding: 6px 12px; border-radius: 999px; background: #222; color: #fff; font: 13px -apple-system, sans-serif; pointer-events: none; user-select: none; -webkit-user-select: none";
@@ -268,6 +268,42 @@ const TRAIL = (posts: string) => `
 	} catch {}
 `;
 
+/**
+ * Names a domain the list in pages.ts kept from the page, or from a page inside it. Only words, never a link: a page can bring this up as often as it likes, and
+ * one inside it can name any domain. Heard before the page's own scripts hear it, and said in time however many there are, so a page can't keep it quiet that way.
+ */
+const BLOCKED = `
+	const kept = new Set();
+	let fresh = [];
+	const keep = (address) => {
+		const { host, port, protocol } = URL.parse(address) ?? {};
+		// The outie's own server: a policy that the page brings itself can keep that from it.
+		if (port === location.port) return;
+		if (!host || !/^(?:https?|wss?):$/.test(protocol) || kept.has(host) || kept.size > 999) return;
+		kept.add(host);
+		line();
+		if (fresh.push(host) > 1) return;
+		setTimeout(() => {
+			const [first, ...more] = fresh;
+			fresh = [];
+			line(); // the page may have written itself anew since
+			// Its end says whose it is.
+			say("Blocked: " + (first.length > 60 ? "\u2026" + first.slice(-60) : first) + (more.length ? ", and " + more.length + " more" : ""), 6000);
+		}, 400);
+	};
+	addEventListener("securitypolicyviolation", (event) => { if (event.isTrusted) keep(event.blockedURI); }, true);
+	addEventListener("message", (event) => { if (event.isTrusted && ![parent, window].includes(event.source) && typeof event.data?.outieKept === "string") keep(event.data.outieKept); });
+`;
+
+/**
+ * Takes the browser's video calls (WebRTC) from a page, since the list in pages.ts can't stop those. A script written to get around this still can, in a frame it
+ * makes, and the README says what it could send. Closing that takes a rewrite of each page's HTML and a hold on every script, and both broke pages.
+ */
+const CALLS = `
+	delete window.RTCPeerConnection;
+	delete window.webkitRTCPeerConnection;
+`;
+
 /** The size and colours it shows at, for the agent's next picture. And the Pi plane on the list's button. */
 const LOOK = `
 	const dark = matchMedia("(prefers-color-scheme: dark)");
@@ -292,14 +328,16 @@ export const sized = (root: string) =>
 	`if ((innerWidth === 0 || (innerWidth === 300 && innerHeight === 150)) && performance.now() < 500) document.write('<script src="${root}!size"><\\/script>');`;
 
 /** What the server puts at the top of a page inside a post. */
-export const inner = `<script>(() => {${STORAGE}${LINKS}${STAY}})()</script>`;
+export const inner = `<script>(() => {${CALLS}${STORAGE}${LINKS}${STAY}
+	addEventListener("securitypolicyviolation", (event) => { if (event.isTrusted) parent.postMessage({ outieKept: event.blockedURI }, "*"); }, true);
+})()</script>`;
 
 /** What the server puts at the top of every post. `saved`: the chat's saved clicks, as JSON. `posts`: its last posts, as JSON. */
-export const inside = (root: string, saved: string, posts: string) => `<script>(() => {
+export const inside = (root: string, saved: string, posts: string) => `<script>(() => {${CALLS}
 	const root = ${JSON.stringify(root)};
 	// Save nothing off screen, where the post is the top page: that's an agent's picture, and its load would write over your clicks.
 	const seen = top !== window;
-	const tell = (what, value) => seen && fetch(root + what, { method: "POST", keepalive: true, body: JSON.stringify(value) }).catch(() => {});
-${CLICKS(saved)}${LINKS}${STAY}${WORDS}${COPY}${PINCH}${TRAIL(posts)}${LOOK}
+	const tell = (what, value) => seen && fetch(location.origin + root + what, { method: "POST", keepalive: true, body: JSON.stringify(value) }).catch(() => {});
+${CLICKS(saved)}${LINKS}${STAY}${WORDS}${BLOCKED}${COPY}${PINCH}${TRAIL(posts)}${LOOK}
 	if (seen) ${sized(root)}
 })()</script>`;

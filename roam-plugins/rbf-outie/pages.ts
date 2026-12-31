@@ -35,6 +35,21 @@ const LOOPBACK = ["localhost", "127.0.0.1"];
 /** Roam's page has one of this Mac's two names for itself, the outie the other: two origins, so neither can read the other. `web.tsx` picks by the same rule. */
 const otherName = (name: string) => (name === "localhost" ? "127.0.0.1" : "localhost");
 
+/**
+ * What a page may load from the web, each only as what it's for, by the browser's own name: `img` for a picture, `script` for a script. A domain goes on this list on
+ * the owner's word. Figma's first address sends a board on to its second.
+ */
+const FROM_WEB = { frame: "https://embed.figma.com https://www.figma.com", style: "https://fonts.googleapis.com", font: "https://fonts.gstatic.com" };
+/**
+ * Everything else is kept from a page. `own`: the addresses its own files come from. `apps`: where the owner's apps are, which a page may show in a frame and not
+ * ask anything of.
+ */
+const allowed = (own: string, apps: string): string => {
+	const always = `${own} data: blob: 'unsafe-inline' 'unsafe-eval'`;
+	const more = Object.entries({ ...FROM_WEB, frame: `${apps} ${FROM_WEB.frame}` }).map(([kind, sites]) => `${kind}-src ${always} ${sites}`);
+	return [`default-src ${always}`, ...more, `form-action ${own}`].join("; ");
+};
+
 /** The outie's own few words, in the look of pane.py's "Nothing to answer right now" page. */
 const quiet = (words: string) =>
 	`<!doctype html><meta name="color-scheme" content="light dark"><style>html,body{height:100%;margin:0;background:light-dark(#fff,#1e1e1e)}body{display:flex;align-items:center;justify-content:center;text-align:center;font:13px system-ui;color:color-mix(in srgb,CanvasText 64%,transparent)}p{padding:24px}a{color:light-dark(#0d47a1,#bbdefb)}</style><p>${words}</p>`;
@@ -129,8 +144,9 @@ function pieceOf(range: string | undefined, size: number): { from: number; to: n
 }
 
 /**
- * Turns the file names a page shows into addresses here. `folders` is where the post lies, as its address has it and as the disk has it. `beneath`: the folder
- * in there that this page is in, when a link led to it.
+ * Turns the file names a page shows into addresses here. And a `<link>` that only gets the browser ready for a domain into one that does nothing, since that reaches
+ * a domain whether it's on the list or not. `folders` is where the post lies, as its address has it and as the disk has it. `beneath`: the folder in there that this
+ * page is in, when a link led to it.
  */
 function readdressed(text: string, root: string, folders: readonly string[], within: boolean, beneath: string): string {
 	const nested = `${root}!in/`;
@@ -141,11 +157,12 @@ function readdressed(text: string, root: string, folders: readonly string[], wit
 		return folder === undefined ? path : base + path.slice(folder.length);
 	};
 	const TAGS = /<(img|image|video|audio|source|script|link|iframe|object|embed)\b(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^"'>]+)*(?:>|$)/gi;
-	const ATTRIBUTES = /(\s([\w:-]+)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+	const ATTRIBUTES = /(?<=[\s"'/])(([\w:-]+)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 	const URLS = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]+))\s*\)/gi;
 	return text
 		.replace(TAGS, (tag: string, kind: string) =>
 			tag.replace(ATTRIBUTES, (all, head, name, double, single, bare) => {
+				if (/^rel$/i.test(name) && /^link$/i.test(kind)) return all.replace(/\b(?:preconnect|dns-prefetch|prerender)\b/gi, "no-$&");
 				if (!/^(?:src|poster|href|xlink:href|data)$/i.test(name)) return all;
 				const to = String(double ?? single ?? bare).trim();
 				const quote = single === undefined ? '"' : "'";
@@ -268,9 +285,10 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 			"referrer-policy": "no-referrer",
 			"x-content-type-options": "nosniff",
 			"cross-origin-opener-policy": "same-origin",
-			"content-security-policy": within
-				? `${SANDBOX}; frame-ancestors http://${name}:${port} http://${otherName(name)}:*`
-				: `frame-ancestors http://${otherName(name)}:*`,
+			"content-security-policy": [
+				within ? `${SANDBOX}; frame-ancestors http://${name}:${port} http://${otherName(name)}:*` : `frame-ancestors http://${otherName(name)}:*`,
+				allowed(`http://${name}:${port} http://${otherName(name)}:${port}`, LOOPBACK.map((each) => `http://${each}:*`).join(" ")),
+			].join("; "),
 		});
 		const send = (status: number, type = "text/plain", body: string | Buffer = "") => void res.writeHead(status, head(type)).end(body);
 		const page = async (text: string, folders: readonly string[] = [], beneath = "") => pageOf(session, root, text, folders, within, beneath);
