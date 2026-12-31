@@ -176,6 +176,7 @@ export default defineFacet((host) => {
 			const store = self.get(Store, {});
 			const base = self.writable("");
 			const row = self.liveQuery(store.posts.of, { session }, { first: 1 });
+			const seen = self.liveQuery(store.seen.of, { session }, { first: 1 });
 			// Give a chat a port only once it has a post. If it has one, do that before the page's first look: it asks only then about a post that stopped Roam.
 			const serve = async () => base.set(await door.place({ session }, BACKGROUND_CONTEXT));
 			self.open(
@@ -195,6 +196,12 @@ export default defineFacet((host) => {
 					if (post === undefined || base === "") return null;
 					return { n: post.n, src: at.of(base, session, post.url), cleared: CLEARED.test(post.url), stuck: post.stuck };
 				}),
+				seen: self.derive([seen], ([{ rows }]) => rows[0]?.n ?? 0),
+				// Answer with this Mac's clock: a chat's mark goes by the time of its answers.
+				saw: async ({ n }, ctx) => {
+					await store.saw({ session, n }, ctx);
+					return Date.now();
+				},
 				// Open it from the server: in the Mac app a page's own window.open does nothing.
 				browse: async ({ at: shown }, ctx) => {
 					const url = at.source(session, shown) ?? (await store.post({ session }, ctx))?.url;
