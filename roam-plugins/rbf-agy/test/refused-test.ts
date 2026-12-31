@@ -62,7 +62,7 @@ it("35 named file: what AGY can't open by its path keeps the text Roam adds", as
 	await s.send("read ", { parts: [elsewhere] });
 	await s.ends(2);
 	const [here, far] = s.got();
-	assert.ok(here!.startsWith(`read @${odd}\n<mention `) && here!.includes("words-in-the-file"), here);
+	assert.ok(here!.startsWith(`read @a "b" c.txt\n<mention `) && here!.includes("words-in-the-file"), here);
 	assert.ok(far!.startsWith("read @far.txt\n<mention ") && far!.includes("/srv/far.txt"), far);
 });
 

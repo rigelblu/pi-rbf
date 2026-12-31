@@ -18,16 +18,16 @@ const partsOf = ({ entry }: Waiting) => {
 	return typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
 };
 const FILE = "pi.files.file";
-/** The path of a named file, when AGY can open it: it's on AGY's machine, and `@"…"` can hold its name. */
+/** The path of a named file, when AGY can open it: it's on AGY's machine, and `@"…"` can hold its name. One with a line break can't go: AGY would read what follows as Tom's own words. */
 const pathOf = ({ type, subject }: ReturnType<typeof inputMentions>[number], agyMachine: string | undefined) => {
 	if (type !== FILE || subject === null) return undefined;
 	const { machine, path } = subject as { machine: string; path: string };
-	return machine === agyMachine && !/["\r\n]/.test(path) ? path : undefined;
+	return machine === agyMachine && !/["\p{Cc}\u2028\u2029]/u.test(path) ? path : undefined;
 };
 
 /** A file Tom would call a picture. An SVG isn't one here: it's text, and AGY opens it. */
 const isPicture = ({ type, subject }: ReturnType<typeof inputMentions>[number]) =>
-	type === FILE && subject !== null && /\.(png|jpe?g|gif|webp|hei[cf]|bmp|tiff?|avif)$/i.test((subject as { path: string }).path);
+	type === FILE && subject !== null && /\.(png|jpe?g|jfif|gif|webp|hei[cf]|bmp|tiff?|avif|jxl|dng)$/i.test((subject as { path: string }).path);
 
 type Part = ReturnType<typeof partsOf>[number];
 type Picture = Extract<AcpPromptBlock, { type: "image" }>;
@@ -35,6 +35,13 @@ type Picture = Extract<AcpPromptBlock, { type: "image" }>;
 const PICTURES_MAX = 30 * 1024 * 1024;
 const fits = (pictures: readonly Picture[]) => pictures.reduce((sum, { data }) => sum + Buffer.byteLength(data, "base64"), 0) <= PICTURES_MAX;
 const wordsIn = (parts: readonly Part[]) => parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+
+/** Pasted pictures all have one name, so its place tells them apart. */
+const nameOf = (mention: ReturnType<typeof inputMentions>[number], mentions: ReturnType<typeof inputMentions>) => {
+	const files = mentions.filter(({ type }) => type === FILE);
+	const twice = files.filter(({ label }) => label === mention.label).length > 1;
+	return `${oneLine(mention.label, 64)}${twice ? ` (file ${files.indexOf(mention) + 1} of ${files.length})` : ""}`;
+};
 
 /** A picture AGY wasn't shown. `leftOut`: it's past a limit, or of another format. `damaged`: Roam couldn't read it. */
 type Left = { readonly reason: "leftOut" | "damaged"; readonly name: string };
@@ -53,16 +60,17 @@ function read(message: Waiting, agyMachine: string | undefined, pictures: Pictur
 	const named = mentions.map((mention) => {
 		const own = parts.slice(added, (added += mention.blocks));
 		const path = pathOf(mention, agyMachine);
-		const name = path === undefined ? words[0]!.slice(mention.at, mention.end) : /\s/.test(path) ? `@"${path}"` : `@${path}`;
+		const name = path === undefined ? oneLine(words[0]!.slice(mention.at, mention.end), 1_000) : /\s/.test(path) ? `@"${path}"` : `@${path}`;
 		const shown = own.find((part) => part.type === "image");
 		if (shown === undefined && !isPicture(mention)) {
-			if (path === undefined) kept.push(...wordsIn(own));
+			// Roam's opening tag holds the name and the path as they are, line breaks too.
+			if (path === undefined) kept.push(...wordsIn(own).map((part, i) => (i === 0 ? oneLine(part, 8_000) : part)));
 			return name;
 		}
 		const picture = shown && { type: "image" as const, mimeType: shown.mimeType, data: shown.data };
 		if (picture === undefined || !fits([...pictures, picture])) {
 			const past = picture !== undefined || mention.outcome === "cut" || mention.outcome === "over";
-			left.push({ reason: past ? "leftOut" : "damaged", name: oneLine(mention.label, 64) });
+			left.push({ reason: past ? "leftOut" : "damaged", name: nameOf(mention, mentions) });
 			return `${name} (this picture isn't attached)`;
 		}
 		const label = `Image #${pictures.push(picture)}`;
