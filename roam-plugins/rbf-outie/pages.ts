@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer as createTwin, type Server as Listener } from "node:net";
 import { basename, extname, join, sep } from "node:path";
@@ -133,6 +133,20 @@ export function listen(server: Server): { readonly port: Promise<string>; readon
 const missing = () => Object.assign(new Error("no such file"), { code: "ENOENT" });
 /** What the disk says of a name that no file can have, too. */
 const MISSING = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "ELOOP", "ERR_INVALID_ARG_VALUE"]);
+
+/** What `extname` gives for a name without an ending. One that starts with a digit counts too: for `pi-83.4-board` it gives `.4-board`. */
+const NO_ENDING = /^\.?(?:\d.*)?$/;
+const PAGE_START = /^\s*<(?:!doctype\s+html|html)[\s>]/i;
+/** An agent may save its page without `.html`. */
+async function startsAsPage(path: string): Promise<boolean> {
+	const file = await open(path);
+	try {
+		const { buffer, bytesRead } = await file.read(Buffer.alloc(512), 0, 512, 0);
+		return PAGE_START.test(buffer.toString("utf8", 0, bytesRead));
+	} finally {
+		await file.close();
+	}
+}
 
 /** The part of a file that a `Range` asks for, both ends included, or undefined when it lies past the file's end. */
 function pieceOf(range: string | undefined, size: number): { from: number; to: number; whole: boolean } | undefined {
@@ -322,7 +336,9 @@ export function postServer({ at, newest, saved, save, saw, report }: Needs) {
 			const about = await stat(path);
 			if (!about.isFile()) throw missing();
 			const alone = dest === "document" || dest === "iframe" || NESTED.has(dest);
-			const type = TYPES[extname(path).toLowerCase()] ?? (alone ? TEXT : "application/octet-stream");
+			const ending = extname(path).toLowerCase();
+			const unnamed = async () => (NO_ENDING.test(ending) && (await startsAsPage(path)) ? HTML : TEXT);
+			const type = TYPES[ending] ?? (alone ? await unnamed() : "application/octet-stream");
 			const { size } = about;
 			if (type === HTML) {
 				if (size > LARGEST) throw new Error(`a page of ${size} bytes`);

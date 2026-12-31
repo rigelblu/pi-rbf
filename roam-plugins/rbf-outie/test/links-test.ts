@@ -38,7 +38,10 @@ scenario("9 links and light", (t) =>
 			await shows(w, 1);
 			assert.deepEqual(await told(w, "the pictures have loaded or failed", PICTURES), { "by-name": true, "by-address": true, "by-path": true, "elsewhere-by-address": false, "elsewhere-by-path": false }, `${engine}: the pictures of the post's folder show, and others are missing`);
 
+			await ask(w, `window.mark = 1`);
 			const stillThere = async (after: string) => {
+				await pause(1500);
+				assert.equal(await ask(w, `window.mark ?? "a new page"`), 1, `${engine}: ${after}, the post is the same page, not loaded again`);
 				assert.equal(await w.evaluate(SHOWN), "1", `${engine}: ${after}, the outie still shows its post`);
 				assert.ok(await w.wait(IN_SIGHT, 3000), `${engine}: ${after}, the post is in sight`);
 				assert.equal(await ask(w, `!!document.querySelector("#web")`), true, `${engine}: ${after}, the post hasn't gone elsewhere`);
