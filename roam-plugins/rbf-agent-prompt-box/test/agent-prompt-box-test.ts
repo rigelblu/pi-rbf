@@ -749,7 +749,7 @@ scenario("9 look", async (page, engine) => {
 		await is(PLUS, "color", "text.soft");
 		await is(PLUS, "width", "size.icon");
 		await is(PLUS, "border-top-left-radius", "round.icon");
-		await is(`${PLUS} > svg`, "width", "size.glyph");
+		assert.equal((await page.css(`${PLUS} > svg`, ["width"])).width, "18px");
 		near(await height(page), Number.parseInt(token("size.box", dark)), "size.box");
 
 		await page.type("run /");
@@ -791,7 +791,9 @@ scenario("9 look", async (page, engine) => {
 		await is('[data-rbf-item="upload"]', "color", "text.main");
 		await is('[data-rbf-item="upload"] > :last-child > *', "font", "type.note");
 		await is('[data-rbf-item="upload"] > :last-child > *', "color", "text.soft");
-		assert.equal((await page.css('[data-rbf-item="upload"] > :first-child > svg', ["width"])).width, "18px");
+		const icons = await page.ev<string[]>(`[...document.querySelectorAll("${PLUS} > svg, [data-rbf-menu] svg")].map((e) => [getComputedStyle(e).width, e.getAttribute("viewBox"), getComputedStyle(e.firstElementChild).strokeWidth, getComputedStyle(e).fill].join(" | "))`);
+		assert.deepEqual(icons, Array(5).fill("18px | 0 0 24 24 | 1.5px | none"), "the + and the four rows: icons of one set, 18 px, with the same line");
+		await page.snap(`9-${scheme}-menu`);
 		await page.key("Escape");
 		await pause(200);
 
@@ -1127,7 +1129,7 @@ it("13 install", async () => {
 	assert.equal((await run()).code, 0);
 	assert.deepEqual((await readdir(folder)).sort(), [...FILES].sort());
 	assert.deepEqual(await run("--check").then(({ code }) => code), 0);
-	await writeFile(join(folder, "web.tsx"), (await readFile(join(folder, "web.tsx"), "utf8")).replace("AddIcon", "AddIcom"));
+	await writeFile(join(folder, "web.tsx"), (await readFile(join(folder, "web.tsx"), "utf8")).replace("PlusIcon", "PlusIcom"));
 	const changed = await run("--check");
 	assert.equal(changed.code, 1);
 	assert.match(changed.says, /DIFFERS\s+web\.tsx/);

@@ -14,7 +14,7 @@ You write to your agents in a box that's one line tall until you write more. Eve
    ```bash
    bash roam-plugins/rbf-agent-prompt-box/install.sh
    ```
-   It copies the 5 files Roam needs to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
+   It copies 7 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
 2. In Pi Roam: Settings → **Plugins** → **Apply**
 3. Open any chat. The box is one line tall, and says "/ for skills, @ to mention"
 
@@ -70,5 +70,6 @@ SHOTS=<folder> bash roam-plugins/rbf-agent-prompt-box/test.sh "9 look"   # keeps
 Each scenario runs in Chrome's engine and in Apple's, which Roam's Mac app uses. They run in a throwaway Pi Roam with a stand-in agent: no real model, and nothing of your own Roam is touched.
 - `web.tsx` — the +, the two keys, the line under the box, `/compact`, and where a list stands
 - `enter.ts` — what Enter does while the `/` list is open
+- `icons.tsx` — the + and its menu's icons, from Hugeicons (MIT, `LICENSE-hugeicons.md`)
 - `plugin.ts` — every word you read
 - `web.module.css` — the look. Its values come from the design language, and `9 look` compares each with that file on rb-drive

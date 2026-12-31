@@ -18,7 +18,7 @@ import { SHORT, StandIn } from "./standin/contract.ts";
 export { context };
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = dirname(HERE);
-export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "web.tsx", "web.module.css"];
+export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type EngineName = "chrome" | "webkit";

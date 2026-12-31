@@ -4,14 +4,9 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type MentionTypeName, rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
-	AddIcon,
 	Components,
-	ComputerIcon,
 	componentOf,
-	FolderIcon,
-	LayersIcon,
 	Menu,
-	UploadFileIcon,
 	useAction,
 	useHeld,
 	useMessages,
@@ -25,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
+import { FeatureIcon, FolderIcon, MachineIcon, PlusIcon, UploadIcon } from "./icons.tsx";
 import { messages, ROAM_WORDS, promptBoxPlugin } from "./plugin.ts";
 import styles from "./web.module.css";
 
@@ -78,7 +74,7 @@ function PlusMenu({ focus }: ComposerButtonProps) {
 	return (
 		<Menu.Root>
 			<Menu.Trigger render={<IconButton aria-label={t("plus")} className={styles.plus} data-rbf-plus="" hierarchy="tertiary" ref={button} />}>
-				<AddIcon />
+				<PlusIcon />
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner align="start" anchor={() => boxOf(button)} side="top" sideOffset={8}>
@@ -94,14 +90,14 @@ function PlusMenu({ focus }: ComposerButtonProps) {
 							className={styles.item}
 							data-rbf-item="upload"
 							endAdornment={<span className={styles.aside}>⌘U</span>}
-							icon={<UploadFileIcon />}
+							icon={<UploadIcon />}
 							onClick={() => pickFile(boxOf(button))}
 						>
 							{t("upload")}
 						</Menu.Item>
 						<div aria-hidden className={styles.gap} />
-						{later("feature", <LayersIcon />)}
-						{later("machine", <ComputerIcon />)}
+						{later("feature", <FeatureIcon />)}
+						{later("machine", <MachineIcon />)}
 						{later("folder", <FolderIcon />)}
 					</Menu.Popup>
 				</Menu.Positioner>
