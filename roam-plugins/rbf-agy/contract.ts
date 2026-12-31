@@ -96,7 +96,7 @@ export const AgyQuestion = agyPlugin.request("question", {
 			}),
 		),
 	}),
-	/** One entry for each question. `picks` count from 1. `check`: only the first entry's words count. */
+	/** One entry for each question. `picks` count from 1. `check`: no picks, and words only in the first entry. */
 	answer: obj({ how: oneOf("answer", "check"), answers: arr(obj({ picks: arr(int()), text: str() })) }),
 	answeredBy: { atLeast: participant },
 	raisedBy: "agents",
@@ -111,7 +111,7 @@ export const AgyQuestion = agyPlugin.request("question", {
 	},
 	// Before Roam saves it, so the question stays open for an answer that fits, from the page or from any other program.
 	validateAnswer: ({ check, questions }, { how, answers }) => {
-		const fits = how === "check" ? check && checkFits(answers[0]?.text ?? "") : answers.length === questions.length && questions.every((question, i) => misfit(question, answers[i]!) === undefined);
+		const fits = answers.length === questions.length && (how === "check" ? check && answers.every(({ picks, text }, i) => picks.length === 0 && (i === 0 ? checkFits(text) : text === "")) : questions.every((question, i) => misfit(question, answers[i]!) === undefined));
 		if (!fits) throw invalid("args", "rbf.agy: the answer doesn't fit AGY's question", { message: messages.message("misfit") });
 	},
 	waiting: "Waiting for you",

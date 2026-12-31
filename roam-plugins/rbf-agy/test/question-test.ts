@@ -16,6 +16,7 @@ const COLOUR: Quiz = { q: "What is your favourite colour?", options: ["(Recommen
 const FRUIT: Quiz = { q: "Which fruits do you like?", options: ["Apple", "Banana", "Cherry"], many: true };
 const CLOSED = "The user closed the question without answering. Ask it in the chat.";
 const CANT = "Roam could not show the question";
+const CHECK = "I haven't picked yet. First run the convo-is-very-best skill on your recommendation, then ask me this again.";
 const ask = (...questions: readonly Quiz[]) => play(["text", "I'll ask you now."], ["quiz", "a", questions], ["text", "Carrying on."]);
 const start = async (words: string) => {
 	const s = await roam!.session();
@@ -84,6 +85,19 @@ it("52 misfit: an answer that doesn't fit is refused wherever it comes from, and
 	assert.deepEqual(s.heard(), [{ q1: "Ada", q2: 7, q3: 2.5, q4: true }]);
 });
 
+it("52 misfit: what the page never sends isn't saved either", async () => {
+	const s = await start(ask(COLOUR, FRUIT));
+	const { request } = await s.card();
+	const long = "x".repeat(20_000);
+	await assert.rejects(s.pickIn(request, [{ picks: [1], text: `${" ".repeat(20_000)}hi` }, { picks: [1] }]), "blanks around a note");
+	const checks: { picks?: number[]; text?: string }[][] = [[{}], [{}, {}, {}], [{ picks: [1] }, {}], [{}, { picks: [999] }], [{}, { text: "x" }], [{ text: long }, {}], [{ text: " ".repeat(20_000) }, {}]];
+	for (const bad of checks) await assert.rejects(s.pickIn(request, bad, "check"), JSON.stringify(bad).slice(0, 80));
+	assert.equal((await s.cards()).length, 1);
+	await s.pickIn(request, [{}, {}], "check");
+	await s.ends();
+	assert.deepEqual(s.heard(), [{ q1_other: CHECK, q2_other: CHECK }]);
+});
+
 it("53 to the chat: AGY hears Pi's words, lists the question and ends its turn, and his next message answers it", async () => {
 	const s = await start(ask(COLOUR));
 	await s.answer((await s.card()).request, false);
@@ -95,10 +109,9 @@ it("53 to the chat: AGY hears Pi's words, lists the question and ends its turn, 
 	assert.deepEqual([s.got().at(-1), s.calls("session/new").length], ["blue", 1]);
 });
 
-const CHECK = "I haven't picked yet. First run the convo-is-very-best skill on your recommendation, then ask me this again.";
 it("54 check it first: goes out in every question's field, with his words in the first, and no pick", async () => {
 	const s = await start(ask(COLOUR, FRUIT));
-	await s.pickIn((await s.card()).request, [{ picks: [1], text: "I lean to red" }, {}], "check");
+	await s.pickIn((await s.card()).request, [{ text: "I lean to red" }, {}], "check");
 	await s.ends();
 	assert.deepEqual(s.heard(), [{ q1_other: `${CHECK}\n\nI lean to red`, q2_other: CHECK }]);
 	assert.deepEqual((await s.rows()).slice(-2), ["output: [no] You asked AGY to check its pick first.", "text: Carrying on."]);
@@ -210,6 +223,15 @@ for (const [what, words] of ODD) {
 		await s.ends(2);
 	});
 }
+
+it("58 can't show: a question outside a turn is refused at once", async () => {
+	const s = await start("[wake-cancel-question]");
+	await s.sees("text: Done.");
+	await eventually("AGY works by itself", s.live, (live) => live.includes("long "));
+	await s.stop();
+	const [late] = await eventually("AGY hears", () => s.log().flatMap((row) => ("lateElicitationReply" in row ? [row.lateElicitationReply as { error?: { code: number; message: string } }] : [])), (all) => all.length > 0);
+	assert.deepEqual([late!.error?.code, late!.error?.message, await s.cards()], [-32603, CANT, []]);
+});
 
 it("59 someone else: can't read it or answer it", async () => {
 	const guest = await roam!.guest("Ada");
