@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.37.0 (2026-12-30)
+## 🟠⋯ Added for End Users
+- 2026-12-30 - feat | see beside an agent's chat in Pi Roam what would change your mind about its work, in its own outie, as in cmux: diffs, diagrams, pictures, videos, sounds, Figma boards, running apps, and the list of its earlier pages. A new page never takes the keyboard from the chat. Two fingers sideways, ⌘[ or ⌘] go from page to page, a pinch shows one closer, ⌥⇧O opens it in your browser, and what you select in it is copied. The tab has the name you gave your outie in cmux. An agent uses it through the skill `pi-agent-outie`, which runs `cmux-agent-pane`'s `pane.py` as it is; neither skill is in this repo, and the outie in cmux doesn't change. Install it with `bash roam-plugins/rbf-outie/install.sh` and press **Apply** on Roam's **Plugins** page. Record and `↗ All posts` aren't there yet, and a website or a Claude artifact shown by its address is only a link. A page can load things from the internet. With Roam in Chrome, a harmful page can take the keyboard for five seconds after you click in it; the Mac app is closed to that. Tested with Roam 1.12.0 (202612251826) (#pi-83.1)
+
+---
+
 # 🔵⋯ v0.36.0 (2026-12-30)
 ## 🟠⋯ Added for End Users
 - 2026-12-30 - feat | read a plan in Pi Roam the way you read it in cmux, Neovim and Zed, in YMD: `.md`, `.markdown`, `.mdown`, and `.mkd` files opened in Pi Roam's File pane render in YMD first, with colour-coded headings (explicit emoji markers plus plain H1–H6 level defaults), concealed marker emojis, highlighted status code words in cmux's exact light and dark palette, collapsed YAML frontmatter, display-only task checkboxes, clickable picture links, and automatic live reload on disk edits without losing your scroll position or stealing focus from the chat box. Roam's built-in **Rendered** and **Source** viewers stay one click away under **Show as**, and shared Documents and chat answers are untouched. Install it with `bash roam-plugins/rbf-ymd/install.sh` and press **Apply** in Settings → Plugins (no restart needed). Tested with Roam 1.12.0 (202612251826) (#pi-89)
