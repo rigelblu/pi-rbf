@@ -102,12 +102,13 @@ export const CHECK_FIRST = "I haven't picked yet. First run the convo-is-very-be
 export const checkWords = (words: string): string => (words.trim() === "" ? CHECK_FIRST : `${CHECK_FIRST}\n\n${words.trim()}`);
 
 const tooLong = (words: string) => new TextEncoder().encode(JSON.stringify(words)).length > AGY_FIELD_MAX_BYTES;
-export const checkFits = (words: string): boolean => !tooLong(checkWords(words));
+export const checkFits = (words: string): boolean => !tooLong(`${CHECK_FIRST}\n\n${words}`);
 
 /** Why AGY can't get this answer: there is none yet, its words are too long, or it doesn't fit the question. `undefined` when it can. */
 export function misfit(question: Askable, { picks, text }: Given): "none" | "long" | "wrong" | undefined {
 	const words = text.trim();
-	if (tooLong(words)) return "long";
+	// Uncut: Roam saves it as it came.
+	if (tooLong(text)) return "long";
 	if (new Set(picks).size !== picks.length || picks.some((pick) => !Number.isInteger(pick) || pick < 1 || pick > question.options.length)) return "wrong";
 	if (question.kind === "text" || question.kind === "number") {
 		if (picks.length > 0) return "wrong";
