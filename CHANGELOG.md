@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.42.0 (2027-01-01)
+## 🟠⋯ Added for End Users
+- 2027-01-01 - feat | shrink a long AGY chat with `/compact` in Pi Roam, before you switch AGY's effort or model: AGY sums up what it holds and goes on in the same chat, so the switch costs less. Your messages all stay as they are. Before, Roam said "Nothing to compact yet". You see Roam's "Compacting context…" with **Cancel**, and then a line that says how it ended. Sent while AGY works, it waits until AGY is done. A message you send while AGY compacts goes to AGY right after. The bar under the text box has no first number until your next message. It pays off past about 200K tokens (#pi-80.4)
+
+**To get it:** run `bash roam-plugins/rbf-agy/install.sh` and press **Apply** on Roam's **Plugins** page. Tried with a scripted AGY in Pi Roam 1.12.0. Not yet with the real AGY. If you go back to an older version, a chat where you used `/compact` shows a bare word like `compacted` in place of that line.
+
+---
+
 # 🔵⋯ v0.41.0 (2027-01-01)
 ## 🟠⋯ Added for End Users
 - 2027-01-01 - feat | find, pin and put away your chats in your own chat list in Pi Roam. Your chats stand in groups by what you're doing with them: Doing, Snoozed, Next, Recently Closed and Archived. Click a chat's circle to change that. Nothing moves because an agent wrote something. A chat that waits for you gets a number, and 1 has waited longest: ⌘⇧U opens it. Pin a chat to keep it on top, in your order. Put one to sleep until a time, or until another chat is closed, and it comes back by itself, also with no window open. Put one away from its circle: *Closed* only takes it out of your sight. *Archive* stops what runs in its terminals, so it asks first, and its threads go along. A chat under a chat shows under it, also one your agent starts (#pi-81.1)
