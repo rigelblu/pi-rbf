@@ -192,7 +192,7 @@ scenario("3 compact", async (page, engine) => {
 	try {
 		await other.chat(chat);
 		await other.type("/comp");
-		await other.wait(`(() => { const e = document.querySelector("${LIST}"); return e && !e.innerText.includes(${JSON.stringify(ROAM_WORDS.searching)}); })()`, "a list that's done");
+		await other.wait(`(() => { const e = document.querySelector("${LIST}"); return e && !e.querySelector("[data-stale]") && !e.innerText.includes(${JSON.stringify(ROAM_WORDS.searching)}); })()`, "a list that's done, with no rows from the letters before");
 		assert.deepEqual(await other.list(), { open: true, rows: [], says: "Nothing found" }, "someone who can't change the chat isn't offered it");
 	} finally {
 		await other.close();
@@ -217,14 +217,14 @@ scenario("4 plus", async (page, engine) => {
 	await open();
 	assert.deepEqual(
 		await page.ev(`[...document.querySelectorAll("[data-rbf-menu] [role=menuitem]")].map((e) => [...e.querySelectorAll(":scope > span")].map((s) => s.textContent).filter(Boolean).concat(e.getAttribute("aria-disabled") === "true" ? "off" : "works").join(" | "))`),
-		["Upload a file | ⌘U | works", "Feature | Coming soon | off", "Machine | Coming soon | off", "Folder | Coming soon | off"],
+		["Upload a file | ⌘U | works", "Feature | Coming soon | off"],
 	);
 	const [box, menu] = [await page.rect(BOX), await page.rect("[data-rbf-menu]")];
 	near(menu.width, 284, "the menu's width");
 	near(menu.x, box.x, "it starts where the box starts");
 	near(box.y - menu.bottom, 8, "8 px over it");
 	await page.snap("4-menu");
-	for (const row of ["feature", "machine", "folder"]) {
+	for (const row of ["feature"]) {
 		await page.press(`[data-rbf-item="${row}"]`);
 		await pause(150);
 		assert.ok(await page.seen("[data-rbf-menu]"), `${row} is off: the menu stays open`);
@@ -792,7 +792,7 @@ scenario("9 look", async (page, engine) => {
 		await is('[data-rbf-item="upload"] > :last-child > *', "font", "type.note");
 		await is('[data-rbf-item="upload"] > :last-child > *', "color", "text.soft");
 		const icons = await page.ev<string[]>(`[...document.querySelectorAll("${PLUS} > svg, [data-rbf-menu] svg")].map((e) => [getComputedStyle(e).width, e.getAttribute("viewBox"), getComputedStyle(e.firstElementChild).strokeWidth, getComputedStyle(e).fill].join(" | "))`);
-		assert.deepEqual(icons, Array(5).fill("18px | 0 0 24 24 | 1.5px | none"), "the + and the four rows: icons of one set, 18 px, with the same line");
+		assert.deepEqual(icons, Array(3).fill("18px | 0 0 24 24 | 1.5px | none"), "the + and the two rows: icons of one set, 18 px, with the same line");
 		await page.snap(`9-${scheme}-menu`);
 		await page.key("Escape");
 		await pause(200);
@@ -1020,6 +1020,8 @@ scenario("12 keys", async (page, engine) => {
 /** Each part of ours with an error in it. */
 const BROKEN = {
 	Stop: "function StopIn({ session, conversation, focus }: { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void }) {",
+	Pictures: "export function Pictures({ where }: ComposerButtonProps) {",
+	SentPictures: "export function SentPictures({ where: { session, conversation } }: ComposerButtonProps) {",
 	Keys: "function Keys() {",
 	PlusMenu: "function PlusMenu({ focus }: ComposerButtonProps) {",
 	SendKeys: "function SendKeysIn({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {",
@@ -1029,7 +1031,7 @@ const BROKEN = {
 
 for (const [part, line] of Object.entries(BROKEN))
 	it(`12 errors in ${part}`, async () => {
-		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Stop" ? "stop.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
+		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Stop" ? "stop.tsx" : part.endsWith("Pictures") ? "pictures.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
 		try {
 			await inBoth(world, async (page, engine) => {
 				await page.open(`${world.origin}${(await world.chat(`Broken ${engine}`)).path}`);
@@ -1183,7 +1185,8 @@ it("13 install", async () => {
 	}
 });
 
-const STOPS = "[data-rbf-stop], [data-composer-stop]";
+/** In the box: the chat list names its rows so too. */
+const STOPS = "[data-composer-field] :is([data-rbf-stop], [data-composer-stop])";
 
 scenario("16 escape", async (page, engine) => {
 	const wrong: string[] = [];

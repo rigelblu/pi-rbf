@@ -20,7 +20,8 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
-import { FeatureIcon, FolderIcon, MachineIcon, PlusIcon, UploadIcon } from "./icons.tsx";
+import { FeatureIcon, giveMasks, PlusIcon, UploadIcon } from "./icons.tsx";
+import { Pictures, SentPictures } from "./pictures.tsx";
 import { messages, ROAM_WORDS, promptBoxPlugin } from "./plugin.ts";
 import { Stop, StopAgent } from "./stop.tsx";
 import styles from "./web.module.css";
@@ -64,6 +65,12 @@ function Plus(props: ComposerButtonProps) {
 			<Safe>
 				<Stop {...props} />
 			</Safe>
+			<Safe>
+				<Pictures {...props} />
+			</Safe>
+			<Safe>
+				<SentPictures {...props} />
+			</Safe>
 		</>
 	);
 }
@@ -71,11 +78,7 @@ function Plus(props: ComposerButtonProps) {
 function PlusMenu({ focus }: ComposerButtonProps) {
 	const { t } = useMessages(messages);
 	const button = useRef<HTMLButtonElement>(null);
-	const later = (name: "feature" | "machine" | "folder", icon: ReactNode) => (
-		<Menu.Item className={styles.item} data-rbf-item={name} disabled endAdornment={<span className={styles.aside}>{t("soon")}</span>} icon={icon}>
-			{t(name)}
-		</Menu.Item>
-	);
+
 	return (
 		<Menu.Root>
 			<Menu.Trigger render={<IconButton aria-label={t("plus")} className={styles.plus} data-rbf-plus="" hierarchy="tertiary" ref={button} />}>
@@ -101,9 +104,9 @@ function PlusMenu({ focus }: ComposerButtonProps) {
 							{t("upload")}
 						</Menu.Item>
 						<div aria-hidden className={styles.gap} />
-						{later("feature", <FeatureIcon />)}
-						{later("machine", <MachineIcon />)}
-						{later("folder", <FolderIcon />)}
+						<Menu.Item className={styles.item} data-rbf-item="feature" disabled endAdornment={<span className={styles.aside}>{t("soon")}</span>} icon={<FeatureIcon />}>
+							{t("feature")}
+						</Menu.Item>
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>
@@ -244,6 +247,7 @@ function NoCompact({ query, report }: TextSourceProps) {
 }
 
 export default defineFacet((_host, self) => {
+	giveMasks();
 	self.contribute(Translations, [
 		...messages.translations,
 		{ namespace: "pi.transcript", locale: "en", override: true, messages: ROAM_WORDS },

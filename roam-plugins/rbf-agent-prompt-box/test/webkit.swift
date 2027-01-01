@@ -68,7 +68,9 @@ final class QuietWindow: NSWindow {
 
 	func webView(_ v: WKWebView, runOpenPanelWith p: WKOpenPanelParameters, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping ([URL]?) -> Void) {
 		picks += 1
-		done(files.isEmpty ? nil : files)
+		// As a person does, a moment after the window opened.
+		let picked = files.isEmpty ? nil : files
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { done(picked) }
 	}
 	func webView(_ v: WKWebView, didFinish n: WKNavigation!) { opened?(nil); opened = nil }
 	func webView(_ v: WKWebView, didFail n: WKNavigation!, withError e: Error) { opened?("\(e)"); opened = nil }
