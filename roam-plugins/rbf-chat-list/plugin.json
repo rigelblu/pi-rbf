@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.chat-list",
+	"version": "0.1.0",
+	"title": "Chat list",
+	"description": "Your chats in Pi Roam in five groups, the way you work on them: pin them, put them to sleep, put them away, and see who has waited for you longest."
+}

@@ -1,0 +1,835 @@
+/* Tom's design language, by its own names (00-style-tokens-roam.json). `test.sh tokens` compares each value with that file, except the ones in DRAWN there. */
+:global([data-coding-sidebar]:has([data-rbf-chats])),
+.list,
+.bottom,
+.menu,
+.tip,
+.card {
+	--rbf-page-side: light-dark(#f5f5f3, #161616);
+	--rbf-page-float: light-dark(#ffffff, #333333);
+	--rbf-page-tip: light-dark(#292929, #e9e9e5);
+	--rbf-text-main: light-dark(#111111, #f6f6f6);
+	--rbf-text-soft: light-dark(#5c5c5c, #b0b0b0);
+	--rbf-text-link: light-dark(#2a6581, #78b5d4);
+	--rbf-text-tip: light-dark(#f5f5f3, #1c1c1c);
+	--rbf-text-place: light-dark(#1f6582, #8fcbe6);
+	--rbf-text-delete: light-dark(#b3261e, #ffa198);
+	--rbf-fill-soft: light-dark(#0000000f, #ffffff17);
+	--rbf-fill-press: light-dark(#0000001f, #ffffff2e);
+	--rbf-fill-place: light-dark(#d5e4ea, #24393f);
+	--rbf-status-doing: light-dark(#34762d, #6fb867);
+	--rbf-status-snoozed: light-dark(#7d6609, #a79758);
+	--rbf-status-next: light-dark(#0e6b8c, #609db3);
+	--rbf-status-closed: light-dark(#707070, #959595);
+	--rbf-circle-doing: light-dark(#3c8435, #6fb867);
+	--rbf-circle-snoozed: light-dark(#7d6609, #a79758);
+	--rbf-circle-next: light-dark(#0e6b8c, #609db3);
+	--rbf-circle-upcoming: light-dark(#2b5ec9, #7d9ce0);
+	--rbf-circle-future: light-dark(#1a5276, #7a9bb0);
+	--rbf-circle-closed: light-dark(#7a7a7a, #959595);
+	--rbf-shadow-float: 0 1px 2px light-dark(#0000001f, #00000066), 0 6px 22px light-dark(#00000021, #00000080);
+	--rbf-round-part: 6px;
+	--rbf-round-place: 5px;
+	--rbf-size-list-row: 33px;
+	--rbf-size-place: 18px;
+	--rbf-size-top-row: 40px;
+	--rbf-size-row: 36px;
+	--rbf-size-menu: 284px;
+	--rbf-size-card-point: 272px;
+	--rbf-time-quick: 150ms;
+	--rbf-fade-off: 0.5;
+	--rbf-font: -apple-system, system-ui, sans-serif;
+	--rbf-font-ask: "Niphra Serif", georgia, serif;
+	--rbf-type-nav: 400 14px / 21px var(--rbf-font);
+	--rbf-type-row: 400 15px / 21px var(--rbf-font);
+	--rbf-type-note: 400 12px / 18px var(--rbf-font);
+	--rbf-type-tip: 400 12px / 16px var(--rbf-font);
+	--rbf-type-place: 600 11.5px / 14px var(--rbf-font);
+	--rbf-type-ask-row: 700 18px / 24px var(--rbf-font-ask);
+
+	/* Not in the file: drawn in Figma, page Chat list. */
+	--rbf-ring: #8c8c8c;
+	--rbf-hairline: light-dark(#00000017, #ffffff17);
+
+	/* A row starts 9 px from the list's edge. What's in it stands 11.5 further in, and each thread 20 more. */
+	--rbf-edge: 9px;
+	--rbf-in: 11.5px;
+	--rbf-level: 20px;
+	--rbf-pitch: 36px;
+}
+
+/* Roam's frame around the list: ours goes to its edges. */
+:global([data-coding-sidebar][data-coding-sidebar]:has([data-rbf-chats])) {
+	background: var(--rbf-page-side);
+}
+
+:global([data-coding-sidebar][data-coding-sidebar]:has([data-rbf-bottom])) {
+	padding-block-end: 0;
+}
+
+:global([data-coding-rail-scroll]:has([data-rbf-chats])) {
+	padding: 0;
+}
+
+.list {
+	display: flex;
+	flex-direction: column;
+	min-block-size: 100%;
+	box-sizing: border-box;
+	padding-block-end: 17px;
+	background: var(--rbf-page-side);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-nav);
+	user-select: none;
+}
+
+.list button,
+.bottom button {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: default;
+}
+
+.list :is(button, a, input):focus-visible,
+.bottom :is(button, a):focus-visible {
+	outline: 2px solid var(--rbf-text-link);
+	outline-offset: -2px;
+}
+
+/* The row on top stays there while the list scrolls. */
+.top {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 2;
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	block-size: var(--rbf-size-top-row);
+	padding-inline: 19px 13px;
+	background: var(--rbf-page-side);
+	color: var(--rbf-text-soft);
+}
+
+.grouping {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.list .topButton,
+.bottom .topButton,
+.list .inbox,
+.search :global([data-command-menu-button][data-command-menu-button]) {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	inline-size: 28px;
+	min-inline-size: 0;
+	block-size: 28px;
+	min-block-size: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: none;
+	box-shadow: none;
+	color: var(--rbf-text-soft);
+	transition: background-color var(--rbf-time-quick);
+}
+
+.list .inbox {
+	position: relative;
+	gap: 5px;
+	inline-size: auto;
+	padding-inline: 5px;
+	font: var(--rbf-type-note);
+}
+
+.inboxHand {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-start: 14px;
+	line-height: 0;
+}
+
+.inboxHand svg {
+	inline-size: 13px;
+	block-size: 13px;
+}
+
+/* Roam's own Search, which opens ⌘K, with our drawing over its own. */
+.search {
+	position: relative;
+	flex: none;
+	color: var(--rbf-text-soft);
+	line-height: 0;
+}
+
+.search :global([data-command-menu-button] svg) {
+	visibility: hidden;
+}
+
+.search > svg {
+	position: absolute;
+	inset: 5px;
+	pointer-events: none;
+}
+
+.tree {
+	display: flex;
+	flex-direction: column;
+	padding-block-start: 5px;
+}
+
+.tree[data-picking] .row {
+	cursor: pointer;
+}
+
+/* Headings: a group's name in its own color. */
+.list .heading {
+	display: flex;
+	flex: none;
+	align-items: center;
+	block-size: 24px;
+	margin-block: 12px 4px;
+	margin-inline: var(--rbf-edge);
+	padding-inline: 10px 11px;
+	border-radius: var(--rbf-round-part);
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-nav);
+	font-weight: 600;
+	line-height: 24px;
+	text-align: start;
+}
+
+.list .heading[data-group="doing"] { color: var(--rbf-status-doing); }
+.list .heading[data-group="snoozed"] { color: var(--rbf-status-snoozed); }
+.list .heading[data-group="next"] { color: var(--rbf-status-next); }
+.list .heading:is([data-group="closed"], [data-group="archived"]) { color: var(--rbf-status-closed); }
+
+.list .heading[data-folded] {
+	margin-block-end: 0;
+	font-weight: 400;
+}
+
+.list .heading[data-folded] + .heading {
+	margin-block-start: 5px;
+}
+
+/* White space above what's done, and no line. */
+.list .heading + .heading[data-group="closed"],
+.list .slot + .heading[data-group="closed"] {
+	margin-block-start: 28px;
+}
+
+.headingName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.count {
+	margin-inline-start: 6px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.chevron {
+	display: inline-flex;
+	margin-inline-start: 7px;
+}
+
+.space {
+	flex: 1;
+}
+
+/* A chat, with the space under it. */
+.slot {
+	position: relative;
+	flex: none;
+	padding-inline: var(--rbf-edge);
+	padding-block-end: 3px;
+}
+
+/* The line under Pinned. */
+.slot:has([data-group="pinned"]):not(:has(+ .slot [data-group="pinned"])) {
+	margin-block-end: 15px;
+}
+
+.slot:has([data-group="pinned"]):not(:has(+ .slot [data-group="pinned"]))::after {
+	position: absolute;
+	inset-block-end: -8px;
+	inset-inline: 19px;
+	block-size: 1px;
+	background: var(--rbf-hairline);
+	content: "";
+}
+
+.slot[data-drop]::before {
+	position: absolute;
+	inset-inline: 19px;
+	z-index: 1;
+	block-size: 2px;
+	border-radius: 1px;
+	background: var(--rbf-text-link);
+	content: "";
+}
+
+.slot[data-drop="above"]::before { inset-block-start: -2.5px; }
+.slot[data-drop="below"]::before { inset-block-end: 0.5px; }
+
+.row {
+	--circle: var(--rbf-ring);
+
+	position: relative;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	block-size: var(--rbf-size-list-row);
+	padding-inline: calc(var(--rbf-in) + var(--depth) * var(--rbf-level)) 10px;
+	border-radius: var(--rbf-round-part);
+	color: var(--rbf-text-soft);
+	transition: background-color var(--rbf-time-quick);
+}
+
+:is(.row, .lines, .menuCircle)[data-status="doing"] { --circle: var(--rbf-circle-doing); --circle-fill: light-dark(#e9f5e9, #213020); }
+:is(.row, .lines, .menuCircle)[data-status="snoozed"] { --circle: var(--rbf-circle-snoozed); --circle-fill: light-dark(#f3efdd, #2b2718); }
+:is(.row, .lines, .menuCircle)[data-status="next"] { --circle: var(--rbf-circle-next); --circle-fill: light-dark(#e5f0f4, #1c2b31); }
+:is(.row, .lines, .menuCircle)[data-status="upcoming"] { --circle: var(--rbf-circle-upcoming); --circle-fill: light-dark(#e8f1fe, #1d2940); }
+:is(.row, .lines, .menuCircle)[data-status="future"] { --circle: var(--rbf-circle-future); --circle-fill: light-dark(#e6edf2, #1f282e); }
+:is(.row, .lines, .menuCircle)[data-status="closed"] { --circle: var(--rbf-circle-closed); --circle-fill: light-dark(#f0f0f0, #2a2a2a); }
+
+/* Color behind only the chat he's in, and it's its status's. */
+.row[data-open] {
+	background: light-dark(color-mix(in srgb, var(--circle) 15%, transparent), color-mix(in srgb, var(--circle) 20%, transparent));
+}
+
+.row[data-stands] {
+	color: var(--rbf-text-main);
+}
+
+.row[data-open] .link {
+	font-weight: 600;
+}
+
+.list .circle {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: 16px;
+	block-size: 16px;
+	border-radius: 50%;
+	box-shadow: 0 0 0 0 transparent;
+	transition: background-color var(--rbf-time-quick), box-shadow var(--rbf-time-quick);
+}
+
+.list .link {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	margin-inline-start: 7.5px;
+	overflow: hidden;
+	color: inherit;
+	text-decoration: none;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The whole row opens the chat. Its buttons stand above this. */
+.link::after {
+	position: absolute;
+	inset: 0;
+	border-radius: var(--rbf-round-part);
+	content: "";
+}
+
+.list .link:focus-visible {
+	outline: none;
+}
+
+.list .link:focus-visible::after {
+	outline: 2px solid var(--rbf-text-link);
+	outline-offset: -2px;
+}
+
+.list .fold {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	block-size: 20px;
+	margin-inline-start: 4px;
+	padding-inline: 4px;
+	border-radius: var(--rbf-round-place);
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.list .pencil {
+	position: relative;
+	z-index: 1;
+	display: none;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: 24px;
+	block-size: 24px;
+	margin-inline-end: 1px;
+	border-radius: var(--rbf-round-part);
+	color: var(--rbf-text-soft);
+}
+
+.fold:not([data-folded]) {
+	visibility: hidden;
+}
+
+@media (hover: hover) {
+	.row:hover .pencil {
+		display: inline-flex;
+	}
+
+	.row:hover .fold,
+	.row:hover .dots {
+		visibility: visible;
+	}
+
+	.row:not([data-open]):hover,
+	.list .heading:hover {
+		background: var(--rbf-fill-soft);
+	}
+
+	.list :is(.fold, .pencil, .topButton, .inbox):hover,
+	.bottom .topButton:hover,
+	.search :global([data-command-menu-button][data-command-menu-button]):hover {
+		background: var(--rbf-fill-soft);
+	}
+
+	.list .circle:hover {
+		background: var(--rbf-fill-soft);
+		box-shadow: 0 0 0 4px var(--rbf-fill-soft);
+	}
+}
+
+.list :is(.topButton, .inbox)[aria-pressed="true"],
+.bottom .topButton[aria-pressed="true"] {
+	background: var(--rbf-fill-press);
+	color: var(--rbf-text-main);
+}
+
+.row:focus-within .pencil:focus-visible {
+	display: inline-flex;
+}
+
+.dots {
+	position: absolute;
+	inset-block-start: 6.5px;
+	inset-inline-start: 0;
+	color: var(--rbf-ring);
+	line-height: 0;
+	visibility: hidden;
+}
+
+/* What stands at the right: a sign, then its place in line. */
+.signs {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	margin-inline-start: 4px;
+}
+
+.sign {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	inline-size: 20px;
+	block-size: 20px;
+}
+
+/* Gray but on the chat he's in. The hand, the triangle and the number keep their color everywhere. */
+.works {
+	display: inline-flex;
+	filter: grayscale(1);
+	opacity: 0.8;
+}
+
+.row[data-open] .works {
+	filter: none;
+	opacity: 1;
+}
+
+.place {
+	position: relative;
+	z-index: 1;
+	box-sizing: border-box;
+	min-inline-size: var(--rbf-size-place);
+	block-size: 16px;
+	margin-inline-end: 1px;
+	padding-inline: 4px;
+	border-radius: var(--rbf-round-place);
+	background: var(--rbf-fill-place);
+	color: var(--rbf-text-place);
+	font: var(--rbf-type-place);
+	font-variant-numeric: tabular-nums;
+	line-height: 16px;
+	text-align: center;
+}
+
+.wakes {
+	flex: 0 1 auto;
+	max-inline-size: 45%;
+	margin-inline-start: 8px;
+	overflow: hidden;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A chat's thread: down from the middle of its circle, and into each chat under it. */
+.lines {
+	--line: light-dark(color-mix(in srgb, var(--circle) 22%, var(--rbf-page-side)), color-mix(in srgb, var(--circle) 25%, var(--rbf-page-side)));
+
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.lines[data-open-thread] {
+	--line: light-dark(color-mix(in srgb, var(--circle) 40%, var(--rbf-page-side)), color-mix(in srgb, var(--circle) 44%, var(--rbf-page-side)));
+}
+
+.line[data-more],
+.elbow,
+.stem {
+	position: absolute;
+	inset-inline-start: calc(var(--rbf-in) + 8px + var(--level) * var(--rbf-level));
+	box-sizing: border-box;
+	border-inline-start: 1px solid var(--line);
+}
+
+.line[data-more] {
+	inset-block-start: 0;
+	block-size: var(--rbf-pitch);
+}
+
+.elbow {
+	inset-block-start: 0;
+	inline-size: 10.5px;
+	block-size: 17px;
+	border-block-end: 1px solid var(--line);
+	border-end-start-radius: 7px;
+}
+
+.elbow[data-more]::after {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-start: -1px;
+	block-size: var(--rbf-pitch);
+	border-inline-start: 1px solid var(--line);
+	content: "";
+}
+
+.stem {
+	inset-block-start: 28.5px;
+	block-size: 7.5px;
+}
+
+.none,
+.note,
+.refused {
+	margin-inline: 19px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-nav);
+}
+
+.none { padding-block: 12px; }
+
+.note {
+	padding-block: 4px;
+	font: var(--rbf-type-note);
+}
+
+.refused {
+	padding-block: 2px 4px;
+	padding-inline-start: 25px;
+	color: var(--rbf-text-delete);
+	font: var(--rbf-type-note);
+}
+
+.slot .refused { margin-inline: 10px; }
+
+.list .rename {
+	position: relative;
+	z-index: 1;
+	flex: 1;
+	box-sizing: border-box;
+	min-inline-size: 0;
+	block-size: 25px;
+	margin-inline: 1.5px 6px;
+	padding-inline: 5px;
+	border: 1px solid var(--rbf-text-link);
+	border-radius: var(--rbf-round-place);
+	background: var(--rbf-page-float);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-nav);
+	user-select: text;
+}
+
+/* Offline: the list stays, in gray, and Roam says why on top. */
+.list[data-offline] .tree {
+	filter: grayscale(1);
+	opacity: 0.6;
+}
+
+.bottom {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	box-sizing: border-box;
+	block-size: 41px;
+	padding-inline: 14px 13px;
+	border-block-start: 1px solid var(--rbf-hairline);
+	background: var(--rbf-page-side);
+}
+
+/* Roam pads the place its own foot stands in. */
+:global(:has(> [data-rbf-bottom])) {
+	padding: 0;
+}
+
+/* The menu, as the + menu in his text box (rbf-agent-prompt-box). Doubled, or Roam's own styles win. */
+.menu.menu {
+	box-sizing: border-box;
+	inline-size: 204px;
+	max-inline-size: calc(100vw - 16px);
+	padding: 6px;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+	transform: none;
+}
+
+.menu.wide {
+	inline-size: var(--rbf-size-menu);
+}
+
+.item.item {
+	box-sizing: border-box;
+	min-block-size: var(--rbf-size-row);
+	block-size: var(--rbf-size-row);
+	gap: 0;
+	padding: 0 10px;
+	border-radius: var(--rbf-round-part);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+	cursor: default;
+}
+
+.item.item[data-highlighted] { background: var(--rbf-fill-soft); }
+.item.item:active { background: var(--rbf-fill-press); }
+
+.item.item > * {
+	padding-inline: 0;
+}
+
+.item.item > :first-child:has(> svg, > .menuCircle) {
+	inline-size: 18px;
+	block-size: 18px;
+	margin-inline-end: 10px;
+}
+
+.item.item svg {
+	inline-size: 18px;
+	block-size: 18px;
+	color: var(--rbf-text-soft);
+}
+
+.item.item .menuCircle,
+.item.item .menuCircle svg {
+	inline-size: 16px;
+	block-size: 16px;
+}
+
+.menuCircle {
+	display: inline-flex;
+	margin-inline: 1px;
+}
+
+.item.delete,
+.item.delete svg {
+	color: var(--rbf-text-delete);
+}
+
+.noIcon.noIcon {
+	padding-inline-start: 38px;
+}
+
+/* Roam sizes what stands at a row's end as an icon. */
+.item .aside,
+.item .until,
+.item :has(> :is(.aside, .until, .check)) {
+	inline-size: auto;
+	block-size: auto;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.item.item .check,
+.item.item .check svg {
+	color: var(--rbf-text-link);
+	line-height: 0;
+}
+
+.item .until {
+	margin: 0;
+	padding: 3px 6px;
+	margin-inline-end: -6px;
+	border: 0;
+	border-radius: var(--rbf-round-place);
+	background: none;
+	cursor: default;
+}
+
+.item .until:hover {
+	background: var(--rbf-fill-soft);
+	color: var(--rbf-text-main);
+}
+
+.gap {
+	block-size: 10px;
+}
+
+.label {
+	padding: 8px 10px 2px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.question {
+	padding: 6px 10px 8px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.month { padding: 4px; }
+
+.monthHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	block-size: 32px;
+}
+
+.month button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: none;
+	color: inherit;
+	font: var(--rbf-type-nav);
+	cursor: default;
+}
+
+.month .turn {
+	inline-size: 32px;
+	block-size: 32px;
+	color: var(--rbf-text-soft);
+}
+
+.flip { display: inline-flex; scale: -1 1; }
+
+.days {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+}
+
+.weekday {
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	line-height: 24px;
+	text-align: center;
+}
+
+.month .day { block-size: 32px; }
+.month .day[data-today] { font-weight: 600; }
+.month button:disabled { opacity: var(--rbf-fade-off); }
+.month button:not(:disabled):is(:hover, :focus-visible) { background: var(--rbf-fill-soft); outline: none; }
+
+.backOn {
+	padding: 6px 6px 2px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	white-space: pre;
+}
+
+.tip {
+	position: fixed;
+	z-index: 1000;
+	max-inline-size: 280px;
+	padding: 3px 7px;
+	border-radius: var(--rbf-round-place);
+	background: var(--rbf-page-tip);
+	color: var(--rbf-text-tip);
+	font: var(--rbf-type-tip);
+	pointer-events: none;
+}
+
+.card {
+	position: fixed;
+	z-index: 1000;
+	box-sizing: border-box;
+	inline-size: var(--rbf-size-card-point);
+	padding: 13px 16px 15px;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	color: var(--rbf-text-main);
+	pointer-events: none;
+}
+
+.cardName {
+	overflow-wrap: anywhere;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.cardAsks,
+.cardBroke {
+	display: flex;
+	gap: 8px;
+	margin-block-start: 8px;
+}
+
+.cardAsks { font: var(--rbf-type-ask-row); }
+.cardBroke { font: var(--rbf-type-nav); }
+.cardAsks svg { margin-block-start: 2px; }
+.cardAsks > span { text-wrap: balance; }
+
+@media (prefers-reduced-motion: reduce) {
+	.row,
+	.list .circle {
+		transition: none;
+	}
+}

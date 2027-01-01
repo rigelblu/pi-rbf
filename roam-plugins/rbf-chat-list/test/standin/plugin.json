@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.chat-list-standin",
+	"version": "0.0.1",
+	"title": "Stand-in agent",
+	"description": "Answers the chat list's tests in place of a real model. Never installed."
+}
