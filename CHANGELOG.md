@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.39.2 (2026-12-31)
+## 🟠⋯ Fixed for End Users
+- 2026-12-31 - fix | stop an agent with Escape or *Stop* in Pi Roam, also when you've written something or clicked in the chat. Before, Escape worked only with the cursor in an empty box, and *Send* took the place of *Stop* as soon as there were words. Now Escape stops the agent wherever your cursor is in its chat, *Stop* stays beside *Send* while you write, and what you wrote stays. An open list, menu, picture or tooltip takes the first Escape, and on a question card it only leaves the field. In your agent prompt box: run its `install.sh` again, then press **Apply** (#pi-118)
+
+## 🟠⋯ Improved for End Users
+- 2026-12-31 - improve | see the same icons in the + menu of your agent prompt box as in your sidebar. They come from Hugeicons (MIT) (#pi-104)
+
+---
+
 # 🔵⋯ v0.39.1 (2026-12-31)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-31 - fix | have AGY and Codex found on anyone's Mac: their places were written out with one person's home folder. AGY is now looked for at `~/.local/bin/agy`, and Codex on `PATH` and then at `~/.local/bin/codex`. With `HOME` set to another folder, they're looked for there. When one is missing, the message says where we looked. To get it, install AGY in Pi Roam, AGY in Pi and `rbf-codex` again by their READMEs (#pi-122)
