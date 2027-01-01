@@ -180,7 +180,8 @@ install() {
   fi
   extras | sed 's/^/EXTRA    /; s/$/ is not from this repo. It was left there/'
   versions || true
-  echo "Installed in $DEST. If Roam is open, press Apply on its Plugins page. No Apply there: quit Roam and open it again."
+  echo "Installed in $DEST. If Roam is open, press Apply on its Plugins page. No Apply there, as after the first install: run this line."
+  echo 'R="/Applications/Pi Roam.app/Contents/Resources/runtime"; "$R/node/bin/node" "$R/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" apply'
 }
 
 check() {

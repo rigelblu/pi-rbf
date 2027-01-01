@@ -29,8 +29,12 @@ On the Mac where your Pi runs:
    ```bash
    bash roam-plugins/rbf-chat-list/install.sh
    ```
-   It copies 20 files to `~/.config/pi/plugins/rbf-chat-list/`. It downloads nothing, and leaves other plugins alone
-2. Quit Pi Roam and open it again. The first time, it may not notice a new plugin while it runs. After an update: Settings → **Plugins** → **Apply**, no restart needed
+   It copies 21 files to `~/.config/pi/plugins/rbf-chat-list/`. It downloads nothing, and leaves other plugins alone
+2. The first time, run this line. Pi Roam doesn't notice a new plugin by itself, and nothing that runs in it stops:
+   ```bash
+   R="/Applications/Pi Roam.app/Contents/Resources/runtime"; "$R/node/bin/node" "$R/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" apply
+   ```
+   After an update: Settings → **Plugins** → **Apply**
 3. The list on the left starts with "By status"
 
 ## 🟠⋯ Good to know
