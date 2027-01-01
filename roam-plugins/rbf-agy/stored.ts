@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT, type Context, type JsonValue, reportError, uuidv7 }
 import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { type Conversation, type ConversationId, type Entry, type EntryDraft, type EntryId, type EntryRecord, InboxDoc, type InboxItem, LiveDoc, type SubmissionId } from "@earendil-works/pi-roam/v1/worker";
 import type { Roam } from "./chat.ts";
-import { AGY_API, ChatEntry, type Holds, type Line, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, type RefusalReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
+import { AGY_API, ChatEntry, CompactEntry, type Held, type Holds, type Line, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, type RefusalReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { Not, Waiting } from "./waiting.ts";
 
@@ -15,6 +15,8 @@ export type Past = {
 	readonly waiting: Waiting[];
 	/** AGY's last turn, or an earlier one that has no outcome. */
 	readonly last: { readonly turn: string; readonly state: TurnState | undefined; readonly reason: OutcomeReason | null } | undefined;
+	/** The model and effort of AGY's newest turn. */
+	readonly pair: { readonly model: string; readonly effort: string | null } | undefined;
 	readonly drawn: readonly { readonly turn: string; readonly reason: LineReason }[];
 	/** Another provider's model answered after AGY got its last message. */
 	readonly missed: boolean;
@@ -36,6 +38,9 @@ const asWaiting = (item: Exclude<InboxItem, { mode: "write" }>): Waiting => ({
 	entry: { ...item.entry!, id: 0 as EntryId, model: [{ role: "user", content: item.content, timestamp: 0 }] } as Waiting["entry"],
 	submission: item.id,
 });
+
+/** What a line of a `/compact` has for its turn. */
+export const compactTurn = (task: number) => `compact ${task}`;
 
 const answerOf = ({ model }: EntryRecord) => (model?.[0]?.role === "assistant" ? model[0] : undefined);
 
@@ -86,6 +91,7 @@ export class Stored {
 		return {
 			waiting: waiting.map((entry) => ({ entry })),
 			last: last && { turn: last.turn, state: outcomeOf(last.turn)?.state, reason: outcomeOf(last.turn)?.reason ?? null },
+			pair: sent[0] && { model: sent[0].model, effort: sent[0].effort },
 			drawn: mine.flatMap((row) => (LineEntry.is(row) ? [row.data] : [])),
 			missed: sent.length > 0 && other !== -1 && (this.opened === undefined || mine[other]!.id > this.opened.at),
 			earlier: rows.some((row) => inputAuthor(row) !== undefined && !named.has(row.id) && !waiting.includes(row)),
@@ -112,7 +118,7 @@ export class Stored {
 	}
 
 	/** What AGY held at the end of its last turn. Nothing where AGY can't go on: no number is better than an old one. A fork has none of its own, because AGY's chat belongs to the parent. */
-	async holds(context: Context): Promise<Holds | undefined> {
+	async holds(context: Context): Promise<Held | undefined> {
 		const conversation = await this.conversation(context);
 		const rows = await this.#writes(context);
 		for (let cursor: Parameters<Conversation["entries"]>[2], first = true; first || cursor !== undefined; first = false) {
@@ -122,6 +128,10 @@ export class Stored {
 			if (mine.length === 0) return undefined;
 			for (const row of mine) {
 				if (OutcomeEntry.is(row)) return row.data.state === "unknown" ? undefined : row.data.holds;
+				if (CompactEntry.is(row)) {
+					const { size, model, provider } = row.data;
+					return size === null || model === null || provider === null ? undefined : { used: null, size, model, provider };
+				}
 				// A turn without an outcome was cut off.
 				if (SentEntry.is(row) || (RefusedEntry.is(row) && NO_AGY.includes(row.data.reason))) return undefined;
 				if (answerOf(row) !== undefined && answerOf(row)?.api !== AGY_API) return undefined;
@@ -129,6 +139,20 @@ export class Stored {
 			cursor = page.next;
 		}
 		return undefined;
+	}
+
+	/** Whether `/compact` went to AGY for this task of Roam's before, and whether the chat says anything about it. Roam runs a task again that was cut off. */
+	async compaction(task: number, context: Context): Promise<{ readonly went: boolean; readonly told: boolean }> {
+		const conversation = await this.conversation(context);
+		const rows = await this.#writes(context);
+		let cursor: Parameters<Conversation["entries"]>[2];
+		do {
+			const page = await conversation.entries({ order: "descending" }, PAGE, cursor, context);
+			rows.push(...page.items);
+			cursor = page.next;
+			// Roam numbers tasks and entries from one count, so what is about this task has a higher number.
+		} while (cursor !== undefined && rows.at(-1)!.id > task);
+		return { went: rows.some((row) => CompactEntry.is(row) && row.data.task === task), told: rows.some((row) => LineEntry.is(row) && row.data.turn === compactTurn(task)) };
 	}
 
 	async #named(all: readonly { readonly messages: readonly number[]; readonly submissions?: readonly number[] }[], context: Context): Promise<Set<number>> {

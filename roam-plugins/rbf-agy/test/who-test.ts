@@ -17,14 +17,14 @@ beforeEach(async () => {
 	const next = "const shown = await turn.next(request.signal);";
 	starts ??= Roam.start({
 		edits: [
-			["chat.ts", 'import { messages } from "./messages.ts";', 'import { existsSync as _exists } from "node:fs"; import { join as _join } from "node:path"; import { messages } from "./messages.ts";'],
+			["chat.ts", 'import { messages, whyNot } from "./messages.ts";', 'import { existsSync as _exists } from "node:fs"; import { join as _join } from "node:path"; import { messages, whyNot } from "./messages.ts";'],
 			["chat.ts", stores, `${stores} while (${at("hold-sent")}) await sleep(20);`],
 			["chat.ts", looks, `if (${at("no-look")}) throw new Error("planned"); const yes = model !== undefined && model.provider !== this.#provider; if (yes && ${at("die-on-look")}) process.kill(process.pid, "SIGKILL"); return yes;`],
 			["chat.ts", "// The model Roam is about to ask can", `while (${at("hold-request")} && !(await this.#switched())) await sleep(20); // The model Roam is about to ask can`],
 			["chat.ts", "// Let go first:", `while (${at("hold-hand-over")}) await sleep(20); // Let go first:`],
 			["chat.ts", next, `${next} if (${at("run-fails")}) throw new Error("planned");`],
 			["stored.ts", 'return this.roam.asWorker(async (ctx) => {\n\t\t\tconst conversation = await this.conversation(ctx);\n\t\t\tconst submission', `if (entry === (OutcomeEntry as unknown) && _exists(_join(this.opened!.folder, "no-outcome"))) throw new Error("planned"); return this.roam.asWorker(async (ctx) => {\n\t\t\tconst conversation = await this.conversation(ctx);\n\t\t\tconst submission`],
-			["stored.ts", 'import { messages } from "./messages.ts";', 'import { existsSync as _exists } from "node:fs"; import { join as _join } from "node:path"; import { messages } from "./messages.ts";'],
+			["stored.ts", 'import { messages } from "./messages.ts";', 'import { existsSync as _exists } from "node:fs"; import { join as _join } from "node:path"; import { messages, whyNot } from "./messages.ts";'],
 			["lib/agy-acp-session.ts", "await new Promise(r => setImmediate(r)); // the replies are written before the prompt", `await new Promise(r => setTimeout(r, ${HOLD_MS}));`],
 		],
 	});
