@@ -79,6 +79,7 @@ for (const promptBox of [false, true])
 			await w.browser.evaluate(`document.querySelector("[data-agy-context]").click()`);
 			await w.browser.wait(`!!document.querySelector("[data-agy-context-detail]")`);
 			assert.deepEqual(await w.browser.evaluate(`[...document.querySelector("[data-agy-context-detail]").children].map((each) => each.innerText)`), ["AGY's context", "41K of 512K tokens", "AGY shortens the chat by itself at 512K."]);
+			assert.equal(await w.browser.evaluate(`!!document.querySelector("[data-agy-context][data-agy-compacts]")`), true);
 			await w.shots(`${name}-${form}`);
 		}
 		// The prompt box takes "/" over from Roam's prompt templates, and Roam says so twice at each load.
@@ -331,6 +332,7 @@ it("99 context: without his compact point it doesn't say where AGY shortens a ch
 	await w.browser.evaluate(`document.querySelector("[data-agy-context]").click()`);
 	await w.browser.wait(`!!document.querySelector("[data-agy-context-detail]")`);
 	assert.deepEqual(await w.browser.evaluate(`[...document.querySelector("[data-agy-context-detail]").children].map((each) => each.innerText)`), ["AGY's context", "40K of 1M tokens"]);
+	assert.equal(await w.browser.evaluate(`!!document.querySelector("[data-agy-context][data-agy-compacts]")`), false);
 	settings({ "agy-harness": "256k" });
 	await s.send(holding(41_000));
 	await s.ends(2);
@@ -353,7 +355,7 @@ for (const [name, ...edit] of [
 	});
 
 it("101 context: a page that asks for another version of the feed shows neither count, and the chat works", T, async () => {
-	const { s, w } = await opened({ edits: [["contract.ts", "	version: 2,\n", '	version: typeof document === "undefined" ? 3 : 2,\n']] });
+	const { s, w } = await opened({ edits: [["contract.ts", "	version: 3,\n", '	version: typeof document === "undefined" ? 3 : 2,\n']] });
 	await s.send(play(...sends("a", "File Reader"), ["text", "Still here."], ["count", 50_000], ["wait", 1_500]));
 	await w.sees("Still here.");
 	await pause(500);

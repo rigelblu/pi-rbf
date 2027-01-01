@@ -1,6 +1,6 @@
 // Sessions on AGY in a throwaway Roam. Each has its own folder, where its scripted AGY keeps its log.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -245,7 +245,12 @@ export class Session {
 		});
 
 	/** What only the probe plugin can do in this session (see `probe/worker.ts`). */
-	probe = (what: "agent" | "plugin" | "page" | "fork" | "direct", words = "psst") => writeFileSync(join(process.env.RBF_AGY_PROBE!, this.id), JSON.stringify({ what, words, person: this.roam.me.person }));
+	probe = (what: "agent" | "plugin" | "page" | "fork" | "direct", words = "psst") => {
+		const file = join(process.env.RBF_AGY_PROBE!, this.id);
+		// Whole or not at all: the probe looks for it all the time.
+		writeFileSync(`${file}.new`, JSON.stringify({ what, words, person: this.roam.me.person }));
+		renameSync(`${file}.new`, file);
+	};
 	/** The worker dies once it has the next answer, before Roam stores it. */
 	diesAfterAnswer = () => writeFileSync(join(process.env.RBF_AGY_PROBE!, `${this.id}.die`), "");
 	#probed = (what: "answers" | "requests") => {
@@ -254,7 +259,21 @@ export class Session {
 	};
 	directAnswers = () => this.#probed("answers");
 	requests = () => this.#probed("requests").map((line) => JSON.parse(line) as { model: string; messages: { role: string; content: unknown }[] });
-	compact = () => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "configure")!.compact({}, ctx)));
+	/** A sent `/compact`, with the words after it. Resolves once Roam says that it's over. */
+	compact = (instructions?: string) => this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "configure")!.compact(instructions === undefined ? {} : { instructions }, ctx)));
+	/** How many rows "Compacting context…" the page shows. */
+	compacting = async () => ((await this.#live()).compactions ?? []).length;
+	/** Its Cancel. */
+	cancelCompaction = async () => {
+		const [running] = (await this.#live()).compactions ?? [];
+		return this.roam.as(this.roam.me, async (ctx) => void (await withTicks((await this.#main(ctx)).main, "stop")!.cancelCompaction({ task: running!.taskId }, ctx)));
+	};
+	/** How full AGY's context is, as the page gets it. */
+	context = () =>
+		this.roam.as(this.roam.me, async (ctx) => {
+			const { conversation } = await this.#main(ctx);
+			return until(withTicks(await ctx.get(AgyNow, { session: this.id, conversation }), "read")!.context, () => true, within("AGY's context", ctx));
+		});
 
 	/** The project's right to archive and delete what is in it. */
 	#move = async (ctx: Ctx<PiRoamPrincipal>) => withTicks(await ctx.get(Workspace, { workspace: this.path.split("/")[3] as WorkspaceId }), "move")!;

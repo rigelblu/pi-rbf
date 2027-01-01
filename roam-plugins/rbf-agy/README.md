@@ -86,6 +86,19 @@ The bar under the text box says how many tokens AGY holds, and where AGY shorten
 - **Where the second number comes from:** AGY doesn't tell it to Roam, so you do, with `agyCompactAt` in `~/.pi/agent/settings.json`. AGY in Pi uses the same line ([how to set it](../../extensions/README.md#-rbf-agy)). A change shows with AGY's next count. A project's own `.pi/settings.json` doesn't count here. Without the line, or when the model holds less than that, it's all that the model can hold, as AGY says
 - **You see Roam's own number,** a guess from the chat's text, before AGY's first answer, and while you've picked another company's model. Also where AGY can't go on: another model has answered, AGY couldn't start or isn't signed in, or its last turn was cut off
 - **After AGY shortened a chat while Roam was closed,** the old number shows until its next step
+- **After `/compact`** the first number is `–` until AGY's next step
+
+## 🟠⋯ Shorten a long AGY chat
+
+Send `/compact` before you switch AGY's effort or model in a long chat. After a switch AGY reads the whole chat again, and a shorter one costs less. AGY sums up what it holds and goes on in the same chat. Your messages all stay as they are.
+
+- **It pays off past about 200K tokens.** A smaller chat shrinks little. Past 200K it took AGY about 20 seconds, and up to two minutes near 500K
+- **Sent while AGY works,** it waits until AGY is done. **Cancel** in the chat takes it back, or stops it
+- **A message you send meanwhile** goes to AGY right after
+- **Words after `/compact`** don't work: AGY takes none
+- **It runs on the model and effort of AGY's last answer,** also when you've picked another one already. There AGY reads most of the chat from its cache
+- **Other companies' models** still get the whole chat, and keep Roam's own `/compact`
+- **`AGY didn't confirm the compaction`:** nobody can know whether AGY finished it. It isn't sent again by itself
 
 ## 🟠⋯ Write to AGY while it works
 

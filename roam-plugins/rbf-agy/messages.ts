@@ -62,6 +62,9 @@ export const messages = agyPlugin.messages({
 		ofLimit: (limit: number) => `/${tokens(limit)}`,
 		contextName: (used: number, limit: number) => `Context: ${formatted.format(used)} of ${formatted.format(limit)} tokens used`,
 		context: "AGY's context",
+		unknownName: (limit: number) => `Context: size not known yet, of ${formatted.format(limit)} tokens`,
+		noTokens: "–",
+		newSize: "AGY's new size shows after your next message.",
 		usedOf: (used: number, limit: number) => `${tokens(used)} of ${tokens(limit)} tokens`,
 		shortensAt: (limit: number) => `AGY shortens the chat by itself at ${tokens(limit)}.`,
 		showMore: "Show more",
@@ -83,6 +86,19 @@ export const messages = agyPlugin.messages({
 		lateAnswer: "AGY's turn ended before it got your answer.",
 		leftOut: (...names: string[]) => `AGY wasn't shown ${listed(names)}. It gets up to four pictures per message: PNG, JPEG, GIF or WebP, up to 20 MB each and 30 MB together.`,
 		damaged: (...names: string[]) => `AGY wasn't shown ${listed(names)}. Pi Roam couldn't read ${names.length === 1 ? "it" : "them"}.`,
+
+		compacted: "AGY context compacted. Its new size shows after your next message.",
+		compactCancelled: "AGY stopped the compaction.",
+		compactWords: (words: string) => `AGY didn't confirm the compaction. It said: "${words}".`,
+		compactRefused: (reason: string) => `AGY refused the compaction${reason === "" ? "" : `: "${reason}"`}. Nothing was compacted.`,
+		compactUnsure: "AGY didn't confirm the compaction. Your next message goes on in the same chat.",
+		compactUnsafe: "AGY didn't confirm the compaction.",
+		compactSwitched: "AGY was stopped, because you picked another model. It didn't confirm the compaction.",
+		compactNot: (why: string) => `${why} Nothing was compacted.`,
+		compactInstructions: "AGY compaction can't take instructions. Send /compact without text.",
+		compactNothing: "No AGY context to compact yet. Send a message first.",
+		compactMissing: "This AGY version has no /compact. Nothing was compacted. Update AGY, then try again.",
+		compactNoList: "AGY's command list didn't arrive. Nothing was compacted.",
 
 		signIn: "AGY needs you to sign in. Your message was not sent. Run agy in a terminal, sign in, then send it again.",
 		noStart: "AGY could not start. Your message was not sent. Send it again.",
@@ -106,3 +122,5 @@ const stored = (key: string, about: readonly string[]): MessageData => ({ ...mes
 export const line = ({ reason, about = [] }: Pick<Line, "reason" | "about">) => stored(reason, about);
 /** `about` holds a name, a model or a machine. */
 export const refusal = ({ reason, about }: { readonly reason: RefusalReason; readonly about: readonly string[] }) => stored(reason, about);
+/** Why a message wouldn't go, without what it says about the message. */
+export const whyNot = (not: Parameters<typeof refusal>[0]) => messages.in(undefined).render(refusal(not)).split(" Your message was not sent.")[0]!;

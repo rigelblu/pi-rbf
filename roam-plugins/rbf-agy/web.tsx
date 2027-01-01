@@ -287,29 +287,30 @@ function ContextFigure({ session, conversation }: { readonly [key in keyof Where
 	const mark = <span ref={here} hidden />;
 	if (context === null || roams === undefined) return mark;
 	const { used, limit, size } = context;
-	const share = Math.min(used / limit, 1);
+	const share = Math.min((used ?? 0) / limit, 1);
 	const semantic = share < 0.8 ? "neutral" : share < 0.95 ? "warning" : "negative";
 	return (
 		<>
 			{mark}
 			{createPortal(
 				<Popover.Root popup={popup}>
-					<Popover.Trigger aria-label={t("contextName", used, limit)} className={`${roams.button} ${styles.context}`} data-figure="context" data-agy-context="">
+					<Popover.Trigger aria-label={used === null ? t("unknownName", limit) : t("contextName", used, limit)} className={`${roams.button} ${styles.context}`} data-figure="context" data-agy-context="" data-agy-compacts={limit < size ? "" : undefined}>
 						<Meter.Root aria-hidden className={roams.meter} render={<span />} semantic={semantic} value={share * 100}>
 							<Meter.Track className={roams.track} render={<span />}>
 								<Meter.Indicator className={semantic === "neutral" ? roams.neutral : undefined} render={<span />} />
 							</Meter.Track>
 						</Meter.Root>
 						<span data-figure-value="">
-							{t("tokens", used)}
+							{used === null ? t("noTokens") : t("tokens", used)}
 							{t("ofLimit", limit)}
 						</span>
+						{used === null ? <span data-figure-loading="" hidden /> : null}
 					</Popover.Trigger>
 					<Popover.Portal>
 						<Popover.Positioner align="end" side="top" sideOffset={4}>
 							<Popover.Popup data-agy-context-detail="">
 								<Popover.Title>{t("context")}</Popover.Title>
-								<Text>{t("usedOf", used, limit)}</Text>
+								<Text>{used === null ? t("newSize") : t("usedOf", used, limit)}</Text>
 								{limit < size ? <Text className={styles.quiet}>{t("shortensAt", limit)}</Text> : null}
 							</Popover.Popup>
 						</Popover.Positioner>

@@ -273,19 +273,19 @@ it("14 come back: another model that calls AGY's step tool gets an error", async
 	assert.deepEqual(s.pids(), []);
 });
 
-it("20 roam's own: compaction and a direct request send AGY nothing", async () => {
+it("20 roam's own: a direct request sends AGY nothing, and Tom's /compact goes once", async () => {
 	const s = await roam.session();
 	await s.send("[huge]");
 	await s.ends();
 	await s.send("one");
 	await s.ends(2);
-	await assert.rejects(s.compact(), /nothing to compact yet/);
+	await s.compact();
 	s.probe("direct");
 	const [answer] = await eventually("the direct request is answered", s.directAnswers, (all) => all.length > 0);
 	assert.equal(answer, "error: AGY answers only messages typed in a session.");
 	await s.send("two");
 	await s.ends(3);
-	assert.deepEqual(s.got(), ["[huge]", "one", "two"]);
+	assert.deepEqual(s.got(), ["[huge]", "one", "/compact", "two"]);
 });
 
 it("21 logs: nothing Tom or AGY wrote is in a log", async () => {

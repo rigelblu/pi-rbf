@@ -51,7 +51,7 @@ export class Alone {
 	}
 
 	get used(): number | undefined {
-		return this.chat.context?.used;
+		return this.chat.context?.used ?? undefined;
 	}
 
 	#add = (row: Partial<Row>) => {

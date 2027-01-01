@@ -13,14 +13,14 @@ export const Agy = agyPlugin.thing("agy", {
 	input: obj({}),
 });
 
-/** `limit`: where AGY shortens the chat, by Tom's settings. It's `size`, all that the model can hold, when they don't say or say more. */
-const NowState = { subagents: arr(str()), context: union([obj({ used: int(), limit: int(), size: int(), provider: str() }), nul()]) };
+/** `used`: none after `/compact`, until AGY's next count. `limit`: where AGY shortens the chat, by Tom's settings. It's `size`, all that the model can hold, when they don't say or say more. */
+const NowState = { subagents: arr(str()), context: union([obj({ used: union([int(), nul()]), limit: int(), size: int(), provider: str() }), nul()]) };
 const Now = obj({ conversation: ConversationKey, ...NowState });
 /** What AGY is doing in one conversation. A chat with nothing to say has none. */
 export type Now = Static<typeof Now>;
 /** The session's worker serves it to the pages. The feed itself isn't stored. */
 export const AgyNow = agyPlugin.remote("now", {
-	version: 2,
+	version: 3,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -41,7 +41,21 @@ export type StepState = "ran" | "failed" | "no" | "left" | "unknown";
 
 export type TurnState = "finished" | "stopped" | "unknown";
 export type OutcomeReason = "limit" | "declined" | "refused" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd";
-export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd" | "lateAnswer" | "leftOut" | "damaged";
+export type LineReason = "newContext" | "limit" | "declined" | "stop" | "switched" | "unconfirmed" | "diverged" | "lost" | "restarted" | "odd" | "lateAnswer" | "leftOut" | "damaged" | CompactReason;
+/** What the chat says of a `/compact`. From `compactNot` on, nothing went to AGY. */
+export type CompactReason =
+	| "compacted"
+	| "compactCancelled"
+	| "compactWords"
+	| "compactRefused"
+	| "compactUnsure"
+	| "compactUnsafe"
+	| "compactSwitched"
+	| "compactNot"
+	| "compactInstructions"
+	| "compactNothing"
+	| "compactMissing"
+	| "compactNoList";
 export type RefusalReason =
 	| "signIn"
 	| "noStart"
@@ -64,8 +78,12 @@ export const ChatEntry = agyPlugin.entry<{ session: string; folder: string }>("c
 export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; model: string; effort: string | null; own: boolean }>("sent");
 /** AGY's own last word on how many tokens it holds and how many its model can, and which model and provider that was. */
 export type Holds = { used: number; size: number; model: string; provider: string };
+/** Without `used` after `/compact`, until AGY's next count. */
+export type Held = Omit<Holds, "used"> & { used: number | null };
 export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null; holds?: Holds }>("outcome");
-/** `about`: the names of the pictures, for `leftOut` and `damaged`. */
+/** AGY gets `/compact` for this task of Roam's right after. The rest is what AGY held before, as far as it said. */
+export const CompactEntry = agyPlugin.entry<{ task: number; size: number | null; model: string | null; provider: string | null }>("compact");
+/** `about`: the names of the pictures, for `leftOut` and `damaged`. AGY's words, or why not, for a `/compact`. */
 export type Line = { turn: string; reason: LineReason; about?: string[] };
 export const LineEntry = agyPlugin.entry<Line>("line");
 /** `submissions` were still in Roam's queue, and get their entry later or never. */

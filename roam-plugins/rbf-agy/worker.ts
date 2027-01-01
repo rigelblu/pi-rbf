@@ -21,7 +21,7 @@ import {
 	WorkerBusy,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
-import { defineTool, HarnessPlugins, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { defineTool, HarnessPlugins, HarnessSettings, HeldThings, type InterfaceHeld, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { type Answer, Chat, type Roam, Stopped } from "./chat.ts";
 import { AGY_API, AGY_TYPE, Agy, AgyNow, AgyQuestion, Approval, type Now, NowRows, OWNER_ID, OWNER_NAME, STEP_TOOL } from "./contract.ts";
@@ -142,6 +142,10 @@ export default defineFacet((host, self) => {
 		const busy = object.writable(0);
 		let closing = false;
 		object.contribute(WorkerBusy, busy);
+		// Roam keeps the newest 20,000 tokens of its own copy out of a compaction, and asks no plugin when that's all there is. AGY can hold far more than that copy.
+		// It looks up one model at a time, so the answer needs no list: AGY's can be missing.
+		const isAgys = (model: string | symbol) => [...(held.value?.things.values() ?? [])].flat().some(({ kind, thing }) => kind === Agy.name && String(model).startsWith(`${thing}/`));
+		object.contribute(HarnessSettings, { compaction: { modelOverrides: new Proxy({}, { get: (_none, model) => (isAgys(model) ? { keepRecentTokens: 0 } : undefined) }) } });
 		const now = object.writable<readonly Now[]>([]);
 		object.contribute(NowRows, now);
 		roam = {
@@ -172,6 +176,16 @@ export default defineFacet((host, self) => {
 	const isAgy = async (api: HookApi, context: Context) => {
 		const { model } = await api.agent(context);
 		return model !== undefined && api.models.getModel(model.provider, model.modelId)?.api === AGY_API;
+	};
+	/** Ends a task of Roam's without an answer and without words. */
+	const stopsItself = async (api: HookApi & { readonly taskId: TaskId }, context: Context): Promise<never> => {
+		const signal = context.abortSignal!;
+		await new Promise<void>((done, failed) => {
+			signal.addEventListener("abort", () => done());
+			roam!.harness()!.durable.abortTask(api.taskId, BACKGROUND_CONTEXT).catch(failed);
+			if (signal.aborted) done();
+		});
+		throw new Stopped();
 	};
 	const request = async (model: Model<Api>, { messages }: TranscriptContext, options: SimpleStreamOptions | undefined, answer: Answer) => {
 		const mark = uuidv7();
@@ -223,13 +237,7 @@ export default defineFacet((host, self) => {
 				hook(GenerationTask, {
 					beforeRequest: async (_request, api, context) => {
 						if ((await chatOf(api.conversationId)?.mayAsk(() => isAgy(api, context))) !== false) return undefined;
-						const signal = context.abortSignal!;
-						await new Promise<void>((done, failed) => {
-							signal.addEventListener("abort", () => done());
-							roam!.harness()!.durable.abortTask(api.taskId, BACKGROUND_CONTEXT).catch(failed);
-							if (signal.aborted) done();
-						});
-						throw new Stopped();
+						return stopsItself(api, context);
 					},
 					beforeProviderRequest: async ({ payload }, api, context) => {
 						const mark = (payload as { [TURN_MARK]?: unknown } | undefined)?.[TURN_MARK];
@@ -238,8 +246,23 @@ export default defineFacet((host, self) => {
 					},
 					onRunEnd: (end, { conversationId }) => chats.get(conversationId)?.runEnded(end.kind === "unanswered" && end.reason === "aborted"),
 				}),
-				// Compaction would send AGY a prompt Tom didn't type.
-				hook(CompactionTask, { beforeCompact: async (_compaction, api, context) => ((await isAgy(api, context)) ? { kind: "decline" } : undefined) }),
+				hook(CompactionTask, {
+					beforeCompact: async ({ reason, instructions }, api, context) => {
+						const chat = chatOf(api.conversationId);
+						// One nobody asked for would send AGY a prompt Tom didn't type.
+						if (reason !== "manual" || chat === undefined) return (await isAgy(api, context)) ? { kind: "decline" } : undefined;
+						// Look first: Tom can have picked another model since Roam's worker went down in the middle of it.
+						const again = await chat.compactedBefore(api.taskId).catch((error: unknown) => {
+							reportError("rbf.agy: looking for an earlier compaction", error, BACKGROUND_CONTEXT);
+							return false;
+						});
+						if (!again && !(await isAgy(api, context))) return undefined;
+						const provider = (await api.agent(context)).model!.provider;
+						await chat.compact({ task: api.taskId, provider, instructions, signal: context.abortSignal!, context });
+						// Roam takes an error, or no answer, as leave to ask AGY for a summary of Roam's copy.
+						return stopsItself(api, context);
+					},
+				}),
 			],
 		}),
 	]);

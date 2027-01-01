@@ -3,15 +3,15 @@ import { BACKGROUND_CONTEXT, type Context, type Ctx, type PiRoamPrincipal, type 
 import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { Api, ConversationId, EntryId, ExecutionEnv, Model } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
-import { ChatEntry, type Holds, LineEntry, type Now, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
+import { ChatEntry, CompactEntry, type CompactReason, type Held, type Holds, LineEntry, type Now, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
 import { AcpLostError, AcpReply, AcpRpcError } from "./lib/agy-acp.ts";
 import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
 import { parsePermissionRequest } from "./lib/agy-native.ts";
 import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./lib/agy-question.ts";
 import { AGY_SUBAGENT_TOOL, AgySubagents } from "./lib/agy-subagent-rows.ts";
-import { messages } from "./messages.ts";
+import { messages, whyNot } from "./messages.ts";
 import { agyBinary, limitOf } from "./models.ts";
-import { log, type Past, Stored } from "./stored.ts";
+import { compactTurn, log, type Past, Stored } from "./stored.ts";
 import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn, UNSURE } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, promptOf, sift, type Waiting } from "./waiting.ts";
 
@@ -24,7 +24,11 @@ const POLL_MS = 50;
 /** How often a step, or a quiet moment, looks whether Tom picked another provider's model. */
 const LOOK_MS = 200;
 
+const COMMANDS_MS = 2_000;
+
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+const whyClosed = ({ kind }: AcpStartError): RefusalReason => (kind === "sign-in" ? "signIn" : "noStart");
 
 /** What Roam lets the plugin do in this session's worker. */
 export type Roam = {
@@ -55,6 +59,19 @@ export type Answer = {
 	step(id: string, call: StepCall): void;
 	done(): void;
 };
+/** Tom's `/compact`, as Roam's task for it. */
+export type Compaction = {
+	readonly task: number;
+	/** The provider of the picked model, one of AGY's. */
+	readonly provider: string;
+	readonly instructions: string | undefined;
+	readonly signal: AbortSignal;
+	readonly context: Context;
+};
+type Why = { readonly reason: RefusalReason; readonly about: readonly string[] };
+/** The folder AGY starts in, or why it can't go on in this chat. */
+type Place = { readonly folder: string } | Why;
+type Tell = (reason: CompactReason, ...about: string[]) => Promise<true>;
 /** Roam's run was stopped, and the answer ends the way Roam's own do. */
 export class Stopped extends Error {}
 
@@ -63,10 +80,14 @@ export class Chat {
 	#agy: AcpOwner | undefined;
 	#turn: Turn | undefined;
 	#provider = "";
-	#holds: Holds | undefined;
+	#holds: Held | undefined;
 	/** Another provider's model is asked, and its run isn't over. */
 	#othersRun = false;
 	#agyMachine: string | undefined;
+	/** Why the plugin stopped AGY in the middle of one. */
+	#compactCut: StoppedBy | undefined;
+	/** Resolves once nobody sends AGY a message or a `/compact`. */
+	#sending: Promise<void> = Promise.resolve();
 	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
 	readonly #running = new Map<string, StepCall>();
 	/** The subagents AGY sent. One counts as at work until AGY's turn that sent it ends: AGY doesn't say when one is done. */
@@ -106,6 +127,12 @@ export class Chat {
 		if (late()) return;
 		this.#holds = holds;
 		this.roam.now();
+	}
+
+	/** What a turn's outcome stores. A version of the plugin from before `/compact` can't read a size without a count. */
+	get #count(): Holds | undefined {
+		const { used } = this.#holds ?? { used: null };
+		return used === null ? undefined : { ...this.#holds!, used };
 	}
 
 	#forget() {
@@ -318,6 +345,124 @@ export class Chat {
 		return answered;
 	}
 
+	/** Nobody is at work in AGY: no turn of ours, and nothing it began by itself. */
+	get #free(): boolean {
+		return !this.#live && !(this.#agy?.working ?? false) && !["prompting", "accepting", "waking", "released"].includes(this.#agy?.state ?? "idle");
+	}
+
+	/** Whether this task of Roam's has sent AGY `/compact`, or told Tom why not, before its worker ended. */
+	compactedBefore = async (task: number): Promise<boolean> => {
+		const { went, told } = await this.roam.asWorker((ctx) => this.#stored.compaction(task, ctx));
+		return went || told;
+	};
+
+	/** Tom's `/compact`: AGY shortens its own context, once it's free. A line in the chat says how it ended. */
+	async compact(compaction: Compaction): Promise<void> {
+		const { task, instructions, signal } = compaction;
+		const tell: Tell = async (reason, ...about) => {
+			await this.#stored.tell(LineEntry, { turn: compactTurn(task), reason, ...(about.length > 0 && { about }) });
+			return true;
+		};
+		try {
+			const before = await this.roam.asWorker((ctx) => this.#stored.compaction(task, ctx));
+			if (before.told) return;
+			// AGY may have finished it. A second one would cost again.
+			if (before.went) return void (await tell("compactUnsure"));
+			if (instructions !== undefined) return void (await tell("compactInstructions"));
+			while (!signal.aborted) {
+				if (this.#free) {
+					// Its outcome is stored a moment after AGY is free. Without it, the turn looks cut off.
+					await Promise.race([this.#turn?.ended, sleep(ENDING_MS)]);
+					if (await this.#alone(async () => this.#free && (await this.#compactNow(compaction, tell)))) return;
+				}
+				await sleep(POLL_MS);
+			}
+		} catch (error) {
+			reportError("rbf.agy: compacting", error, BACKGROUND_CONTEXT);
+			await tell("compactNot", whyNot({ reason: "noStart", about: [] }));
+		}
+	}
+
+	/** `false`: AGY began something else just before, and `/compact` didn't go. */
+	async #compactNow({ task, provider, signal, context }: Compaction, tell: Tell): Promise<boolean> {
+		const not = (reason: RefusalReason, ...about: readonly string[]) => tell("compactNot", whyNot({ reason, about }));
+		this.#provider = provider;
+		const switched = async () => {
+			const yes = await this.#switched();
+			if (yes) await this.#leave();
+			return yes;
+		};
+		if (await switched()) return true;
+		const seen = await this.#look(false);
+		const { last, pair } = seen.past;
+		if (signal.aborted) return true;
+		if (last === undefined || pair === undefined) return tell("compactNothing");
+		const place = await this.#place(seen, context);
+		if (signal.aborted) return true;
+		if ("reason" in place) return not(place.reason, ...place.about);
+		// `#open` closes an AGY that's at work.
+		if (!this.#free) return false;
+		let agy: AcpOwner;
+		try {
+			agy = await this.#open(place.folder, signal);
+			// On what it holds AGY reads most of the chat from its cache. On a model Tom has just picked it would read none.
+			await agy.configure({ model: pair.model, ...(pair.effort === null ? {} : { thought: pair.effort }) });
+		} catch (error) {
+			if (signal.aborted || (await switched())) return true;
+			if (error instanceof AcpConfigError) return not("noSwitch", [pair.model, ...(pair.effort === null ? [] : [pair.effort])].join(", "));
+			await this.#close();
+			return not(error instanceof AcpStartError ? whyClosed(error) : "noStart");
+		}
+		const names = await agy.commandList(COMMANDS_MS);
+		if (signal.aborted || (await switched())) return true;
+		if (!names?.has("compact")) return tell(names === undefined ? "compactNoList" : "compactMissing");
+		this.#holds ??= await this.roam.asWorker((ctx) => this.#stored.holds(ctx));
+		const { size = null, model = null, provider: of = null } = this.#holds ?? {};
+		// Again on a second try: what AGY did by itself in between has stored a count.
+		await this.#stored.store(CompactEntry, { task, size, model, provider: of });
+		if ((await switched()) || signal.aborted) return true;
+		// Nothing may wait between this look and the send: AGY can begin something by itself.
+		if (this.#agy !== agy || agy.state !== "idle" || !this.#free) return false;
+		agy.forgetCounts();
+		if (this.#holds !== undefined) this.#holds = { ...this.#holds, used: null };
+		this.roam.now();
+		this.#compactCut = undefined;
+		log("compacting", { task });
+		let said = "";
+		let stepped = false;
+		// A command from an earlier turn can end now.
+		const left = new Set(this.#running.keys());
+		const handlers: AcpPromptHandlers = {
+			text: (delta) => void (said += delta),
+			thought: () => {},
+			tool: ({ toolCallId, status }) => {
+				if (!left.has(toolCallId)) stepped = true;
+				else if (status === "completed" || status === "failed") this.#running.delete(toolCallId);
+				this.roam.busy();
+			},
+		};
+		const result = await agy.prompt([{ type: "text", text: "/compact" }], handlers, { signal, cancelGraceMs: STOP_GRACE_MS, compaction: true }).catch((error: unknown) => error as Error);
+		const quoted = (raw: string) => oneLine(raw, 200).replace(/\.$/, "");
+		log("compacted", { task, ended: result instanceof Error ? result.name : result.stopReason });
+		if (result instanceof AcpRpcError && isAcpUpFrontRefusal(result) && agy.state === "idle") return tell("compactRefused", quoted(result.wireMessage ?? ""));
+		if (!(result instanceof Error) && !stepped && !result.diverged && !result.unconfirmed && !result.released) {
+			if (result.stopReason === "cancelled") {
+				// AGY ends its commands when it's stopped.
+				this.#running.clear();
+				this.roam.busy();
+				return tell("compactCancelled");
+			}
+			const words = quoted(said);
+			if (result.stopReason === "end_turn") return words === "" ? tell("compacted") : tell("compactWords", words);
+		}
+		// Its own answer, and not `#close`'s: another model may have closed it meanwhile.
+		const gone = (await agy.close().catch(() => undefined))?.retirement === "complete";
+		if (this.#agy === agy) await this.#close();
+		await tell(this.#compactCut === "switched" ? "compactSwitched" : gone ? "compactUnsure" : "compactUnsafe");
+		if (!gone) await this.#stored.outcome(last.turn, "unknown", "unconfirmed");
+		return true;
+	}
+
 	#switched(): Promise<boolean> {
 		return this.roam.asWorker(async (ctx) => {
 			const { model } = await (await this.#stored.conversation(ctx)).agent(ctx);
@@ -327,13 +472,14 @@ export class Chat {
 
 	/** Stops AGY, and what it left running. */
 	async #leave(why: StoppedBy = "switched"): Promise<void> {
+		this.#compactCut = why;
 		if (this.#live) {
 			this.#turn!.stop(why);
 			await this.#turn!.ended;
 		}
 		const cut = this.#running.size > 0 || this.#agy?.waking === true;
 		const [state, reason] = (await this.#close()) ? (["stopped", why] as const) : (["unknown", "unconfirmed"] as const);
-		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, state, reason, this.#holds);
+		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, state, reason, this.#count);
 	}
 
 	async end(): Promise<void> {
@@ -375,19 +521,62 @@ export class Chat {
 			await Promise.race([before.ended, sleep(ENDING_MS)]);
 			await this.#end(before, "unknown", "restarted");
 		}
-		const { model, signal, context } = request;
+		const { past, cut } = await this.#look(again);
+		if (past.waiting.length === 0) {
+			if (past.newest === "wake" && this.#agy?.waking) return this.#showOwnWork(this.#agy, request.owner);
+			// A compaction can have found the cut-off turn first.
+			if (again || cut || past.last?.state === "unknown" || past.newest !== "other") return undefined;
+			throw new Error(messages.in(undefined)("nothingToSend"));
+		}
+		// Look again: how a compaction ended decides whether the message may go.
+		return this.#alone(async () => this.#send(request, await this.#look(again)));
+	}
+
+	async #look(again: boolean): Promise<{ readonly past: Past; readonly cut: boolean }> {
 		const past = await this.roam.asWorker((ctx) => this.#stored.past(ctx));
 		const { last } = past;
 		const cut = await this.#cutOff(last);
 		if (!cut && last !== undefined && last.reason !== "stop" && !past.drawn.some(({ turn, reason }) => turn === last.turn && reason === last.reason)) this.#stored.owe(last.turn, last.reason);
 		// They're about the turn before, so they go above this answer.
 		if (!again) await this.#stored.drawOwed();
+		return { past, cut };
+	}
 
-		if (past.waiting.length === 0) {
-			if (past.newest === "wake" && this.#agy?.waking) return this.#showOwnWork(this.#agy, request.owner);
-			if (again || cut || past.newest !== "other") return undefined;
-			throw new Error(messages.in(undefined)("nothingToSend"));
+	/** A message and a `/compact` never go to AGY at once. The one that comes second waits. */
+	async #alone<T>(send: () => Promise<T>): Promise<T> {
+		const before = this.#sending;
+		let free!: () => void;
+		this.#sending = new Promise((done) => {
+			free = done;
+		});
+		await before;
+		try {
+			return await send();
+		} finally {
+			free();
 		}
+	}
+
+	async #place({ past, cut }: { readonly past: Past; readonly cut: boolean }, context: Context): Promise<Place> {
+		const not = (reason: RefusalReason, ...about: string[]) => ({ reason, about });
+		if (cut || past.last?.state === "unknown" || this.#turn?.state === "unknown") return not("unknownOutcome");
+		if (past.missed) return not("missedMessages");
+		const harness = this.roam.harness();
+		const at = await harness?.location(conversationKey(this.id), context);
+		const env = at && (await harness!.env(at, context));
+		if (at === undefined || env === undefined) return not("noStart");
+		if (env.id !== "node:local") {
+			this.#forget();
+			return not("machine", this.roam.machineName(at) ?? "another machine");
+		}
+		this.#agyMachine = at.machine;
+		return { folder: env.cwd };
+	}
+
+	async #send(request: Request, seen: { readonly past: Past; readonly cut: boolean }): Promise<Turn | undefined> {
+		const { model, signal, context } = request;
+		const { past } = seen;
+		const { last } = past;
 		const nots: Not[] = [];
 		let going = past.waiting;
 		const refuse = (reason: RefusalReason, ...about: string[]) => {
@@ -400,34 +589,24 @@ export class Chat {
 			throw new Stopped();
 		};
 
-		if (cut || last?.state === "unknown" || before?.state === "unknown") return refuse("unknownOutcome");
-		if (past.missed) return refuse("missedMessages");
-		const harness = this.roam.harness();
-		let at: Location | undefined;
-		let env: ExecutionEnv | undefined;
+		let place: Place;
 		try {
-			at = await harness?.location(conversationKey(this.id), context);
-			env = at && (await harness!.env(at, context));
+			place = await this.#place(seen, context);
 		} catch (error) {
 			if (signal?.aborted) return tooSoon();
 			throw error;
 		}
-		if (at === undefined || env === undefined) return refuse("noStart");
-		if (env.id !== "node:local") {
-			this.#forget();
-			return refuse("machine", this.roam.machineName(at) ?? "another machine");
-		}
-		this.#agyMachine = at.machine;
+		if ("reason" in place) return refuse(place.reason, ...place.about);
 		going = await sift(going, nots, (message) => checkMessage(message, request.owner, this.#agyMachine));
 		if (going.length === 0) return this.#stored.refuse(nots);
 
 		let agy: AcpOwner;
 		try {
-			agy = await this.#open(env.cwd, signal);
+			agy = await this.#open(place.folder, signal);
 		} catch (error) {
 			if (!(error instanceof AcpStartError)) throw error;
 			if (error.kind === "stopped") return tooSoon();
-			return refuse(error.kind === "sign-in" ? "signIn" : "noStart");
+			return refuse(whyClosed(error));
 		}
 		const effort = model.reasoning ? (request.effort ?? "off") : undefined;
 		// AGY keeps its model while it works by itself, and the message joins that work.
@@ -452,7 +631,7 @@ export class Chat {
 		await this.#stored.sent(turn.id, going, joins ? agy.heldPair() : { model: model.id, effort: effort ?? null });
 		if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext" });
 		if (signal?.aborted) {
-			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop", ...(this.#holds && { holds: this.#holds }) });
+			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop", ...(this.#count && { holds: this.#count }) });
 			return tooSoon();
 		}
 		return this.#start(turn, this.#prompt(turn, going), going);
@@ -460,7 +639,7 @@ export class Chat {
 
 	/** Whether AGY's last turn has no outcome, because its worker ended first. Then it gets one. */
 	async #cutOff(last: Past["last"]): Promise<boolean> {
-		if (last === undefined || last.state !== undefined) return false;
+		if (last === undefined || last.state !== undefined || (this.#live && this.#turn!.id === last.turn)) return false;
 		await this.#stored.store(OutcomeEntry, { turn: last.turn, state: "unknown", reason: "restarted" });
 		this.#stored.owe(last.turn, "restarted");
 		void this.roam.withdrawOld();
@@ -696,7 +875,7 @@ export class Chat {
 		// AGY ends its commands with a stopped turn.
 		if (state === "stopped") this.#running.clear();
 		if (turn.abort.signal.aborted) await this.#notSent(turn.placed.splice(0), "tooSoon", []);
-		await this.#stored.outcome(turn.id, state, reason, this.#holds);
+		await this.#stored.outcome(turn.id, state, reason, this.#count);
 		this.roam.busy();
 		turn.show({ over: true });
 		turn.settled();
