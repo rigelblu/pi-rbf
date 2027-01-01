@@ -99,8 +99,9 @@ it("47 subagent count: beside an open question, in its own chat only, and nothin
 it("47 subagent count: not for another conversation of the same session", async () => {
 	const { s, w } = await opened(["worker.ts", "conversation: conversationKey(id), subagents", "conversation: conversationKey((id + 1) as typeof id), subagents"]);
 	await s.send(ONE);
-	await s.counts("File Reader");
+	await w.draws(["Sent subagent File Reader (research)"]);
 	await pause(700);
+	assert.deepEqual(await s.now(), []);
 	assert.equal((await seen(w)).words, "");
 });
 

@@ -3,14 +3,14 @@ import { BACKGROUND_CONTEXT, type Context, type Ctx, type PiRoamPrincipal, type 
 import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { Api, ConversationId, EntryId, ExecutionEnv, Model } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
-import { ChatEntry, LineEntry, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
+import { ChatEntry, type Holds, LineEntry, type Now, OutcomeEntry, type OutcomeReason, type RefusalReason, type TurnState } from "./contract.ts";
 import { AcpLostError, AcpReply, AcpRpcError } from "./lib/agy-acp.ts";
 import { AcpCancelTimeoutError, AcpConfigError, AcpOwner, type AcpPromptHandlers, type AcpPromptResult, AcpStartError, isAcpUpFrontRefusal } from "./lib/agy-acp-session.ts";
 import { parsePermissionRequest } from "./lib/agy-native.ts";
 import { AGY_QUESTION_CLOSED, AGY_QUESTION_LIVE, parseAgyQuestionForm } from "./lib/agy-question.ts";
 import { AGY_SUBAGENT_TOOL, AgySubagents } from "./lib/agy-subagent-rows.ts";
 import { messages } from "./messages.ts";
-import { agyBinary } from "./models.ts";
+import { agyBinary, limitOf } from "./models.ts";
 import { log, type Past, Stored } from "./stored.ts";
 import { Ask, askCall, type Cards, callOf, cardOf, cutOff, endOf, LATE, LEFT, NOT_ANSWERED, NOT_SHOWN, Question, type Step, type StepCall, type StepEnd, type StoppedBy, Turn, UNSURE } from "./turn.ts";
 import { checkCommand, checkMessage, type Not, oneLine, type Owner, promptOf, sift, type Waiting } from "./waiting.ts";
@@ -33,7 +33,7 @@ export type Roam = {
 	machineName(location: Location): string | undefined;
 	/** Roam keeps the worker while any chat is busy. Call it when that may have changed. */
 	busy(): void;
-	/** Tells the pages which subagents are at work. Call it when that may have changed. */
+	/** Tells the pages what AGY is doing: its subagents, and how full its context is. Call it when that may have changed. */
 	now(): void;
 	/** Withdraws the cards a worker left open when it died. */
 	withdrawOld(): Promise<void>;
@@ -63,6 +63,9 @@ export class Chat {
 	#agy: AcpOwner | undefined;
 	#turn: Turn | undefined;
 	#provider = "";
+	#holds: Holds | undefined;
+	/** Another provider's model is asked, and its run isn't over. */
+	#othersRun = false;
 	#agyMachine: string | undefined;
 	/** AGY's steps without an end. A command can run on after its turn, and its output then comes in a later one. */
 	readonly #running = new Map<string, StepCall>();
@@ -84,6 +87,37 @@ export class Chat {
 	/** The names of the subagents at work. */
 	get subagents(): string[] {
 		return this.#subagents.workingNames();
+	}
+
+	/** How full AGY's context is, by its own last word. */
+	get context(): Now["context"] {
+		if (this.#holds === undefined) return null;
+		const { used, size, model, provider } = this.#holds;
+		return { used, size, limit: limitOf(model, size), provider };
+	}
+
+	/** Without a running AGY, what its last turn stored is its last word. It never throws: the page reads the subagents from the same place. */
+	async remember(): Promise<void> {
+		const late = () => this.#agy !== undefined || this.#othersRun;
+		if (late()) return;
+		const holds = await this.roam.asWorker((ctx) => this.#stored.holds(ctx)).catch((error: unknown): undefined => {
+			reportError("rbf.agy: reading AGY's count", error, BACKGROUND_CONTEXT);
+		});
+		if (late()) return;
+		this.#holds = holds;
+		this.roam.now();
+	}
+
+	#forget() {
+		if (this.#holds === undefined) return;
+		this.#holds = undefined;
+		this.roam.now();
+	}
+
+	#counted(agy: AcpOwner) {
+		if (agy.contextCount === undefined) return;
+		this.#holds = { ...agy.contextCount, model: agy.heldPair().model, provider: this.#provider || (this.#holds?.provider ?? "") };
+		this.roam.now();
 	}
 
 	get #live(): boolean {
@@ -205,6 +239,8 @@ export class Chat {
 	runEnded(stopped: boolean) {
 		if (this.#live) this.#turn!.stop(stopped ? "stop" : "restarted");
 		this.#stored.runEnded();
+		this.#othersRun = false;
+		void this.remember();
 	}
 
 	/** Stops AGY once Tom picked another provider's model, or when the plugin can't find out: it must not start beside AGY. */
@@ -226,7 +262,10 @@ export class Chat {
 			// The model Roam is about to ask can be the one from before the pick.
 			const left = this.#provider !== "" && (await this.#switched());
 			if (left) await this.#leave();
-			return (!left && (await isAgy())) || !(await this.#closesCut());
+			if (!left && (await isAgy())) return true;
+			this.#othersRun = true;
+			this.#forget();
+			return !(await this.#closesCut());
 		} catch (error) {
 			// Without AGY here, a failed look must not cost Tom another model's answer.
 			if (this.#agy === undefined) throw error;
@@ -262,7 +301,7 @@ export class Chat {
 		}
 		const cut = this.#running.size > 0 || this.#agy?.waking === true;
 		const [state, reason] = (await this.#close()) ? (["stopped", why] as const) : (["unknown", "unconfirmed"] as const);
-		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, state, reason);
+		if (cut && this.#turn !== undefined) await this.#stored.outcome(this.#turn.id, state, reason, this.#holds);
 	}
 
 	async end(): Promise<void> {
@@ -342,7 +381,10 @@ export class Chat {
 			throw error;
 		}
 		if (at === undefined || env === undefined) return refuse("noStart");
-		if (env.id !== "node:local") return refuse("machine", this.roam.machineName(at) ?? "another machine");
+		if (env.id !== "node:local") {
+			this.#forget();
+			return refuse("machine", this.roam.machineName(at) ?? "another machine");
+		}
 		this.#agyMachine = at.machine;
 		going = await sift(going, nots, (message) => checkMessage(message, request.owner, this.#agyMachine));
 		if (going.length === 0) return this.#stored.refuse(nots);
@@ -378,7 +420,7 @@ export class Chat {
 		await this.#stored.sent(turn.id, going, joins ? agy.heldPair() : { model: model.id, effort: effort ?? null });
 		if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext" });
 		if (signal?.aborted) {
-			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop" });
+			await this.#stored.tell(OutcomeEntry, { turn: turn.id, state: "stopped", reason: "stop", ...(this.#holds && { holds: this.#holds }) });
 			return tooSoon();
 		}
 		return this.#start(turn, this.#prompt(turn, going), going);
@@ -455,6 +497,8 @@ export class Chat {
 		};
 		const agy = await (known === undefined ? AcpOwner.open(options) : AcpOwner.resume({ ...options, acpSessionId: known.session }));
 		this.#agy = agy;
+		agy.setContextListener(() => this.#counted(agy));
+		this.#counted(agy);
 		const lost = (error?: unknown) => {
 			if (error !== undefined) reportError("rbf.agy: showing AGY's own work", error, BACKGROUND_CONTEXT);
 			return this.#loseOwnWork(agy);
@@ -544,6 +588,7 @@ export class Chat {
 		last.state = "unknown";
 		last.ended = this.#stored.outcome(last.id, "unknown", "unconfirmed");
 		await Promise.all([last.ended, this.#close()]);
+		await this.remember();
 	}
 
 	#handlers = (turn: Turn): AcpPromptHandlers => ({
@@ -615,11 +660,11 @@ export class Chat {
 		turn.state = state;
 		turn.closeAsks();
 		this.#subagents.turnEnded("unreported", turn.agy);
-		if (state === "unknown") void this.#close();
+		if (state === "unknown") void this.#close().then(() => this.remember());
 		// AGY ends its commands with a stopped turn.
 		if (state === "stopped") this.#running.clear();
 		if (turn.abort.signal.aborted) await this.#notSent(turn.placed.splice(0), "tooSoon", []);
-		await this.#stored.outcome(turn.id, state, reason);
+		await this.#stored.outcome(turn.id, state, reason, this.#holds);
 		this.roam.busy();
 		turn.show({ over: true });
 		turn.settled();

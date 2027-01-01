@@ -1,4 +1,4 @@
-import { arr, bool, editor, int, invalid, num, obj, oneOf, opt, participant, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, editor, int, invalid, nul, num, obj, oneOf, opt, participant, Session, SessionId, type Static, str, union } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
 import { checkFits, misfit } from "./lib/question-typed.ts";
@@ -13,17 +13,19 @@ export const Agy = agyPlugin.thing("agy", {
 	input: obj({}),
 });
 
-const Now = obj({ conversation: ConversationKey, subagents: arr(str()) });
+/** `limit`: where AGY shortens the chat, by Tom's settings. It's `size`, all that the model can hold, when they don't say or say more. */
+const NowState = { subagents: arr(str()), context: union([obj({ used: int(), limit: int(), size: int(), provider: str() }), nul()]) };
+const Now = obj({ conversation: ConversationKey, ...NowState });
 /** What AGY is doing in one conversation. A chat with nothing to say has none. */
 export type Now = Static<typeof Now>;
-/** The session's worker serves it to the pages. Nothing of it is stored. */
+/** The session's worker serves it to the pages. The feed itself isn't stored. */
 export const AgyNow = agyPlugin.remote("now", {
-	version: 1,
-	params: { session: SessionId },
+	version: 2,
+	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
-	state: { chats: arr(Now) },
-	ticks: { read: { gives: ["chats"] } },
+	state: NowState,
+	ticks: { read: { gives: ["subagents", "context"] } },
 });
 export const NowRows = agyPlugin.registry<readonly Now[], readonly Now[]>("now-rows", { version: 1 });
 
@@ -60,7 +62,9 @@ export type RefusalReason =
 export const ChatEntry = agyPlugin.entry<{ session: string; folder: string }>("chat");
 /** AGY has a message when one of these names it, and no `RefusedEntry` does. `own`: AGY started this work by itself. */
 export const SentEntry = agyPlugin.entry<{ turn: string; messages: number[]; model: string; effort: string | null; own: boolean }>("sent");
-export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null }>("outcome");
+/** AGY's own last word on how many tokens it holds and how many its model can, and which model and provider that was. */
+export type Holds = { used: number; size: number; model: string; provider: string };
+export const OutcomeEntry = agyPlugin.entry<{ turn: string; state: TurnState; reason: OutcomeReason | null; holds?: Holds }>("outcome");
 /** `about`: the names of the pictures, for `leftOut` and `damaged`. */
 export type Line = { turn: string; reason: LineReason; about?: string[] };
 export const LineEntry = agyPlugin.entry<Line>("line");

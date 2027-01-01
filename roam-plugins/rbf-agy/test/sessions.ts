@@ -315,8 +315,10 @@ export class Session {
 	/** The names of AGY's subagents at work, as the page gets them: a list for each conversation that has any. */
 	now = (who = this.roam.me) =>
 		this.roam.as(who, async (ctx) => {
-			const { chats } = withTicks(await ctx.get(AgyNow, { session: this.id }), "read")!;
-			return (await until(chats, () => true, within("what AGY is doing", ctx))).map(({ subagents }) => [...subagents]);
+			const { conversation } = await this.#main(ctx);
+			const { subagents } = withTicks(await ctx.get(AgyNow, { session: this.id, conversation }), "read")!;
+			const names = await until(subagents, () => true, within("what AGY is doing", ctx));
+			return names.length === 0 ? [] : [[...names]];
 		});
 	counts = (...names: string[]) => eventually(`at work: ${names.join(", ") || "none"}`, this.now, (seen) => JSON.stringify(seen) === JSON.stringify(names.length === 0 ? [] : [names]));
 
