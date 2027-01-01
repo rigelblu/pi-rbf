@@ -87,6 +87,10 @@ The bar under the text box says how many tokens AGY holds, and where AGY shorten
 - **You see Roam's own number,** a guess from the chat's text, before AGY's first answer, and while you've picked another company's model. Also where AGY can't go on: another model has answered, AGY couldn't start or isn't signed in, or its last turn was cut off
 - **After AGY shortened a chat while Roam was closed,** the old number shows until its next step
 
+## 🟠⋯ Write to AGY while it works
+
+AGY gets your message between two of its steps and goes on in the same turn, also while it's quiet, for example because its subagents work. Your message still waits while AGY is in the middle of a step, before AGY has said or done anything in the turn, and while another message of yours waits for after the turn. Pick another company's model meanwhile, and AGY is stopped at once.
+
 ## 🟠⋯ Stop AGY
 Press **Escape** with the cursor in the text box, or press **Stop**. For now, Roam needs the text box to be empty for both: with anything typed, even a space, Escape does nothing and **Send** takes Stop's place.
 

@@ -150,9 +150,19 @@ export class Stored {
 
 	/** Messages in Roam's queue for AGY's running turn that haven't been refused. One for after the turn isn't among them. */
 	async waiting(): Promise<Waiting[]> {
-		const items = await this.roam.asWorker((ctx) => this.#inbox(ctx));
-		return items.flatMap((item) => (item.mode === "steer" && !this.#queued.has(item.id) && item.entry !== undefined && inputAuthor(item.entry) !== undefined ? [asWaiting(item)] : []));
+		return this.#waitingIn(await this.roam.asWorker((ctx) => this.#inbox(ctx)));
 	}
+
+	#waitingIn = (items: readonly InboxItem[]) => items.flatMap((item) => (item.mode === "steer" && !this.#queued.has(item.id) && item.entry !== undefined && inputAuthor(item.entry) !== undefined ? [asWaiting(item)] : []));
+
+	/** Whether an answer may end for a message that waits. Not while one waits for after the turn: Roam takes that one out of its queue too, and AGY would get it now. */
+	async joins(): Promise<boolean> {
+		const items = await this.roam.asWorker((ctx) => this.#inbox(ctx));
+		return !items.some(({ mode }) => mode === "followUp") && this.#waitingIn(items).length > 0;
+	}
+
+	/** Whether a run of Roam's is going. */
+	inRun = async () => (await this.roam.asWorker(async (ctx) => this.roam.harness()?.durable.snapshot(LiveDoc, this.id, ctx)))?.run !== undefined;
 
 	/**
 	 * Stores that AGY gets these messages, and in the same commit moves those in Roam's queue to the chat. Left there, Roam

@@ -21,7 +21,7 @@ const STOP_GRACE_MS = 3_000;
 /** Keep this above STOP_GRACE_MS: a message sent right after Stop waits here for the stop to be confirmed. */
 const ENDING_MS = 4_000;
 const POLL_MS = 50;
-/** How often a step looks whether Tom picked another provider's model. */
+/** How often a step, or a quiet moment, looks whether Tom picked another provider's model. */
 const LOOK_MS = 200;
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -133,7 +133,8 @@ export class Chat {
 		this.#stored.runBegan();
 		this.#provider = request.provider;
 		const running = this.#turn;
-		const goesOn = running?.step !== undefined && request.results.includes(running.step.id) && !running.abort.signal.aborted;
+		const goesOn = running !== undefined && (running.paused || (running.step !== undefined && request.results.includes(running.step.id))) && !running.abort.signal.aborted;
+		if (running !== undefined) running.paused = false;
 		if (goesOn) running.placed = (await this.roam.asWorker((ctx) => this.#stored.past(ctx))).waiting;
 		let turn = goesOn ? running : await this.#begin(request, false);
 		let began = false;
@@ -141,6 +142,10 @@ export class Chat {
 			while (turn.placed.length > 0 && turn.shown.length === 0 && turn.state === undefined && !turn.abort.signal.aborted && request.signal?.aborted !== true) {
 				await this.#handOver(turn, turn.placed, request.signal);
 				await sleep(POLL_MS);
+			}
+			if (await this.#messageWaits(turn, request.signal)) {
+				turn.paused = true;
+				return answer.done();
 			}
 			const shown = await turn.next(request.signal);
 			if (shown === undefined) {
@@ -159,6 +164,23 @@ export class Chat {
 			} else turn = await this.#begin(request, true);
 		}
 		answer.done();
+	}
+
+	/** While AGY shows nothing: whether a message waits that AGY can take now. Stops AGY when Tom picks another provider's model. */
+	async #messageWaits(turn: Turn, signal: AbortSignal | undefined): Promise<boolean> {
+		let failed = false;
+		while (turn.state === undefined && !turn.abort.signal.aborted && (await turn.quiet(LOOK_MS, signal))) {
+			if (await this.#makesRoom(turn)) return false;
+			if (turn.asking || !turn.agy.handOverReady()) continue;
+			// A look that fails must not stop AGY. The next one is 200 ms away, so say it once.
+			const joins = await this.#stored.joins().catch((error: unknown) => {
+				if (!failed) reportError("rbf.agy: looking for a waiting message", error, BACKGROUND_CONTEXT);
+				failed = true;
+				return false;
+			});
+			if (joins) return turn.shown.length === 0 && turn.state === undefined;
+		}
+		return false;
 	}
 
 	/** Waits for the step Roam shows under `call`, and for Tom when AGY needs his yes or his answer. It runs nothing: AGY does. */
@@ -237,10 +259,18 @@ export class Chat {
 	}
 
 	runEnded(stopped: boolean) {
-		if (this.#live) this.#turn!.stop(stopped ? "stop" : "restarted");
+		if (this.#turn?.paused && !stopped) void this.#goesOnAlone(this.#turn);
+		else if (this.#live) this.#turn!.stop(stopped ? "stop" : "restarted");
 		this.#stored.runEnded();
 		this.#othersRun = false;
 		void this.remember();
+	}
+
+	/** Roam starts a new run on the message an answer ended for, in the same commit that ends the old one. None comes when Tom took it back just then: AGY works on, in a run of its own. */
+	async #goesOnAlone(turn: Turn): Promise<void> {
+		if ((await this.#stored.inRun().catch(() => false)) || !turn.paused) return;
+		// AGY may have ended meanwhile, with its last words not shown yet.
+		if (turn.state === undefined || turn.shown.some((each) => !("over" in each))) await this.#stored.wake().catch(() => turn.stop("restarted"));
 	}
 
 	/** Stops AGY once Tom picked another provider's model, or when the plugin can't find out: it must not start beside AGY. */
@@ -264,6 +294,8 @@ export class Chat {
 			if (left) await this.#leave();
 			if (!left && (await isAgy())) return true;
 			this.#othersRun = true;
+			// AGY's turn goes on no further. Left paused, each end of the other model's run would start the next one.
+			if (this.#turn !== undefined) this.#turn.paused = false;
 			this.#forget();
 			return !(await this.#closesCut());
 		} catch (error) {
