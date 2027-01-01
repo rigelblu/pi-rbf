@@ -6,6 +6,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.39.1 (2026-12-31)
+## 🟠⋯ Fixed for End Users
+- 2026-12-31 - fix | have AGY and Codex found on anyone's Mac: their places were written out with one person's home folder. AGY is now looked for at `~/.local/bin/agy`, and Codex on `PATH` and then at `~/.local/bin/codex`. With `HOME` set to another folder, they're looked for there. When one is missing, the message says where we looked. To get it, install AGY in Pi Roam, AGY in Pi and `rbf-codex` again by their READMEs (#pi-122)
+
+---
+
 # 🔵⋯ v0.39.0 (2026-12-31)
 ## 🟠⋯ Added for End Users
 - 2026-12-31 - feat | use AGY's Claude models, in Pi and in Pi Roam: Claude Opus 5.5 and Claude Sonnet 5.5 stand in the model list next to AGY's Gemini models, at low, medium and high. They count toward your AGY plan, apart from its Gemini models. In Pi Roam, a model that runs through AGY has `(AGY)` or `(Antigravity (harness))` behind its name. A Roam that has no model yet now suggests AGY's Claude Opus 5.5. GPT-OSS stays out (#pi-115)
