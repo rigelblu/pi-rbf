@@ -18,7 +18,7 @@ import { SHORT, StandIn } from "./standin/contract.ts";
 export { context };
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = dirname(HERE);
-export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
+export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "pictures.tsx", "picture-rules.ts", "small-picture.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type EngineName = "chrome" | "webkit";
@@ -53,7 +53,7 @@ export function swap(text: string, from: string, to: string): string {
 export type World = Awaited<ReturnType<typeof startWorld>>;
 
 /** A Pi Roam with `plugins` (their folders), a project with skills, and Alex, who may do everything there. */
-export async function startWorld({ plugins, sharedRoot, slowSkills = false }: { plugins: readonly string[]; sharedRoot?: string; slowSkills?: boolean }) {
+export async function startWorld({ plugins, sharedRoot, slowSkills = false, model = true }: { plugins: readonly string[]; model?: boolean; sharedRoot?: string; slowSkills?: boolean }) {
 	const folder = join(await realpath(await mkdtemp(join(await realpath(homedir()), "shop-"))), "shop");
 	const addSkill = async (name: string, says: string, body = "Do it.") => {
 		await mkdir(join(folder, ".agents", "skills", name), { recursive: true });
@@ -76,7 +76,7 @@ export async function startWorld({ plugins, sharedRoot, slowSkills = false }: { 
 			if (opens?.kind === "app" && opens.app === "pi.coding.app") break;
 			await pause(50);
 		}
-		const { thing: provider } = await makeThing(await ctx.get(Things, {}), StandIn, { workspace: pi, name: "Stand-in", input: {}, by }, ctx);
+		const provider = model ? (await makeThing(await ctx.get(Things, {}), StandIn, { workspace: pi, name: "Stand-in", input: {}, by }, ctx)).thing : ("" as never);
 		const project = await store.makeWorkspace({ kind: Project.name, workspace: pi, name: "Shop", input: { folder }, by }, ctx);
 		return { device, provider, project };
 	}, context);
@@ -166,7 +166,7 @@ async function startChrome(): Promise<Raw> {
 			addEventListener("unhandledrejection", (e) => window.testErrors.push(say(e.reason)));
 		})()`,
 	});
-	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, ArrowDown: 40, ArrowUp: 38, Tab: 9, u: 85, z: 90 };
+	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowRight: 39, ArrowDown: 40, ArrowUp: 38, Tab: 9, u: 85, z: 90 };
 	return {
 		name: "chrome",
 		open: (url) => browser.open(url),
@@ -175,7 +175,7 @@ async function startChrome(): Promise<Raw> {
 		key: async (name, { option, shift, command } = {}) => {
 			const modifiers = (option ? 1 : 0) | (command ? 4 : 0) | (shift ? 8 : 0);
 			const text = name === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {};
-			const commands = command && name === "z" ? { commands: ["undo"] } : {};
+			const commands = command && name === "z" ? { commands: [shift ? "redo" : "undo"] } : {};
 			const key = { key: name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
 			await browser.call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", ...key, ...text, ...commands });
 			await browser.call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
@@ -192,7 +192,7 @@ async function startChrome(): Promise<Raw> {
 		},
 		// Chrome's own picker can't be answered here, so the page gets the file as if it had. Apple's engine has the real one.
 		giveFiles: async (paths) => {
-			const files = await Promise.all(paths.map(async (path) => ({ name: basename(path), text: await readFile(path, "utf8") })));
+			const files = await Promise.all(paths.map(async (path) => ({ name: basename(path), bytes: [...(await readFile(path))] })));
 			await browser.evaluate(`(() => {
 				window.testPicks = 0;
 				HTMLInputElement.prototype.click = function () {
@@ -201,7 +201,7 @@ async function startChrome(): Promise<Raw> {
 					const files = ${JSON.stringify(files)};
 					if (files.length === 0) return;
 					const data = new DataTransfer();
-					for (const { name, text } of files) data.items.add(new File([text], name, { type: "text/plain" }));
+					for (const { name, bytes } of files) data.items.add(new File([new Uint8Array(bytes)], name, { type: name.endsWith(".png") ? "image/png" : "text/plain" }));
 					// Later, as a person picks.
 					setTimeout(() => {
 						this.files = data.files;
@@ -237,7 +237,7 @@ async function startWebKit(): Promise<Raw> {
 			waiting.set(id, { resolve, reject });
 			proc.stdin!.write(`${JSON.stringify({ id, op, ...args })}\n`);
 		});
-	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], Tab: ["\t", 48], u: ["u", 32], z: ["z", 6] };
+	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], Delete: ["\uf728", 117], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], Tab: ["\t", 48], u: ["u", 32], z: ["z", 6] };
 	const evaluate = async <T>(code: string): Promise<T> => {
 		const raw = await send<string | undefined>("eval", { code });
 		return raw === undefined || raw === null ? (undefined as T) : (JSON.parse(raw) as T);
@@ -250,7 +250,9 @@ async function startWebKit(): Promise<Raw> {
 		letter: async (letter) => void (await send("key", { text: letter })),
 		key: async (name, mods = {}) => {
 			// The hidden window has no Edit menu, which is where ⌘Z lives on a Mac.
-			if (name === "z" && mods.command) return void (await evaluate(`document.execCommand("undo")`));
+			if (name === "z" && mods.command) {
+				return void (await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", metaKey: true, shiftKey: ${mods.shift === true}, bubbles: true, cancelable: true, composed: true }))`));
+			}
 			await send("key", { text: keys[name]![0], ignoring: keys[name]![0], code: keys[name]![1], ...mods });
 		},
 		click: async (x, y) => void (await send("click", { x, y })),

@@ -5,9 +5,10 @@ title: rbf-agent-prompt-box, your own agent prompt box in Pi Roam
 # 🔵⋯ Your agent prompt box in Pi Roam
 You write to your agents in a box that's one line tall until you write more. Everything Roam's own box does still works: this plugin adds parts around it and restyles it, and copies none of it.
 - **`/` anywhere in a message** lists your skills. ↵ picks one, and it reads as a blue word in your sentence
+- **Pictures you attach** stand above your words, each with a number. "Image 1" stands in your sentence, right where you pasted it, and in the sent message too
 - **While an agent works,** the words under the box say what each key does: ↵ sends at its next step, ⌥↵ when it's done
 - **Stop an agent** with Escape, wherever your cursor is in its chat, or with *Stop*, which stays beside *Send* while you write. What you wrote stays
-- **The +** adds a file, and so does ⌘U. *Feature*, *Machine* and *Folder* are there, and say "Coming soon"
+- **The +** adds a file, and so does ⌘U. *Feature* is there, and says "Coming soon"
 - **`/compact`** is listed at the start of a message, as in Roam
 
 ## 🟠⋯ Install
@@ -15,7 +16,7 @@ You write to your agents in a box that's one line tall until you write more. Eve
    ```bash
    bash roam-plugins/rbf-agent-prompt-box/install.sh
    ```
-   It copies 9 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
+   It copies 12 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
 2. In Pi Roam: Settings → **Plugins** → **Apply**
 3. Open any chat. The box is one line tall, and says "/ for skills, @ to mention"
 
@@ -23,6 +24,7 @@ You write to your agents in a box that's one line tall until you write more. Eve
 - **A chat's folder or machine** changes with the computer icon under the box, or with "Change location…" in ⌘K
 - **A message that ends in one word after a `/`,** like "put it in /etc" or "look in /tmp": when any skill matches that word, ↵ picks the skill, and sends nothing. With many skills, most single words match one. Press Escape first, or write `/etc/`, or send with ⌥↵
 - **Escape does its other jobs first:** it closes an open list, a menu, a picture or a button's tooltip, and the next one stops the agent. On a question card it leaves the field you're in, and keeps what you wrote there. In a terminal, a page or a field outside the chat, it does what it did before. You can change the key in Roam's own keys editor: it's called "Stop the agent"
+- **An agent gets the first 4 pictures of a message:** PNG, JPEG, GIF or WebP, up to 20 MB each. Any other stays a name, and from the fifth on a line under the pictures says so. On the start screen, a picture is gone after a reload, as in Roam alone
 - **Prompt templates** aren't listed under `/`. One you type by hand still works
 - **Deleting into a skill** turns `/check-prices` into `@check-prices`, and so does copying it from a sent message. Roam writes that `@` itself
 - **Quoting an answer** is still Roam's own way
@@ -60,7 +62,8 @@ Scenario 10 checks each of these:
 - The first part of `[data-composer-field]` holds the words, and its last `div` holds the buttons
 - Roam gives up on Enter while the words carry `data-popup-open`. `enter.ts` lifts that mark for one key press when the list has nothing to pick
 - The words name the open list in `aria-controls`
-- `data-attach-drop` is around a whole chat, its messages and its box. `stop.tsx` needs it to tell this chat's fields from others
+- `data-attach-drop` is around a whole chat, its messages and its box. `stop.tsx` and `pictures.tsx` need it to tell this chat from others
+- For the pictures: `data-row-key` is `e:` and the entry's number, `data-chip-id`, `data-chip-kind`, `data-upload`, `data-mention-unavailable`, `data-file-chip`, and files he attached land in `…/Pi/uploads/<chat>/`. When one changes, names show again
 - Roam has two entries of its own under `/`: `pi.prompt.templates` and `pi.transcript.commands`. Ours takes their place, so the page's console reports exactly two conflicts, which nobody sees in Roam itself. They're no fault: `chord page: composer part pi.prompt.templates triggers on "/" as rbf.agent-prompt-box.skills does, otherwise`, and the same for `pi.transcript.commands`
 
 ## 🟠⋯ Work on the plugin
@@ -74,7 +77,8 @@ Each scenario runs in Chrome's engine and in Apple's, which Roam's Mac app uses.
 - `web.tsx` — the +, the two keys, the line under the box, `/compact`, and where a list stands
 - `enter.ts` — what Enter does while the `/` list is open
 - `stop.tsx` — Escape and *Stop*. The stop itself is Roam's own
+- `pictures.tsx` — the pictures above the words and in sent messages. `picture-rules.ts` says which ones an agent gets, and their numbers. `small-picture.ts` draws them small
 - `working.ts` — whether the agent works
-- `icons.tsx` — the + and its menu's icons, from Hugeicons (MIT, `LICENSE-hugeicons.md`)
+- `icons.tsx` — the + and its menu's icons, the × and the two in your words, from Hugeicons (MIT, `LICENSE-hugeicons.md`)
 - `plugin.ts` — every word you read
 - `web.module.css` — the look. Its values come from the design language, and `9 look` compares each with that file on rb-drive

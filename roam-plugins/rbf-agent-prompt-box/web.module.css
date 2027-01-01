@@ -2,6 +2,8 @@
 :global([data-composer]),
 :global([data-suggestions]),
 :global([data-mention-type="pi.prompt.skill"]),
+:global([data-mention-type="pi.files.file"]),
+.sent,
 .menu {
 	--rbf-page-float: light-dark(#ffffff, #333333);
 	--rbf-line-box: light-dark(#dbdbdb, #ffffff29);
@@ -32,7 +34,7 @@
 
 /* The box. Roam stacks his words over a row of buttons. Here they share one row, with the buttons at its bottom. */
 :global([data-composer-field][data-composer-field]) {
-	flex-direction: row;
+	flex-flow: row wrap;
 	align-items: flex-end;
 	gap: 4px;
 	padding: 6px 8px;
@@ -428,4 +430,201 @@
 :global([data-chip-id][data-selected] [data-mention-type="pi.prompt.skill"][data-mention-type]) {
 	border-radius: 3px;
 	background: color-mix(in srgb, var(--rbf-text-link) 18%, transparent);
+}
+
+/* The pictures he attached: in a row of their own, above his words in the box, and in a sent message. */
+.pictures {
+	display: flex;
+	flex: 0 0 100%;
+	order: -3;
+	box-sizing: border-box;
+	gap: 8px;
+	min-inline-size: 0;
+	padding: 4px 2px 2px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.pictures[hidden] {
+	display: none;
+}
+
+.limit {
+	flex: 0 0 100%;
+	order: -2;
+	padding-inline: 2px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+
+.sent {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-block: 2px 8px;
+}
+
+.sent:not(:has(.picture)) {
+	display: none;
+}
+
+.picture {
+	position: relative;
+	flex: none;
+	inline-size: 160px;
+	block-size: 90px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-fill-soft);
+	overflow: hidden;
+}
+
+button.picture {
+	cursor: pointer;
+}
+
+.picture > img {
+	display: block;
+	inline-size: 100%;
+	block-size: 100%;
+	-webkit-user-drag: none;
+}
+
+.picture[data-paler] > img {
+	opacity: 0.6;
+}
+
+/* Its line, over the picture, and the ring. */
+.picture::after {
+	position: absolute;
+	inset: 0;
+	border-radius: var(--rbf-round-part);
+	box-shadow: inset 0 0 0 1px var(--rbf-line-box);
+	content: "";
+	pointer-events: none;
+}
+
+.picture[data-ringed]::after,
+button.picture:focus-visible::after {
+	box-shadow: inset 0 0 0 2px var(--rbf-text-link);
+}
+
+button.picture:focus-visible {
+	outline: none;
+}
+
+/* Its number, as in his words, and the file's name while he points at it or has the keys on it. */
+.caption {
+	position: absolute;
+	inset: auto auto 4px 4px;
+	display: flex;
+	box-sizing: border-box;
+	max-inline-size: calc(100% - 8px);
+	padding: 0 6px;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-note);
+	pointer-events: none;
+}
+
+.name {
+	display: none;
+	min-inline-size: 0;
+	padding-inline-start: 6px;
+	color: var(--rbf-text-soft);
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.remove {
+	position: absolute;
+	inset: 6px 6px auto auto;
+	display: grid;
+	place-items: center;
+	inline-size: 20px;
+	block-size: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-box);
+	color: var(--rbf-text-main);
+	cursor: pointer;
+	opacity: 0;
+}
+
+.remove > svg {
+	inline-size: 14px;
+	block-size: 14px;
+}
+
+.picture:is(:hover, :focus-visible, :has(:focus-visible)) .remove {
+	opacity: 1;
+}
+
+.picture:is(:hover, :focus-visible, :has(:focus-visible)) .name {
+	display: block;
+}
+
+@media (hover: none) {
+	.remove {
+		opacity: 1;
+	}
+}
+
+/* Any other file he attached is an icon and its name, in the box and sent. Roam writes "Upload" before it, and its size after. */
+:global([data-chip-kind="upload"][data-chip-kind]),
+:global([data-mention-type="pi.files.file"][data-mention-type]:has([data-file-chip="place"])) {
+	padding-inline: 4px 6px;
+	border: 0;
+	border-radius: 6px;
+	background: light-dark(#0000000f, #ffffff17);
+	box-shadow: none;
+}
+
+:global([data-chip-kind="upload"] > :nth-child(2)),
+:global([data-chip-kind="upload"] > :nth-child(3)),
+:global([data-chip-kind="upload"] [data-upload-size]),
+:global([data-mention-type="pi.files.file"]:has([data-file-chip="place"]) > :nth-child(2)),
+:global([data-mention-type="pi.files.file"]:has([data-file-chip="place"]) > :nth-child(3)) {
+	display: none;
+}
+
+/* A picture that stands in the row reads as its number, right where he pasted it. pictures.tsx writes the number on Roam's pill. */
+:global([data-rbf-nth][data-chip-kind] > :not(:first-child, [data-file-chip="path"], [data-file-chip="said"])) {
+	display: none;
+}
+
+:global([data-rbf-nth][data-chip-kind]::after) {
+	content: "Image " attr(data-rbf-nth);
+	/* As Roam's own label in a pill, or the line grows. */
+	font: var(--semantic-typography-ui-secondary);
+}
+
+:global([data-rbf-ringed] [data-chip-kind][data-chip-kind]) {
+	box-shadow: inset 0 0 0 2px light-dark(#2a6581, #78b5d4);
+}
+
+/* Their icons, from Hugeicons (LICENSE-hugeicons.md): File02, and Image02 for a picture. Roam's own has an upload arrow. The drawings come from icons.tsx: Roam's
+   plugin build takes any url() in a style sheet for a file of the plugin, and fails. */
+:global([data-chip-kind="upload"] > :first-child > svg),
+:global([data-mention-type="pi.files.file"]:has([data-file-chip="place"]) > :first-child > svg) {
+	display: none;
+}
+
+:global([data-chip-kind="upload"] > :first-child::before),
+:global([data-mention-type="pi.files.file"]:has([data-file-chip="place"]) > :first-child::before) {
+	display: block;
+	inline-size: 16px;
+	block-size: 16px;
+	background: currentColor;
+	mask: var(--rbf-icon, var(--rbf-icon-file)) center / contain no-repeat;
+	content: "";
+}
+
+:global([data-rbf-nth][data-chip-kind]) {
+	--rbf-icon: var(--rbf-icon-image);
 }

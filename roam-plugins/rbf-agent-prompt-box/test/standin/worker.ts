@@ -30,7 +30,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
  * - SLOW3 — works for 3 seconds before it answers
  * - TALK3 — writes a few words every 50 ms, for 3 seconds
  * - HELPER — starts a helper named "price-helper"
- * It answers `msg=` and what it got, with the text of any skill.
+ * It answers `msg=` and what it got, with the text of any skill. Before that, how wide each PNG is that it got.
  */
 function createStandIn(): Provider {
 	return {
@@ -38,7 +38,9 @@ function createStandIn(): Provider {
 		streamSimple: (model, context, options) => {
 			const stream = createAssistantMessageEventStream();
 			const last = context.messages.at(-1);
-			const text = textOf(context.messages.filter((message) => message.role === "user").at(-1)?.content);
+			const asked = context.messages.filter((message) => message.role === "user").at(-1)?.content;
+			const text = textOf(asked);
+			const pictures = (Array.isArray(asked) ? asked : []).flatMap((part) => (part.type === "image" ? [Buffer.from(part.data, "base64").readUInt32BE(16)] : []));
 			const usage = { input: 1000, output: 10, cacheRead: 500, cacheWrite: 0, totalTokens: 1510, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 			const partial: AssistantMessage = { role: "assistant", content: [{ type: "text", text: "" }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: Date.now() };
 			let said = "";
@@ -71,7 +73,7 @@ function createStandIn(): Provider {
 					}
 					if (how === "TALK") say("a few more words ");
 				}
-				say(`msg=${text}`);
+				say(`${pictures.length === 0 ? "" : `pictures=[${pictures.join(",")}] `}msg=${text}`);
 				stream.push({ type: "text_end", contentIndex: 0, content: said, partial });
 				stream.push({ type: "done", reason: "stop", message: partial });
 			};

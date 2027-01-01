@@ -7,8 +7,6 @@ export const messages = promptBoxPlugin.messages({
 		plus: "Add to message or chat",
 		upload: "Upload a file",
 		feature: "Feature",
-		machine: "Machine",
-		folder: "Folder",
 		soon: "Coming soon",
 		commands: "Commands",
 		compactHint: "Shorten a long chat",
@@ -16,6 +14,9 @@ export const messages = promptBoxPlugin.messages({
 		followUpKey: "⌥↵ when it's done",
 		stop: "Stop",
 		stopAgent: "Stop the agent",
+		takeOut: (nth: number, name: string) => `Take out image ${nth}, ${name}`,
+		openPicture: (nth: number, name: string) => `Open image ${nth}, ${name}`,
+		firstPictures: "Your agent gets the first 4 pictures.",
 	},
 });
 
