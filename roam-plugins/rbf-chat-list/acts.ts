@@ -1,12 +1,13 @@
 // What he does to a chat: in our table through `ChatFacts`, in Roam with his own rights.
 import { type Context, type Ctx, type Host, MyMarks, PI_WORKSPACE, type PiRoamPrincipal, type SessionId, ThingsList, until, withTicks, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { AgentKind, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { useAction, useHost, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { slotOf, useAction, useHost, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMemo, useRef, useState } from "react";
-import { type Chats, useLost } from "./chats.ts";
+import { type Chats, Made, useLost, useMyself } from "./chats.ts";
 import type { Was } from "./contract.ts";
+import { unsentWords } from "./drafts.ts";
 import { messages, NEW_CHAT } from "./plugin.ts";
-import { type Change, type Chat, EMPTY_REUSE_MS, inside, isEmpty, unreadSinceOf } from "./rules.ts";
+import { type Change, type Chat, EMPTY_REUSE_MS, inside, isUnsent, unreadSinceOf } from "./rules.ts";
 
 /** What went wrong, and the chat it stands under ("": on top of the list). */
 export type Refusal = { readonly session: string; readonly text: string };
@@ -34,6 +35,8 @@ type Root = Ctx<PiRoamPrincipal>;
 /** A chat's threads before the chat itself, so none is ever left without it. */
 const threadsFirst = (chat: Chat): readonly Chat[] => [...chat.threads.flatMap(threadsFirst), chat];
 
+/** More than he leaves empty in the 12 hours one can be opened again. */
+const MADE_MAX = 30;
 const UNDOABLE: ReadonlySet<Change["kind"]> = new Set(["status", "sleep", "pin", "unpin"]);
 
 export function useActs(chats: Chats): Acts {
@@ -45,9 +48,10 @@ export function useActs(chats: Chats): Acts {
 	const { run, pending } = useAction(chats.held);
 	const [refusal, setRefusal] = useState<Refusal>();
 	const undoable = useRef<{ readonly session: string; readonly was: readonly Was[] }[]>([]);
+	const person = useMyself();
 	// `change` and the others stay the same functions while the chats change, so what depends on them doesn't run again. They read what's there when they run.
-	const now = useRef({ chats, lost, t });
-	now.current = { chats, lost, t };
+	const now = useRef({ chats, lost, t, person });
+	now.current = { chats, lost, t, person };
 
 	const acts = useMemo(() => {
 		/** Runs one act for `session`. Offline, Roam would hold the call back and say nothing. */
@@ -183,9 +187,11 @@ export function useActs(chats: Chats): Acts {
 				})(ctx),
 			make: async (under: string) => {
 				const { rows, facts: known } = now.current.chats;
+				const words = unsentWords(now.current.person);
+				const made = slotOf(host, Made);
 				for (const row of rows.values()) {
 					const fact = known.get(row.session);
-					if (fact?.parent === under && row.archivedAt === 0 && Date.now() - row.madeAt < EMPTY_REUSE_MS && isEmpty(row, known, NEW_CHAT)) return row.session;
+					if (made.read().includes(row.session) && fact?.parent === under && fact.madeEmpty && row.archivedAt === 0 && Date.now() - row.madeAt < EMPTY_REUSE_MS && !words.has(row.session) && isUnsent(row, known, NEW_CHAT)) return row.session;
 				}
 				const done = await attempt(
 					under,
@@ -203,6 +209,7 @@ export function useActs(chats: Chats): Acts {
 					undefined,
 					true,
 				);
+				if (done !== undefined) made.set([done.value, ...made.read()].slice(0, MADE_MAX));
 				return done?.value;
 			},
 		};

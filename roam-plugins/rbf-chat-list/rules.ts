@@ -96,12 +96,12 @@ export type Chat = {
 	readonly threads: readonly Chat[];
 };
 
-export type GroupId = "pinned" | "new" | "doing" | "snoozed" | "next" | "closed" | "archived";
-export const GROUPS: readonly GroupId[] = ["pinned", "new", "doing", "snoozed", "next", "closed", "archived"];
+export type GroupId = "draft" | "pinned" | "new" | "doing" | "snoozed" | "next" | "closed" | "archived";
+export const GROUPS: readonly GroupId[] = ["draft", "pinned", "new", "doing", "snoozed", "next", "closed", "archived"];
 export type Groups = Readonly<Record<GroupId, readonly Chat[]>>;
 
-/** A chat with no message yet, and nothing else that says he wants it in his list. `emptyName`: the name New gives a chat. */
-function isUnsent(row: Row, facts: Facts, emptyName: string): boolean {
+/** A new chat with no message yet, and nothing else that makes it a chat like any other. `emptyName`: the name New gives a chat. */
+export function isUnsent(row: Row, facts: Facts, emptyName: string): boolean {
 	const fact = factOf(facts, row.session);
 	if (row.ran || row.answeredAt > 0 || row.name !== emptyName) return false;
 	if (fact.status !== "new" || fact.pin > 0) return false;
@@ -109,21 +109,16 @@ function isUnsent(row: Row, facts: Facts, emptyName: string): boolean {
 	return true;
 }
 
-/** A new chat nobody did anything in yet. */
-export const isEmpty = (row: Row, facts: Facts, emptyName: string): boolean => factOf(facts, row.session).madeEmpty && isUnsent(row, facts, emptyName);
+/** Every chat that isn't a draft, or an empty one he left. Nothing closes those, wakes them or puts them in line. */
+export const started = (rows: readonly Row[], facts: Facts, emptyName: string): readonly Row[] => rows.filter((row) => !isUnsent(row, facts, emptyName));
 
-/** How long a new chat waits for what our table says about it. Roam has the chat a moment before. */
-export const NO_FACT_YET_MS = 10_000;
-
-/** When a new chat our table doesn't know yet shows all the same. 0: it doesn't wait. */
-export function waitsUntil(row: Row, facts: Facts, emptyName: string, now: number): number {
-	const until = row.madeAt + NO_FACT_YET_MS;
-	return until > now && !facts.has(row.session) && isUnsent(row, facts, emptyName) ? until : 0;
+/** The new chats he's in, left `words` in, or opened something else in, like a terminal. Newest first, each named by its words. */
+export function draftsOf(rows: readonly Row[], facts: Facts, open: string, words: ReadonlyMap<string, string>, emptyName: string): readonly Chat[] {
+	return rows
+		.filter((row) => (row.session === open || words.has(row.session) || facts.get(row.session)?.madeEmpty === false) && isUnsent(row, facts, emptyName))
+		.map((row) => ({ row: { ...row, name: words.get(row.session) ?? "" }, fact: factOf(facts, row.session), threads: [] }))
+		.sort((a, b) => b.row.madeAt - a.row.madeAt || byId(a, b));
 }
-
-/** Every chat but the empty ones. `unsent`: the new chat he's in, which counts as empty until its first message. What he has written so far shows it only once he leaves. */
-export const shown = (rows: readonly Row[], facts: Facts, unsent: string, emptyName: string): readonly Row[] =>
-	rows.filter((row) => !(row.session === unsent ? isUnsent : isEmpty)(row, facts, emptyName));
 
 /** Every chat under its parent, oldest thread on top. A loop in the parents is cut, so no chat is ever missing. */
 export function tree(rows: readonly Row[], facts: Facts): readonly Chat[] {
@@ -157,7 +152,7 @@ const byId = (a: Chat, b: Chat): number => (a.row.session < b.row.session ? -1 :
 /** A chat and every chat under it, as they stand in the list. */
 export const inside = (chat: Chat): readonly Chat[] => [chat, ...chat.threads.flatMap(inside)];
 
-export function groupOf(top: Chat): GroupId {
+export function groupOf(top: Chat): Exclude<GroupId, "draft"> {
 	if (top.row.archivedAt > 0) return "archived";
 	if (top.fact.pin > 0) return "pinned";
 	if (inside(top).some(({ fact }) => fact.status === "doing")) return "doing";
@@ -170,7 +165,7 @@ const nextRank = ({ fact }: Chat): number => ["next", "upcoming", "future"].inde
 /** One with a time, then one that waits for a chat, then a parked one. */
 const sleepRank = ({ fact }: Chat): number => (fact.wakeAt > 0 ? 0 : fact.wakeAfter !== "" ? 1 : 2);
 
-const ORDER: Readonly<Record<GroupId, (a: Chat, b: Chat) => number>> = {
+const ORDER: Readonly<Record<Exclude<GroupId, "draft">, (a: Chat, b: Chat) => number>> = {
 	pinned: (a, b) => a.fact.pin - b.fact.pin,
 	new: (a, b) => b.row.madeAt - a.row.madeAt,
 	doing: (a, b) => placed(b) - placed(a),
@@ -181,11 +176,11 @@ const ORDER: Readonly<Record<GroupId, (a: Chat, b: Chat) => number>> = {
 };
 
 /** The chats on top of each group, in order. */
-export function groupsOf(tops: readonly Chat[]): Groups {
-	const groups: Record<GroupId, Chat[]> = { pinned: [], new: [], doing: [], snoozed: [], next: [], closed: [], archived: [] };
+export function groupsOf(tops: readonly Chat[], drafts: readonly Chat[] = []): Groups {
+	const groups: Record<Exclude<GroupId, "draft">, Chat[]> = { pinned: [], new: [], doing: [], snoozed: [], next: [], closed: [], archived: [] };
 	for (const top of tops) groups[groupOf(top)].push(top);
-	for (const id of GROUPS) groups[id].sort((a, b) => ORDER[id](a, b) || byId(a, b));
-	return groups;
+	for (const [id, chats] of Object.entries(groups)) chats.sort((a, b) => ORDER[id as keyof typeof ORDER](a, b) || byId(a, b));
+	return { ...groups, draft: drafts };
 }
 
 /** The thread in Doing that keeps `top` there, though its own status says otherwise. */
@@ -536,6 +531,6 @@ export function settled(rows: readonly Row[], facts: Facts, before: ReadonlyMap<
 	for (const row of rows) change(row.session, (fact) => saw(fact, before.get(row.session), row, now));
 	const { wake: woken, nextAt } = due(rows, after, now);
 	for (const session of woken) change(session, (fact) => wake(fact, now));
-	for (const session of quiet(shown(rows, after, "", emptyName), after, now, startedAt, quietMs)) change(session, (fact) => close(fact, "quiet", now));
+	for (const session of quiet(started(rows, after, emptyName), after, now, startedAt, quietMs)) change(session, (fact) => close(fact, "quiet", now));
 	return { changed: [...after.values()].filter((fact) => fact !== facts.get(fact.session)), nextAt };
 }

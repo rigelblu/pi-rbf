@@ -53,6 +53,11 @@ export function ChatMenu({ item, page, setPage, close, does, zone, canArchive }:
 			{words}
 		</Menu.Item>
 	);
+	const remove = (
+		<Menu.Item className={`${styles.item} ${styles.delete}`} data-rbf-item="delete" icon={<DeleteIcon />} onClick={then(does.remove)}>
+			{t("delete")}
+		</Menu.Item>
+	);
 	const archive = (
 		<Menu.Item className={styles.item} data-rbf-item="archive" disabled={!canArchive} icon={<ArchiveIcon />} {...to("archive")}>
 			{t("archive")}
@@ -62,6 +67,7 @@ export function ChatMenu({ item, page, setPage, close, does, zone, canArchive }:
 	switch (page) {
 		case "chat":
 			if (item.group === "archived") return row("bring-back", <BringBackIcon />, t("bringBack"), does.bringBack);
+			if (item.group === "draft") return remove;
 			return (
 				<>
 					{item.group === "pinned" && item.depth === 0 ? row("unpin", <UnpinIcon />, t("unpin"), () => does.pin(false)) : row("pin", <PinIcon />, t("pin"), () => does.pin(true))}
@@ -74,9 +80,7 @@ export function ChatMenu({ item, page, setPage, close, does, zone, canArchive }:
 					{row("share", <ShareIcon />, t("share"), does.share)}
 					{row("move", <MoveIcon />, t("move"), does.move)}
 					{gap}
-					<Menu.Item className={`${styles.item} ${styles.delete}`} data-rbf-item="delete" icon={<DeleteIcon />} onClick={then(does.remove)}>
-						{t("delete")}
-					</Menu.Item>
+					{remove}
 				</>
 			);
 		case "status":

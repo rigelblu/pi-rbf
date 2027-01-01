@@ -16,7 +16,7 @@ ROOT="$HOME/.config/pi/plugins"
 DEST="$ROOT/rbf-chat-list"
 BACKUPS="$HOME/.config/pi/plugins-backup"
 BACKUP=""
-FILES=(plugin.json plugin.ts rules.ts items.ts words.ts roam.ts contract.ts store.ts server.ts worker.ts chats.ts acts.ts icons.tsx menus.tsx tips.tsx top.tsx list.tsx web.tsx web.module.css LICENSE-hugeicons.md)
+FILES=(plugin.json plugin.ts rules.ts items.ts words.ts roam.ts contract.ts store.ts server.ts worker.ts drafts.ts chats.ts acts.ts icons.tsx menus.tsx tips.tsx top.tsx list.tsx web.tsx web.module.css LICENSE-hugeicons.md)
 
 STAGE=""
 TMP_FILE=""

@@ -21,6 +21,7 @@ export const messages = chatList.messages({
 		inbox: "Inbox",
 		inboxWait: (wait: number, ask: number) => (ask > 0 ? `Inbox: ${wait} wait, ${ask} ask` : `Inbox: ${wait} wait`),
 		newChat: NEW_CHAT,
+		draft: "Draft",
 		newThread: "New chat under this one",
 		settings: "Settings",
 		home: "Home",
@@ -71,6 +72,8 @@ export const messages = chatList.messages({
 		cancel: "Cancel",
 		archiveAsks: (threads: number) => `Archive this chat${threads > 0 ? ` and its ${threads === 1 ? "thread" : `${threads} threads`}` : ""}? What runs in ${threads > 0 ? "their" : "its"} terminals stops.`,
 		deleteTitle: (name: string) => `Delete ${name}?`,
+		deleteDraft: "Delete this draft?",
+		deleteDraftText: "What you wrote is gone for good.",
 		deleteText: "This chat and everything in it is gone for good.",
 
 		asks: "asks you something",

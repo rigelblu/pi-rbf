@@ -86,7 +86,7 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 	const focusRow = (id: string) => requestAnimationFrame(() => tree.current?.querySelector<HTMLElement>(`[data-rbf-stop="${id}"]`)?.focus());
 
 	// Opening a chat that is in the list, by any way, shows it there: unfolded, and in view.
-	const openChat = chats.chats.has(chats.open) ? chats.open : "";
+	const openChat = chats.chats.has(chats.open) || chats.groups.draft.some(({ row }) => row.session === chats.open) ? chats.open : "";
 	useEffect(() => {
 		if (openChat === "") return;
 		const { chats, folds } = now.current;
@@ -115,7 +115,7 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 		const rows = now.current.items.filter((item): item is ChatItem => item.kind === "chat");
 		const at = rows.findIndex(({ id }) => id === session);
 		const under = new Set(now.current.chats.chats.get(session) === undefined ? [] : allUnder(now.current.chats, session));
-		const others = [...rows.slice(0, Math.max(at, 0)).reverse(), ...rows.slice(at + 1)].filter(({ id, group }) => !under.has(id) && group !== "archived");
+		const others = [...rows.slice(0, Math.max(at, 0)).reverse(), ...rows.slice(at + 1)].filter(({ id, group }) => !under.has(id) && group !== "archived" && group !== "draft");
 		return others[0]?.id;
 	};
 	/** Takes him out of `going`, which are about to go. What it answers brings him back, if his chat isn't one that `went`. */
@@ -181,6 +181,7 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 		if (session === undefined) return;
 		if (picking !== "") {
 			event.preventDefault();
+			if (!chats.chats.has(session)) return;
 			if (session !== picking) void change(picking, { kind: "sleep", sleep: { until: "chat", after: session } });
 			return setPicking("");
 		}
@@ -270,7 +271,7 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 		const workspace = session as WorkspaceId;
 		const parent = chats.parents.get(session) ?? model.root;
 		const address = new URL(hrefOf(session), location.origin).href;
-		dragMentions(event.dataTransfer, { from: workspace, mentions: [{ kind: "mention", type: SessionMention.name, subject: { session: session as SessionId }, label: item.name }] }, address);
+		dragMentions(event.dataTransfer, { from: workspace, mentions: [{ kind: "mention", type: SessionMention.name, subject: { session: session as SessionId }, label: item.name || t("draft") }] }, address);
 		event.dataTransfer.setData("text/uri-list", address);
 		event.dataTransfer.setData(DRAG, parent);
 		event.dataTransfer.effectAllowed = "copyMove";
@@ -318,25 +319,54 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 	const cardOf = (session: string): Card | undefined => {
 		const row = chats.rows.get(session);
 		if (row === undefined || renaming === session) return undefined;
+		const draft = chats.groups.draft.find(({ row }) => row.session === session);
+		if (draft !== undefined) return draft.row.name === "" ? undefined : { name: draft.row.name, asks: "", broke: undefined };
 		const listed = chats.listed.get(session);
 		return { name: row.name, asks: chats.asks.get(session as SessionId)?.words ?? "", broke: row.attention === "failed" && listed !== undefined ? reasonOf(listed) : undefined };
 	};
 
+	const drafts = chats.groups.draft.length;
+	// A draft that goes while he points at the list leaves its room behind, or every row would jump from under his pointer.
+	const points = useRef(false);
+	const [room, setRoom] = useState({ drafts, left: 0 });
+	if (room.drafts !== drafts) setRoom({ drafts, left: points.current ? Math.max(0, room.drafts + room.left - drafts) : 0 });
+	// On the element itself: React also counts the menu and the windows as the list, and never says that he left them.
+	useEffect(() => {
+		const nav = root.current;
+		if (nav === null) return;
+		const enter = () => {
+			points.current = true;
+		};
+		const leave = () => {
+			points.current = false;
+			setRoom((before) => (before.left === 0 ? before : { ...before, left: 0 }));
+		};
+		nav.addEventListener("pointerenter", enter);
+		nav.addEventListener("pointerleave", leave);
+		return () => {
+			nav.removeEventListener("pointerenter", enter);
+			nav.removeEventListener("pointerleave", leave);
+		};
+	}, []);
+
 	const firstStop = items.find(({ id }) => id === openChat)?.id ?? items[0]?.id;
 	const { refusal } = acts;
 	const windowRow = window_ === undefined ? undefined : chats.rows.get(window_.session);
+	const deletesDraft = chats.groups.draft.some(({ row }) => row.session === window_?.session);
 	const anchor = useMemo(() => (menu === undefined ? undefined : { getBoundingClientRect: () => new DOMRect(menu.x, menu.y, 0, menu.height) }), [menu]);
 
 	return (
-		<nav aria-label={t("list")} className={styles.list} data-offline={lost || undefined} data-rbf-chats={chats.whole ? "whole" : chats.state} ref={root}>
+		<nav aria-label={t("list")} className={styles.list} data-offline={lost || undefined} data-rbf-chats={chats.whole ? "whole" : chats.state}
+			ref={root}>
 			<TopRow given={given.inbox} asks={chats.line.filter(({ wait }) => wait.kind === "asks").length} makeNew={() => void startNew("")} pending={acts.pending} waits={chats.line.length} />
 			{picking === "" ? null : <div className={styles.note} role="status">{t("clickTheChat")}</div>}
 			{chats.noFacts ? <div className={styles.note} role="status">{t("noGroups")}</div> : null}
 			{refusal !== undefined && !items.some(({ id }) => id === refusal.session) ? <Refused text={refusal.text} /> : null}
 			<div className={styles.tree} data-picking={picking !== "" || undefined} onClick={onClick} onContextMenu={onContextMenu} onDragEnd={onDragEnd} onDragLeave={() => setDrop(undefined)} onDragOver={onDragOver} onDragStart={onDragStart} onDrop={onDrop} onKeyDown={onKeyDown} onPointerDown={onPointerDown} ref={tree} role="tree" aria-label={t("list")}>
 				{chats.state === "loading" ? <Loading /> : items.length === 0 ? <div className={styles.none}>{t("noChats")}</div> : null}
-				{items.map((item, i) =>
-					item.kind === "heading" ? (
+				{items.flatMap((item, i) => {
+					const roomAbove = i === drafts && room.left > 0 ? <DraftRoom key="room" rows={room.left} /> : null;
+					const drawn = item.kind === "heading" ? (
 						<Heading item={item} key={item.id} onFold={() => setFolds((before) => fold(before, item.id, !item.folded))} stop={item.id === firstStop} />
 					) : (
 						<ChatRow
@@ -350,8 +380,9 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 						>
 							{renaming === item.id ? <RenameField acts={acts} done={() => { setRenaming(""); focusRow(item.id); }} name={item.name} session={item.id} /> : null}
 						</ChatRow>
-					),
-				)}
+					);
+					return roomAbove === null ? [drawn] : [roomAbove, drawn];
+				})}
 			</div>
 			<Tips cardOf={cardOf} list={root} tipOf={tipOf} />
 			<Menu.Root popup={popup}>
@@ -382,8 +413,8 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 							throw error;
 						});
 					}}
-					text={t("deleteText")}
-					title={t("deleteTitle", windowRow.name)}
+					text={t(deletesDraft ? "deleteDraftText" : "deleteText")}
+					title={deletesDraft ? t("deleteDraft") : t("deleteTitle", windowRow.name)}
 				/>
 			)}
 		</nav>
@@ -419,7 +450,10 @@ function Loading() {
 	return late ? <div className={styles.none}>{t("loading")}</div> : null;
 }
 
-const HEADINGS: Readonly<Record<HeadingItem["id"], "pinned" | "doing" | "snoozed" | "next" | "recentlyClosed" | "archived" | "noStatus">> = { pinned: "pinned", new: "noStatus", doing: "doing", snoozed: "snoozed", next: "next", closed: "recentlyClosed", archived: "archived" };
+/** As high as `rows` drafts. */
+const DraftRoom = ({ rows }: { readonly rows: number }) => <div aria-hidden className={styles.slot} data-rbf-room={rows}><div className={styles.room} data-group="draft" style={{ "--rows": rows } as CSSProperties} /></div>;
+
+const HEADINGS: Readonly<Record<HeadingItem["id"], "draft" | "pinned" | "doing" | "snoozed" | "next" | "recentlyClosed" | "archived" | "noStatus">> = { draft: "draft", pinned: "pinned", new: "noStatus", doing: "doing", snoozed: "snoozed", next: "next", closed: "recentlyClosed", archived: "archived" };
 
 const Heading = memo(function Heading({ item, onFold, stop }: { readonly item: HeadingItem; readonly onFold: () => void; readonly stop: boolean }) {
 	const { t } = useMessages(messages);
@@ -451,7 +485,8 @@ function Signs({ sign, place, session }: { readonly sign: Sign; readonly place: 
 const ChatRow = memo(function ChatRow({ item, href, wakes, refused, stop, dropLine, children }: { readonly item: ChatItem; readonly href: string; readonly wakes: string; readonly refused: string; readonly stop: boolean; readonly dropLine: "" | "above" | "below"; readonly children?: ReactNode }) {
 	const { t } = useMessages(messages);
 	const { id, depth, threads, folded, sign, place } = item;
-	const label = [item.name, t(statusLabel(item.status)), sign === "" ? (place > 0 ? t("finished") : "") : t(sign), place > 0 ? t("placeInLine", place) : "", wakes].filter((part) => part !== "").join(", ");
+	const isDraft = item.group === "draft";
+	const label = isDraft ? [t("draft"), item.name].filter((part) => part !== "").join(": ") : [item.name, t(statusLabel(item.status)), sign === "" ? (place > 0 ? t("finished") : "") : t(sign), place > 0 ? t("placeInLine", place) : "", wakes].filter((part) => part !== "").join(", ");
 	return (
 		<div className={styles.slot} data-drop={dropLine || undefined} data-rbf-drawn="">
 			<div className={styles.row} data-depth={depth} data-group={item.group} data-open={item.open || undefined} data-rbf-chat={id} data-stands={item.stands || undefined} data-status={item.status} style={{ "--depth": depth } as CSSProperties}>
@@ -460,12 +495,14 @@ const ChatRow = memo(function ChatRow({ item, href, wakes, refused, stop, dropLi
 					{threads > 0 && !folded ? <span className={styles.stem} style={{ "--level": depth } as CSSProperties} /> : null}
 				</span>
 				{item.group === "pinned" && depth === 0 ? <span className={styles.dots} data-rbf-dots=""><DragDots /></span> : null}
-				<button aria-label={`${t("status")}: ${t(statusLabel(item.status))}`} className={styles.circle} data-rbf-do="circle" data-rbf-tip={`circle ${id}`} tabIndex={-1} type="button">
-					<StatusCircle status={item.status} />
-				</button>
+				{isDraft ? <span aria-hidden className={styles.draft} data-rbf-draft=""><NewIcon /></span> : (
+					<button aria-label={`${t("status")}: ${t(statusLabel(item.status))}`} className={styles.circle} data-rbf-do="circle" data-rbf-tip={`circle ${id}`} tabIndex={-1} type="button">
+						<StatusCircle status={item.status} />
+					</button>
+				)}
 				{children ?? (
-					<a aria-expanded={threads > 0 ? !folded : undefined} aria-label={label} aria-level={item.group === "new" ? depth + 1 : depth + 2} aria-selected={item.open} className={styles.link} data-rbf-card={id} data-rbf-stop={id} draggable href={href} role="treeitem" tabIndex={stop ? 0 : -1}>
-						{item.name}
+					<a aria-expanded={threads > 0 ? !folded : undefined} aria-label={label} aria-level={item.group === "new" || isDraft ? depth + 1 : depth + 2} aria-selected={item.open} className={styles.link} data-rbf-card={id} data-rbf-stop={id} draggable href={href} role="treeitem" tabIndex={stop ? 0 : -1}>
+						{item.name || t("draft")}
 					</a>
 				)}
 				{threads > 0 ? (
@@ -475,7 +512,7 @@ const ChatRow = memo(function ChatRow({ item, href, wakes, refused, stop, dropLi
 					</button>
 				) : null}
 				<span className={styles.space} />
-				{item.group === "archived" ? null : (
+				{item.group === "archived" || isDraft ? null : (
 					<button aria-label={t("newThread")} className={styles.pencil} data-rbf-do="new" data-rbf-tip={`new ${id}`} tabIndex={-1} type="button">
 						<NewIcon />
 					</button>
