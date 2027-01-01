@@ -24,7 +24,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 export const PROVIDER_ID = "codex-harness"; // the picker prints this id in brackets; it must read apart from Pi's built-in `openai-codex`
 export const API_ID = "rbf-codex-app-server";
@@ -49,7 +49,7 @@ export const TOOL_PATCH = "codex_patch";
 export const TOOL_QUESTION = "codex_question";
 export const TOOL_TOOL = "codex_tool";
 export const TOOL_PERMISSIONS = "codex_permissions";
-export const CODEX_FALLBACK_BIN = "/Users/tomhosiawa/.local/bin/codex";
+export const CODEX_FALLBACK_BIN = join(homedir(), ".local/bin/codex");
 export const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CLIENT_VERSION = "0.21.12";
 const SETUP_TIMEOUT_MS = 15_000;
@@ -69,7 +69,7 @@ type Rec = Record<string, unknown>;
 type JsonRpc = { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } };
 
 export const COPY = {
-	"codex-missing": "Codex CLI not found. Install Codex, check `codex --version`, and send again.",
+	"codex-missing": "Codex CLI not found, on PATH or at ~/.local/bin/codex. Install Codex, check `codex --version`, and send again.",
 	"codex-version": "Codex CLI 0.157.1 or newer is required. Upgrade Codex and try again.",
 	"codex-fast-version": "Codex CLI 0.166.0 or newer is required for this service choice. Upgrade Codex or choose Codex default with /fast-codex.",
 	"codex-fast-unreadable": "The saved Codex service choice could not be read. Use /fast-codex and choose Codex default, then try again.",

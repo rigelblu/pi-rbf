@@ -1,6 +1,8 @@
 // The AGY pieces the ACP route shares: the bounds it uses, the executable and Pi-version floor, version parsing,
 // the clean-stop outcome type, the display sanitizer, and the rules for reading a permission request and AGY's model list.
 // Pi Roam's plugin copies this file, so it imports nothing from Pi.
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 export interface ControllerTracer { record(event: string, payload: Record<string, unknown>): void }
@@ -14,7 +16,8 @@ export const BOUNDS = {
 } as const;
 
 
-export const AGY_EXECUTABLE = "/Users/tomhosiawa/.local/bin/agy";
+// roam-plugins/rbf-agy/install.sh and test.sh read the place out of this line.
+export const AGY_EXECUTABLE = join(homedir(), ".local/bin/agy");
 export const MIN_PI_VERSION = "1.4.0";
 export const AGY_PROVIDER = "agy-harness";
 export const AGY_FORK_VERSION = "1.6.0";

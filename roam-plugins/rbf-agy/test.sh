@@ -37,7 +37,9 @@ CHROMIUM="${CHROMIUM_BIN:-$(ls -d "$HOME"/Library/Caches/ms-playwright/chromium_
 SHOTS="${SHOTS:-${TMPDIR:-/tmp}/rbf-agy-shots}"
 mkdir -p "$SHOTS"
 # Pass only models through, so no test can send the real AGY a prompt. Run it in the real home: AGY is signed in only there.
-REAL="$(sed -n 's/^export const AGY_EXECUTABLE = "\(.*\)";$/\1/p' "$PLUGIN/lib/agy-native.ts")"
+REAL="$(sed -n 's/^export const AGY_EXECUTABLE = join(homedir(), "\(.*\)");$/\1/p' "$PLUGIN/lib/agy-native.ts")"
+[[ -n "$REAL" ]] || fail "Can't read AGY's place from AGY_EXECUTABLE in agy-native.ts."
+REAL="$HOME/$REAL"
 printf '#!/bin/bash\n[[ "$*" == models ]] || exit 64\nHOME=%q exec %q models\n' "$HOME" "$REAL" >"$T/agy-models"
 printf '#!/bin/bash\nexec %q %q %q %q\n' "$RUNTIME/node/bin/node" "$PLUGIN/test/no-prompt.cjs" "$REAL" "$HOME" >"$T/agy-no-prompt"
 chmod +x "$T/agy-models" "$T/agy-no-prompt"

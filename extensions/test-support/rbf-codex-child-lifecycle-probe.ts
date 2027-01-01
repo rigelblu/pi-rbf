@@ -8,7 +8,7 @@
 // Prints one line: parent_kill_child_exit_ms=<n> sleep_seen=<bool> sleep_orphaned=<bool> resume_ok=<bool>
 // cut_turn_status=<s> new_turn_status=<s> reply_has_nonce=<bool> sigterm_orphans=<n>
 //
-//   bun run extensions/test-support/rbf-codex-child-lifecycle-probe.ts --codex /Users/tomhosiawa/.local/bin/codex
+//   bun run extensions/test-support/rbf-codex-child-lifecycle-probe.ts --codex ~/.local/bin/codex
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

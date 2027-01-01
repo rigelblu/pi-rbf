@@ -197,7 +197,7 @@ export function readAgyCatalogue(executable: string, signal?: AbortSignal): Prom
 		}
 		timer = setTimeout(() => stop("AGY model refresh timed out"), 10000);
 		signal?.addEventListener("abort", abort, { once: true });
-		child.on("error", () => finish(new Error("AGY model catalogue unavailable")));
+		child.on("error", (error: NodeJS.ErrnoException) => finish(new Error(error.code === "ENOENT" ? `AGY wasn't found at ${executable}` : "AGY model catalogue unavailable")));
 		child.stdout?.on("data", (bytes: Buffer) => {
 			if (output.length + bytes.length > 256 * 1024) {
 				stop("AGY model catalogue too large");

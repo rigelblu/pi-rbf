@@ -1,12 +1,13 @@
 import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { createHash } from "node:crypto";
 import { describe, it, expect } from "vitest";
 const ROOT = resolve(import.meta.dirname, "..");
 const SCRATCH = process.env.RBF_AGENTS_PTY_TMPDIR ?? "/Volumes/tom-ssd/tmp/pi-10.11/pty";
 const PI = process.env.RBF_AGENTS_PTY_PI_BIN ?? join(ROOT,"node_modules/.bin/pi");
-const STACK = process.env.RBF_AGENTS_PTY_STACK === "1" ? ["rbf-tool-execution-blended.ts","rbf-tool-parts-indent.ts","rbf-shell-command-groups.ts"].flatMap(n=>["-e","/Users/tomhosiawa/.pi/agent/extensions/"+n]) : [];
+const STACK = process.env.RBF_AGENTS_PTY_STACK === "1" ? ["rbf-tool-execution-blended.ts","rbf-tool-parts-indent.ts","rbf-shell-command-groups.ts"].flatMap(n=>["-e",join(homedir(), ".pi/agent/extensions", n)]) : [];
 const EXTENSION = join(import.meta.dirname,"test-support/rbf-codex-agents-extension.ts");
 const PYTHON_DRIVER = `
 import fcntl, glob, json, os, pty, re, select, signal, struct, sys, termios, time

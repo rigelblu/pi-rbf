@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { replayScreen } from "./test-support/rbf-pty-screen.ts";
 const ROOT = resolve(import.meta.dirname,".."), DRIVER=join(import.meta.dirname,"test-support/rbf-row-gate-drive.py");
-const HOSTS=process.env.RBF_CONTEXT_PI?[process.env.RBF_CONTEXT_PI]:[join(ROOT,"node_modules/.bin/pi"),"/Users/tomhosiawa/Library/pnpm/bin/pi"];
+const HOSTS=process.env.RBF_CONTEXT_PI?[process.env.RBF_CONTEXT_PI]:[join(ROOT,"node_modules/.bin/pi"),join(homedir(), "Library/pnpm/bin/pi")];
 const WIDTHS=process.env.RBF_CONTEXT_WIDTH?[Number(process.env.RBF_CONTEXT_WIDTH)]:[80,120];
 const submit=(s:string)=>[{paste:s},{key:"enter"}];
 const click=(name:string,label:string)=>[{locate:{name,text:label,columnText:label.replace(/^· /,"")}},{bytes:`\x1b[<0;{${name}X};{${name}}M`},{bytes:`\x1b[<0;{${name}X};{${name}}m`}];

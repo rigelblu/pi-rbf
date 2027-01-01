@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
@@ -10,9 +11,9 @@ import { brokerRpc } from "./broker-rpc.js";
 import { runLivePreflight } from "./preflight.js";
 
 const packageRoot = new URL(".", import.meta.url).pathname;
-const fdPath = realpathSync("/Users/tomhosiawa/homebrew/bin/fd");
-const rgPath = realpathSync("/Users/tomhosiawa/homebrew/bin/rg");
-const homebrewRoot = "/Users/tomhosiawa/homebrew";
+const fdPath = realpathSync(path.join(homedir(), "homebrew/bin/fd"));
+const rgPath = realpathSync(path.join(homedir(), "homebrew/bin/rg"));
+const homebrewRoot = path.join(homedir(), "homebrew");
 let root: string;
 let workspace: string;
 let policy: EffectivePolicy;

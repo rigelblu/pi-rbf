@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -12,7 +13,7 @@ import { replayScreen } from "./test-support/rbf-pty-screen.js";
 import { cliLaunches } from "./test-support/agy-launch-check.js";
 import { pngBytes } from "./test-support/agy-test-images.js";
 
-const ROOT = resolve(import.meta.dirname, ".."), HOST = "/Users/tomhosiawa/Library/pnpm/bin/pi";
+const ROOT = resolve(import.meta.dirname, ".."), HOST = join(homedir(), "Library/pnpm/bin/pi");
 const ACP_SOURCE_FILES = ["rbf-agy.ts", "lib/agy-acp.ts", "lib/agy-acp-session.ts", "lib/agy-recovery.ts", "lib/agy-history.ts", "lib/agy-acp-approval.ts"];
 const submit = (paste: string) => [{ paste }, { key: "enter" }];
 const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
