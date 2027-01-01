@@ -259,6 +259,24 @@
 	padding-block-end: 3px;
 }
 
+/* Where a heading would stand, if it was the first. */
+.tree > .slot:first-child:has([data-group="draft"]) {
+	margin-block-start: 12px;
+}
+
+/* White space under the drafts, and no line. */
+.slot:has([data-group="draft"]):not(:has(+ .slot [data-group="draft"])) {
+	margin-block-end: 11px;
+}
+
+.list .slot:has([data-group="draft"]) + .heading {
+	margin-block-start: 0;
+}
+
+.room {
+	block-size: calc(var(--rows) * (var(--rbf-size-list-row) + 3px) - 3px);
+}
+
 /* The line under Pinned. */
 .slot:has([data-group="pinned"]):not(:has(+ .slot [data-group="pinned"])) {
 	margin-block-end: 15px;
@@ -318,6 +336,19 @@
 
 .row[data-open] .link {
 	font-weight: 600;
+}
+
+.draft {
+	display: inline-flex;
+	flex: none;
+	inline-size: 16px;
+	block-size: 16px;
+	color: var(--rbf-text-soft);
+}
+
+.draft svg {
+	inline-size: 16px;
+	block-size: 16px;
 }
 
 .list .circle {

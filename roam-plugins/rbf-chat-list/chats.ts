@@ -1,12 +1,13 @@
 // What the page holds: every chat as Roam has it, what we keep about each, and the list worked out from both.
 import { arr, PI_WORKSPACE, RequestInbox, type SelectionRow, type SessionId, sessionOf, str, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { type Held, PageConnection, type PagedHold, plugin, slotOf, useAction, useArchived, useHeld, useHost, usePageSlot, useRegistry, useScreenId, useSelection } from "@earendil-works/pi-roam/v1/web";
+import { type Held, PageConnection, type PagedHold, plugin, slotOf, useAction, useArchived, useHeld, useHost, useMe, usePageSlot, useRegistry, useScreenId, useSelection } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AllChats, ChatFacts } from "./contract.ts";
+import { useUnsentWords } from "./drafts.ts";
 import { chatList, NEW_CHAT } from "./plugin.ts";
 import { type Ask, type Asks, readAsks, rowOf } from "./roam.ts";
-import { type Chat, type Fact, type Facts, type Groups, groupsOf, inside, known, line, madeAtOf, NO_FACT_YET_MS, type Row, shown, tree, type Waiting, waitsUntil } from "./rules.ts";
+import { type Chat, draftsOf, type Fact, type Facts, type Groups, groupsOf, inside, known, line, madeAtOf, type Row, started, tree, type Waiting } from "./rules.ts";
 
 const SCREEN = chatList.id("list");
 const READ = ["facts", "startedAt", "zone"] as const;
@@ -32,23 +33,17 @@ function lastOf(json: string): Last | undefined {
 	}
 }
 
+/** The new chats New made in this browser, the last ones. In one made elsewhere there may be words this browser doesn't know. */
+export const Made = web.pageSlot<readonly string[]>("made", { initial: [], stored: { version: 1, schema: arr(str()) } });
+
+/** Who he is, once the page knows. */
+export function useMyself(): string | undefined {
+	const me = useMe();
+	return me?.kind === "person" ? me.person : undefined;
+}
+
 /** The chats he did something in here, which the server may not know yet. */
 const Used = web.pageSlot<readonly string[]>("used", { initial: [], stored: { version: 1, schema: arr(str()) } });
-
-/** The new chats our table doesn't know yet, as one text, so that it only changes when they do. */
-function useWaiting(rows: readonly Row[], facts: Facts): string {
-	const [, look] = useState(0);
-	const now = Date.now();
-	const waiting = rows.map((row) => ({ session: row.session, until: waitsUntil(row, facts, NEW_CHAT, now) })).filter(({ until }) => until > 0);
-	const next = Math.min(...waiting.map(({ until }) => until));
-	useEffect(() => {
-		if (!Number.isFinite(next)) return;
-		// A timer may fire a little early, and nothing would look again.
-		const timer = setTimeout(() => look((n) => n + 1), next - Date.now() + 100);
-		return () => clearTimeout(timer);
-	}, [next]);
-	return waiting.map(({ session }) => session).join(" ");
-}
 
 export type HeldFacts = Held<typeof ChatFacts, typeof READ>;
 
@@ -61,7 +56,7 @@ export type Chats = {
 	readonly rows: ReadonlyMap<string, Row>;
 	readonly facts: Facts;
 	readonly groups: Groups;
-	/** Every chat in the list, by its session. */
+	/** Every chat in the list but the drafts, by its session. */
 	readonly chats: ReadonlyMap<string, Chat>;
 	readonly line: readonly Waiting[];
 	readonly asks: Asks;
@@ -174,19 +169,13 @@ export function useChats(): Chats {
 		return new Map(list.map((fact) => [fact.session, known(fact.madeEmpty && used.includes(fact.session) ? { ...fact, madeEmpty: false } : fact)]));
 	}, [fromDevice, last, kept, used]);
 
-	// Only a chat that was empty when he came to it waits for its first message. Any other one was in the list, and would go from under his click.
-	const came = useRef({ open: "", empty: false, sure: false });
-	// Not sure while neither the server nor this device has said anything yet.
-	if (came.current.open !== open || !came.current.sure) came.current = { open, empty: facts.get(open)?.madeEmpty ?? Date.now() - madeAtOf(open) < NO_FACT_YET_MS, sure: !fromDevice || last !== undefined };
-	const unsent = came.current.empty ? open : "";
-
-	const waiting = useWaiting(rows, facts);
-
+	const words = useUnsentWords(open, useMyself());
 	const whole = !fromDevice && asks !== undefined && startedAt > 0 && listed.kind === "ready" && !listed.moreAfter;
 	const worked = useMemo(() => {
-		const tops = tree(shown(rows, facts, unsent, NEW_CHAT).filter(({ session }) => !waiting.includes(session)), facts);
-		return { groups: groupsOf(tops), chats: new Map(tops.flatMap(inside).map((chat) => [chat.row.session, chat])), line: whole ? line(tops, open, startedAt) : NOTHING };
-	}, [rows, facts, open, unsent, waiting, whole, startedAt]);
+		const tops = tree(started(rows, facts, NEW_CHAT), facts);
+		const drafts = draftsOf(rows, facts, open, words, NEW_CHAT);
+		return { groups: groupsOf(tops, drafts), chats: new Map(tops.flatMap(inside).map((chat) => [chat.row.session, chat])), line: whole ? line(tops, open, startedAt) : NOTHING };
+	}, [rows, facts, open, words, whole, startedAt]);
 
 	const places = useMemo(() => {
 		const listedRows = new Map((live ?? NOTHING).map((row) => [sessionOf(row.row as WorkspaceId) as string, row as SelectionRow]));

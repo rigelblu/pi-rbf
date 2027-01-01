@@ -1,6 +1,7 @@
 // The rules alone, with no Pi Roam. `test.sh rules` runs them.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ownerOf, wordsIn } from "../drafts.ts";
 import * as rules from "../rules.ts";
 import { type ChatItem, fold, type Folds, type HeadingItem, hiding, type Item, itemsOf, NO_FOLDS } from "../items.ts";
 import { type Chat, DAY, type Fact, type GroupId, type Row, type Sleep } from "../rules.ts";
@@ -26,7 +27,7 @@ describe("groups", () => {
 	it("puts a chat where its status says, and Upcoming and Future in Next, in that order", () => {
 		const facts = [fact("d", { status: "doing" }), fact("s", { status: "snoozed" }), fact("f", { status: "future", placedAt: 9 }), fact("u", { status: "upcoming", placedAt: 8 }), fact("x", { status: "next", placedAt: 1 }), fact("c", { status: "closed" }), fact("p", { pin: 1, status: "doing" })];
 		const all = groups(facts, [...facts.map((one) => row(one.session)), row("n"), row("a", { archivedAt: 5 })]);
-		assert.deepEqual(Object.fromEntries(rules.GROUPS.map((id) => [id, names(all[id])])), { pinned: ["p"], new: ["n"], doing: ["d"], snoozed: ["s"], next: ["x", "u", "f"], closed: ["c"], archived: ["a"] });
+		assert.deepEqual(Object.fromEntries(rules.GROUPS.map((id) => [id, names(all[id])])), { draft: [], pinned: ["p"], new: ["n"], doing: ["d"], snoozed: ["s"], next: ["x", "u", "f"], closed: ["c"], archived: ["a"] });
 	});
 	it("keeps a chat in Doing while a thread in it is, and says which one", () => {
 		const facts = [fact("a", { status: "next" }), fact("b", { parent: "a" }), fact("c", { parent: "b", status: "doing" })];
@@ -58,27 +59,35 @@ describe("groups", () => {
 		const all = rules.tree(["a", "b", "c", "d", "e"].map((id) => row(id)), map(...facts)).flatMap(rules.inside);
 		assert.deepEqual(names(all).sort(), ["a", "b", "c", "d", "e"]);
 	});
-	it("doesn't show an empty new chat, and shows it once anything was done with it", () => {
+	it("has a new chat as a draft until its first message: the one he's in, or left something in", () => {
 		const left = row("n", { ran: false, name: EMPTY });
-		const shown = (facts: Fact[], rows: Row[], open = "") => rules.shown(rows, map(...facts), open, EMPTY).map((one) => one.session);
 		const made = fact("n", { madeEmpty: true });
-		assert.deepEqual(shown([made], [left]), []);
-		assert.deepEqual(shown([made], [left], "n"), [], "nor while he's in it");
-		assert.deepEqual(shown([{ ...made, madeEmpty: false }], [left], "n"), [], "nor while he writes its first message");
-		assert.deepEqual(shown([made], [{ ...left, ran: true }], "n"), ["n"]);
-		assert.deepEqual(shown([], [row("old", { ran: false })], "old"), ["old"], "a chat with a name of its own shows");
-		for (const more of [{ madeEmpty: false }, { status: "next" }, { pin: 1 }] as const) assert.deepEqual(shown([{ ...made, ...more }], [left]), ["n"]);
-		for (const more of [{ ran: true }, { answeredAt: 1 }, { name: "Prices" }]) assert.deepEqual(shown([made], [{ ...left, ...more }]), ["n"]);
-		assert.deepEqual(shown([made, fact("k", { parent: "n" })], [left, row("k")]), ["n", "k"]);
+		const words = new Map([["n", "Can the shop"]]);
+		const says = (facts: Fact[], rows: Row[], open = "", unsent: ReadonlyMap<string, string> = new Map()) => [rules.draftsOf(rows, map(...facts), open, unsent, EMPTY).map((one) => one.row.name), rules.started(rows, map(...facts), EMPTY).map((one) => one.session)];
+		assert.deepEqual(says([made], [left]), [[], []], "left empty");
+		assert.deepEqual(says([made], [left], "n"), [[""], []], "he's in it");
+		assert.deepEqual(says([made], [left], "", words), [["Can the shop"], []], "left with words");
+		assert.deepEqual(says([{ ...made, madeEmpty: false }], [left]), [[""], []], "left with a terminal");
+		assert.deepEqual(says([], [left]), [[], []], "made without us, or on another device");
+		for (const more of [{ ran: true }, { answeredAt: 1 }, { name: "Prices" }]) assert.deepEqual(says([made], [{ ...left, ...more }], "n", words), [[], ["n"]]);
+		for (const more of [{ status: "next" }, { pin: 1 }] as const) assert.deepEqual(says([{ ...made, ...more }], [left], "n", words), [[], ["n"]]);
+		assert.deepEqual(says([made, fact("k", { parent: "n" })], [left, row("k")], "", words), [[], ["n", "k"]]);
 	});
-	it("lets a new chat our table doesn't know yet wait, and no longer than 10 s", () => {
-		const made = row("n", { ran: false, name: EMPTY, madeAt: 1000 });
-		const until = (one: Row, now: number, ...facts: Fact[]) => rules.waitsUntil(one, map(...facts), EMPTY, now);
-		assert.equal(until(made, 1000), 11_000);
-		assert.equal(until(made, 10_999), 11_000);
-		assert.equal(until(made, 11_000), 0);
-		assert.equal(until(made, 1000, fact("n", { madeEmpty: true })), 0, "our table knows it");
-		for (const more of [{ ran: true }, { answeredAt: 1 }, { name: "Prices" }]) assert.equal(until({ ...made, ...more }, 1000), 0);
+	it("has the newest draft on top", () => {
+		const rows = ["a", "b"].map((id, i) => row(id, { ran: false, name: EMPTY, madeAt: i }));
+		assert.deepEqual(rules.draftsOf(rows, map(), "", new Map([["a", "A"], ["b", "B"]]), EMPTY).map((one) => one.row.name), ["B", "A"]);
+	});
+	it("never closes a draft", () => {
+		const draft = row("n", { ran: false, name: EMPTY });
+		assert.deepEqual(rules.settled([draft], map(fact("n", { madeEmpty: false })), new Map(), NOW, 0, EMPTY).changed, []);
+	});
+	it("reads what Roam keeps of a text box", () => {
+		const record = (value: unknown) => JSON.stringify({ version: 1, lastUse: 1, value, evict: "last" });
+		assert.equal(wordsIn(record(["Look at ", { kind: "mention", label: "list.txt" }, "\n\n please "])), "Look at list.txt please");
+		for (const nothing of [record([]), record([" \n"]), record("words"), record([{ kind: "mention" }]), record([null]), "no record", "null"]) assert.equal(wordsIn(nothing), "");
+		assert.equal(wordsIn(record(["a".repeat(900)])).length, 200);
+		assert.deepEqual(ownerOf("pi.page-slot:p1:pi.transcript.draft:p1:s1/main"), { person: "p1", session: "s1" });
+		for (const other of ["pi.page-slot:p1:pi.transcript.drafts-width:p1:s1/main", "pi.page-slot:p1:rbf.chat-list.draft:p1:s1/main", "pi.page-slot:p1:pi.transcript.draft:p1:start"]) assert.equal(ownerOf(other), undefined, other);
 	});
 	it("reads when a chat was made from its id", () => assert.equal(rules.madeAtOf("019b76da-a800-7000-8000-000000000000"), Date.UTC(2026, 0, 1)));
 });
@@ -346,7 +355,7 @@ describe("a change he makes", () => {
 		const doing = fact("a", { status: "doing" });
 		assert.equal(rules.known(doing), doing);
 		const empty = row("a", { ran: false, name: EMPTY });
-		assert.deepEqual(rules.shown([empty], map(rules.known({ ...later, pin: 0, madeEmpty: true })), "", EMPTY), [empty], "and an empty one with it still shows");
+		assert.equal(rules.draftsOf([empty], map(rules.known({ ...later, pin: 0, madeEmpty: true })), "", new Map(), EMPTY).length, 1, "and an empty one with it still shows");
 	});
 });
 

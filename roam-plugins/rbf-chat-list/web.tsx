@@ -1,6 +1,7 @@
 // Puts Tom's list and its bottom row in place of Roam's, and keeps what has to run while the list is hidden.
 import { contribute, defineFacet, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { type Command, Components, command, componentOf, navigate, pageHold, useCommand, useKeyMatch, useLinks, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
+import { type Command, Components, command, componentOf, navigate, pageHold, useCommand, useKeyMatch, useLinks, useNarrowViewport, useThings } from "@earendil-works/pi-roam/v1/web";
+import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { type RailFootModel, RailFootView, type RailModel, RailView } from "@earendil-works/pi-roam/v1/web/coding";
 import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { type Acts, useActs } from "./acts.ts";
@@ -30,8 +31,6 @@ class Safe extends Component<{ readonly children: ReactNode; readonly onBroke?: 
 const OpenFirst: Command = { id: chatList.id("open-first"), title: messages.message("openFirst"), keys: ["mod+shift+u"] };
 const ToggleRead: Command = { id: chatList.id("toggle-read"), title: messages.message("toggleRead"), keys: ["mod+alt+u"] };
 const SendBack: Command = { id: chatList.id("send-back"), title: messages.message("sendBack"), keys: [{ key: "mod+ctrl+u", platform: "mac" }] };
-
-const PICKED_MS = 600;
 
 /** Once he opens a chat, its mark goes, and so does the number of one that broke. Offline, that waits until he's back online. */
 function useSeen({ open, held, facts, rows }: Chats, { note }: Acts): void {
@@ -80,7 +79,7 @@ function Always({ given }: { readonly given: Given }) {
 	useLayoutEffect(() => given.page.give(page), [given, page]);
 	useSeen(chats, acts);
 	const links = useLinks();
-	const { open, held, facts, line, rows, chats: shown, startedAt } = chats;
+	const { open, held, facts, groups, line, rows, chats: shown, startedAt } = chats;
 	const isChat = shown.has(open);
 	const first = line[0]?.chat.row.session;
 	const openFirst = first === undefined ? undefined : () => navigate(links.href({ kind: "workspace", workspace: first as WorkspaceId }));
@@ -100,37 +99,29 @@ function Always({ given }: { readonly given: Given }) {
 	]);
 
 	const use = useUsed(held);
-	const empty = facts.get(open)?.madeEmpty === true;
+	const empty = groups.draft.some(({ row, fact }) => row.session === open && fact.madeEmpty);
+	return empty ? <Holds key={open} session={open} use={use} /> : null;
+}
+
+/** A terminal or a file he opened in a new chat keeps it in the list, also without a word. */
+function Holds({ session, use }: { readonly session: string; readonly use: (session: string) => void }) {
+	const things = useThings(session as WorkspaceId, { from: "here" });
+	const holds = things.kind === "ready" && things.rows.some(({ kind }) => kind !== AgentKind.name);
 	useEffect(() => {
-		if (!empty) return;
-		let picked: ReturnType<typeof setTimeout> | undefined;
-		const within = (event: Event, where: string) => (event.target as Element | null)?.closest?.(where) != null;
-		const note = (event: Event) => {
-			if (!within(event, "[data-rbf-chats], [data-rbf-menu], [data-command-menu]")) return use(open);
-			// What he picks in Search goes to another chat or does something in this one, like opening a terminal. Still here a moment later: it was this one.
-			const picks = event.type === "click" || (event instanceof KeyboardEvent && event.key === "Enter");
-			if (!picks || !within(event, "[data-command-menu]")) return;
-			clearTimeout(picked);
-			picked = setTimeout(() => use(open), PICKED_MS);
-		};
-		// ⌘ with one of these goes to another chat, opens Search or hides the list. Any other key does something in this one.
-		const onKey = (event: KeyboardEvent) => {
-			const goesElsewhere = event.metaKey && ["k", "b", "u", "n", "[", "]"].includes(event.key.toLowerCase());
-			if (!goesElsewhere && !["Meta", "Shift", "Alt", "Control", "Escape", "Tab"].includes(event.key)) note(event);
-		};
-		const onPress = (event: MouseEvent) => {
-			if ((event.target as Element).closest("button, a, input, select, [role='button'], [role='menuitem'], [role='option']") !== null) note(event);
-		};
-		document.addEventListener("keydown", onKey, true);
-		document.addEventListener("click", onPress, true);
-		for (const kind of ["beforeinput", "input", "paste", "drop", "change"]) document.addEventListener(kind, note, true);
-		return () => {
-			clearTimeout(picked);
-			document.removeEventListener("keydown", onKey, true);
-			document.removeEventListener("click", onPress, true);
-			for (const kind of ["beforeinput", "input", "paste", "drop", "change"]) document.removeEventListener(kind, note, true);
-		};
-	}, [empty, open, use]);
+		if (holds) use(session);
+	}, [holds, use, session]);
+	// Roam's list of terminals isn't for plugins. One that's on the page already is from the chat he came from.
+	useEffect(() => {
+		const terminals = () => [...document.querySelectorAll<HTMLElement>("[data-terminal]")].map(({ dataset }) => dataset.terminal);
+		const before = new Set(terminals());
+		const observer = new MutationObserver(() => {
+			if (!terminals().some((id) => !before.has(id))) return;
+			observer.disconnect();
+			use(session);
+		});
+		observer.observe(document.body, { childList: true, subtree: true });
+		return () => observer.disconnect();
+	}, [session, use]);
 	return null;
 }
 

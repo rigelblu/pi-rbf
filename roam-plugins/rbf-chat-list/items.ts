@@ -6,7 +6,9 @@ export type Folds = { readonly open: readonly string[]; readonly folded: readonl
 export const NO_FOLDS: Folds = { open: [], folded: [] };
 
 /** These start open, and a chat's threads too. */
-const STARTS_OPEN: ReadonlySet<string> = new Set<GroupId>(["pinned", "new", "doing"]);
+const STARTS_OPEN: ReadonlySet<string> = new Set<GroupId>(["draft", "pinned", "new", "doing"]);
+/** Drafts and chats with no status stand there without one. */
+const hasHeading = (id: GroupId) => id !== "draft" && id !== "new";
 const isGroup = (id: string) => (GROUPS as readonly string[]).includes(id);
 export const isFolded = (id: string, { open, folded }: Folds): boolean => (isGroup(id) && !STARTS_OPEN.has(id) ? !open.includes(id) : folded.includes(id));
 
@@ -61,8 +63,8 @@ export function itemsOf(groups: Groups, line: readonly Waiting[], folds: Folds, 
 	for (const id of GROUPS) {
 		const tops = groups[id];
 		if (tops.length === 0) continue;
-		const folded = id !== "new" && isFolded(id, folds);
-		if (id !== "new") {
+		const folded = hasHeading(id) && isFolded(id, folds);
+		if (hasHeading(id)) {
 			const waiting = folded ? tops.flatMap(inside).filter(({ row }) => places.has(row.session)) : [];
 			const place = first(waiting);
 			items.push({ kind: "heading", id, count: tops.length, folded, sign: waiting.map(signOf).reduce(moreUrgent, ""), place: place === Infinity ? 0 : place });
@@ -115,7 +117,7 @@ export function itemsOf(groups: Groups, line: readonly Waiting[], folds: Folds, 
 				wakeAt: fact.wakeAt,
 				after: fact.wakeAfter === "" ? "" : nameOf(fact.wakeAfter),
 				keptBy: group === "doing" && depth === 0 ? (keptInDoingBy(chat)?.row.name ?? "") : "",
-				canMark: row.asksSince > 0 || row.archivedAt > 0 ? "" : places.has(row.session) || (isOpen && fact.unreadSince > 0) ? "read" : "unread",
+				canMark: group === "draft" || row.asksSince > 0 || row.archivedAt > 0 ? "" : places.has(row.session) || (isOpen && fact.unreadSince > 0) ? "read" : "unread",
 			};
 		});
 	}
@@ -126,7 +128,7 @@ export function hiding(session: string, groups: Groups, folds: Folds): readonly 
 	for (const id of GROUPS) {
 		for (const top of groups[id]) {
 			const way = wayTo(top, session);
-			if (way !== undefined) return [...(id === "new" ? [] : [id as string]), ...way].filter((one) => isFolded(one, folds));
+			if (way !== undefined) return [...(hasHeading(id) ? [id as string] : []), ...way].filter((one) => isFolded(one, folds));
 		}
 	}
 	return [];

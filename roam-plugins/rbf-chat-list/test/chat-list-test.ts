@@ -762,7 +762,7 @@ scenario("15 under: the pencil on a chat", async (page, engine) => {
 	const made = (await world.facts()).get(id)!;
 	assert.deepEqual([made.parent, made.madeEmpty], [chat.session, true]);
 	await pause(500);
-	assert.equal(await page.ev(`document.querySelector('[data-rbf-chat="${id}"]') === null`), true, "it isn't in the list while it's empty");
+	assert.equal(await page.ev(`document.querySelector('[data-rbf-chat="${id}"]')?.dataset.group`), "draft", "on top while it's empty, not under it yet");
 	await page.write();
 	for (const letter of "hello") await page.letter(letter);
 	await page.key("Enter");
@@ -770,114 +770,148 @@ scenario("15 under: the pencil on a chat", async (page, engine) => {
 	await page.wait(`location.pathname.includes(${JSON.stringify(chat.parent)})`, "the same project");
 });
 
-alone("16 empty: a new chat left empty isn't shown, one he used is, and none is deleted", async (page, engine) => {
+const BOX_AT = "[data-composer-field] [data-message]";
+const BOX = `document.querySelector("[data-composer-field] [data-message]")`;
+
+alone("16 draft: a new chat is a draft until its first message, one left empty goes, and none is deleted", async (page, engine) => {
 	const { world } = page;
 	const other = await world.chat(`Other ${engine}`);
-	await page.chat(other);
+	await world.change(other, { kind: "pin", before: "" });
 	const elsewhere = await world.chat("New chat");
-	await page.shows("the one made without us, 10 s later", (shown) => find(shown, elsewhere) !== undefined, 15_000);
-	await page.ev(`(() => { window.everListed = new Set(); const look = () => document.querySelectorAll("[data-rbf-chat]").forEach((row) => window.everListed.add(row.dataset.rbfChat)); new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-rbf-chat"] }); })()`);
-	const press = async () => {
-		const known = await page.ev<string[]>("[...window.everListed]");
-		const id = await page.pressNew();
-		if (!known.includes(id)) assert.equal(await page.ev(`window.everListed.has(${JSON.stringify(id)})`), false, "it isn't in the list for a moment either");
-		return id;
+	await page.chat(other);
+	const drafts = (shown: Shown) => inGroup(shown, "draft");
+	const now = async () => drafts(await page.shown());
+	const is = (what: string, want: readonly string[]) => page.shows(what, (shown) => JSON.stringify(drafts(shown)) === JSON.stringify(want));
+	const type = async (words: string) => {
+		await page.write();
+		for (const letter of words) await page.letter(letter);
+		// WebKit takes keys a moment later than they're sent, and Enter or a click would overtake them.
+		await page.wait(`${BOX}?.textContent.endsWith(${JSON.stringify(words)})`, `"${words}" in the text box`);
 	};
 	const leave = async () => {
 		await page.press(`${page.row(other)} a`);
 		await page.shows("the other one open", (shown) => find(shown, other)?.open === true);
 	};
-	const news = (shown: Shown) => shown.rows.filter(({ name }) => name === "New chat").length;
-	const before = news(await page.shown());
-	const empty = await press();
-	await pause(500);
-	const inIt = await page.shown();
-	assert.deepEqual([news(inIt), inIt.rows.some(({ open }) => open)], [before, false], "the empty one isn't in the list while he's in it");
-	await leave();
-	await page.shows("the empty one still not in the list", (shown) => news(shown) === before);
-	assert.equal(await press(), empty, "New opens the same one again");
-	await page.write();
-	await page.letter("h");
-	await pause(500);
-	assert.equal(news(await page.shown()), before, "nor while he writes");
-	await leave();
-	await page.shows("the one with a word in it", (shown) => news(shown) === before + 1);
-	const staysOpen = async (what: string, id: string) => {
-		await page.press(`[data-rbf-chat="${id}"] a`);
-		await page.shows(what, ({ rows }) => rows.some(({ open, name }) => open && name === "New chat"));
-		await pause(500);
-		assert.ok((await page.shown()).rows.some(({ open, name }) => open && name === "New chat"), `${what}, and it stays`);
-		await leave();
+	const made: string[] = [];
+	const press = async () => {
+		const id = await page.pressNew();
+		made.push(id);
+		return id;
 	};
-	await staysOpen("the one with a word in it, open", empty);
-	assert.notEqual(await press(), empty);
+	assert.ok(!(await page.shown()).rows.some(({ name }) => name === "New chat"), "one Roam made without us, and with no message, isn't there");
+
+	const empty = await press();
+	const shown = await page.shows("the draft", (shown) => drafts(shown).length === 1);
+	assert.deepEqual([shown.rows[0]!.group, shown.rows[0]!.name, shown.rows[0]!.open], ["draft", "Draft", true], "on top, above Pinned");
+	assert.deepEqual(await page.ev(`(() => { const row = document.querySelector('[data-group="draft"]'), high = (e) => e.getBoundingClientRect(); return [row.querySelectorAll("[data-rbf-do]").length, row.querySelectorAll("[data-rbf-draft] svg").length, Math.round(high(document.querySelector('[data-rbf-heading="pinned"]')).top - high(row).bottom)]; })()`), [0, 1, 14], "a pencil and nothing to press, and 14 px under it");
+	const top = () => page.ev<number>(`document.querySelector('${page.row(other)}').getBoundingClientRect().top`);
+	const before = await top();
+	await leave();
+	await is("an empty one gone", []);
+	assert.equal(await top(), before, "no row moves under his pointer");
+	await page.wait(BOX, "the text box");
+	await page.press(BOX_AT);
+	await page.wait(`!document.querySelector("[data-rbf-room]")`, "its room to close");
+	assert.equal(Math.round(before - (await top())), 47, "the draft stood where Pinned stands now");
+
+	assert.equal(await press(), empty, "New opens the same one again");
+	await type("Can the shop");
+	await pause(300);
+	assert.deepEqual(await now(), ["Draft"], "its name doesn't change while he writes");
+	await leave();
+	await is("its first words", ["Can the shop"]);
+	await page.press(`[data-rbf-chat="${empty}"] a`);
+	await page.shows("it open again", ({ rows }) => rows.some(({ open, name }) => open && name === "Can the shop"));
+	await pause(1800);
+	assert.deepEqual(await now(), ["Can the shop"]);
+
+	const second = await press();
+	assert.notEqual(second, empty, "New makes another one");
+	await is("two drafts, the newer on top", ["Draft", "Can the shop"]);
+	await type("x");
+	await page.key("Backspace");
+	await pause(300);
+	await leave();
+	await is("the one he emptied gone", ["Can the shop"]);
+
+	await page.chat(other);
+	await is("the draft after a load", ["Can the shop"]);
+	const browser = await openPage(engine, world);
+	try {
+		await browser.chat(other);
+		assert.deepEqual(drafts(await browser.shown()), [], "none of it on another device");
+		assert.ok(!made.includes(await browser.pressNew()), "and New there doesn't open one that may have words here");
+	} finally {
+		await browser.close();
+	}
+
+	await page.rightClick({ session: empty } as unknown as TestChat);
+	await page.menu("chat");
+	assert.deepEqual(await page.items(), ["delete"]);
+	await page.key("Escape");
+	await page.noMenu();
+	await page.press(`[data-rbf-chat="${empty}"] a`);
+	await page.shows("it open again", ({ rows }) => rows.some(({ open, name }) => open && name === "Can the shop"));
+	await page.wait(`${BOX}?.textContent === "Can the shop"`, "his words in the text box");
+	await page.write();
+	await page.key("Enter");
+	await page.shows("a chat like any other, with a circle, and no draft", (shown) => drafts(shown).length === 0 && inGroup(shown, "new").length === 1 && shown.rows.some(({ open, group }) => open && group === "new"));
+
+	const terminal = await press();
 	await page.ev(`document.activeElement?.blur()`);
 	await page.key("t", { command: true, shift: true });
-	await pause(500);
+	await eventually("the terminal to count", async () => (await world.facts()).get(terminal)?.madeEmpty === false);
 	await leave();
-	await page.shows("the one with a terminal", (shown) => news(shown) === before + 2);
+	await is("the one with a terminal", ["Draft"]);
 
-	const made = [empty];
-	const stays = async (what: string, use: (id: string) => Promise<unknown>) => {
-		const count = news(await page.shown());
+	await press();
+	await page.ev(`(() => { const to = document.querySelector("[data-attach-drop]"), data = new DataTransfer(); data.items.add(new File(["flour"], "list.txt", { type: "text/plain" })); for (const type of ["dragenter", "dragover", "drop"]) to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: data })); })()`);
+	await page.wait(`${BOX}?.textContent.includes("list")`, "the file in the text box");
+	await leave();
+	await page.shows("the one with a file dropped in it", (shown) => drafts(shown)[0]?.includes("list") === true);
+
+	// From Enter on it's in the list at every moment, though Roam says only later that its agent runs.
+	const sends = async (words: string) => {
 		const id = await press();
-		made.push(id);
-		await use(id);
-		await leave();
-		await page.shows(what, (shown) => news(shown) === count + 1);
-	};
-	await stays("the one with a terminal opened through Search", async () => {
-		await page.press("[data-rbf-search] button");
-		await page.wait(`document.activeElement?.closest("[data-command-menu]")`, "Search");
-		for (const letter of "New terminal") await page.letter(letter);
-		await page.wait(`document.querySelector("[data-command-menu] [data-highlighted]")?.textContent.includes("erminal")`, "the command");
+		await type(words);
+		await page.ev(`(() => { window.missed = 0; const look = () => { if (${BOX}?.textContent === "" || window.left) { window.left = true; if (!document.querySelector('[data-rbf-chat="${id}"]')) window.missed++; } window.looks = requestAnimationFrame(look); }; window.left = false; look(); })()`);
 		await page.key("Enter");
-		await page.wait(`!document.querySelector("[data-command-menu]")`, "Search to close");
-		await pause(900);
-	});
-	await stays("the one with a file dropped in it", async () => {
-		await page.ev(`(() => { const to = document.querySelector("[data-attach-drop]"), data = new DataTransfer(); data.items.add(new File(["flour"], "list.txt", { type: "text/plain" })); for (const type of ["dragenter", "dragover", "drop"]) to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: data })); })()`);
-	});
-	await stays("the one with a word typed in a second browser", async (id) => {
-		const second = await openPage(engine, world);
-		try {
-			await second.chat({ path: `/at/w/${id}` });
-			await second.write();
-			await second.letter("h");
-			await eventually("the server to know", async () => (await world.facts()).get(id)?.madeEmpty === false);
-		} finally {
-			await second.close();
-		}
-	});
-	for (const [what, change] of [["pinned", { kind: "pin", before: "" }], ["asleep", { kind: "sleep", sleep: { until: "parked" } }]] as const) {
-		const id = await press();
-		made.push(id);
-		await world.asPerson(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [id as SessionId], change }, ctx));
-		await leave();
-		await page.shows(`the one that's ${what}`, ({ headings }) => headings.some(({ id }) => id === (what === "pinned" ? "pinned" : "snoozed")));
-	}
-	const sent = await press();
-	made.push(sent);
-	await page.write();
-	for (const letter of "hello") await page.letter(letter);
-	await page.key("Enter");
+		await page.wait(`${BOX}?.textContent === ""`, "the message to go");
+		return id;
+	};
+	const sent = await sends("hello");
 	await leave();
-	await eventually("the one left right after Enter to answer", async () => ((await world.facts()).get(sent)?.madeEmpty ?? false) === false);
-	await page.wait(`document.querySelector('[data-rbf-chat="${sent}"]')`, "it in the list");
-	const old = await press();
+	await page.wait(`document.querySelector('[data-rbf-chat="${sent}"]:not([data-group="draft"])')`, "the one left right after Enter as a chat");
+	assert.ok((await page.ev<number>("cancelAnimationFrame(window.looks), window.missed")) <= 15, "out of the list for 0.25 s at most, until the page sees that the box is empty");
+	const again = await sends("and this");
+	await pause(250);
+	assert.notEqual(await press(), again, "New right after a message makes another one");
 	await leave();
-	await pause(10_500);
-	await staysOpen("a New chat Roam made without us, open", elsewhere.session);
-	const listed = news(await page.shown());
-	await page.chat({ path: `/at/w/${old}` });
-	await page.write();
-	await page.letter("h");
-	await pause(500);
-	assert.equal(news(await page.shown()), listed, "an old empty one, opened by its address, isn't in the list while he writes");
-	for (const id of made) assert.notEqual(await world.nameOf({ workspace: id as WorkspaceId } as TestChat), "", "Roam still has every one of them");
+
+	// Roam puts a message back that it couldn't send, after he left. The browser tells only other windows.
+	const refused = await press();
+	await type("m");
+	await leave();
+	await page.shows("it, named by its letter", (shown) => drafts(shown).includes("m"));
+	await page.ev(`(() => { const name = Object.keys(localStorage).find((name) => name.includes("${refused}/")); localStorage.setItem(name, localStorage.getItem(name).replace('"m"', '"my words"')); })()`);
+	await page.shows("the words Roam put back", (shown) => drafts(shown).includes("my words"), 4000);
+
+	for (const id of [...made, elsewhere.session]) assert.notEqual(await world.nameOf({ workspace: id as WorkspaceId } as TestChat), "", "Roam still has every one of them");
+
+	await page.rightClick({ session: terminal } as unknown as TestChat);
+	await page.menu("chat");
+	await page.item("delete");
+	await page.wait(`document.querySelector("[role=alertdialog], [role=dialog]")?.textContent.includes("Delete this draft?")`, "the question");
+	await page.ev(`[...document.querySelectorAll("[data-rbf-delete] button, [role=dialog] button, [role=alertdialog] button")].find((e) => e.textContent.trim() === "Delete").setAttribute("data-test-delete", "")`);
+	await page.press("[data-test-delete]");
+	await page.wait(`!document.querySelector('[data-rbf-chat="${terminal}"]')`, "the draft to go");
+	await page.wait(BOX, "the text box");
+	await page.press(BOX_AT);
+	await pause(300);
+	assert.equal(await page.ev(`document.querySelector("[data-rbf-room]") === null`), true, "and no room stays behind");
 });
 
-alone("16 empty: an old empty chat isn't opened again", async (page) => {
+alone("16 draft: an old empty chat isn't opened again", async (page) => {
 	const other = await page.world.chat("Other");
 	await page.chat(other);
 	const press = async () => {
@@ -891,6 +925,8 @@ alone("16 empty: an old empty chat isn't opened again", async (page) => {
 
 scenario("17 two: two windows", async (page, engine) => {
 	const { world } = page;
+	// The server has a change in 3 ms, and the other window shows it in 50. But WebKit stops the timers of a window that isn't on the screen for a second now and then.
+	const soon = engine === "webkit" ? 2500 : 1000;
 	const chat = await world.chat(`Chat ${engine}`);
 	await page.chat(chat);
 	const second = await openPage(engine, world);
@@ -898,7 +934,7 @@ scenario("17 two: two windows", async (page, engine) => {
 		await second.chat(chat);
 		await page.circle(chat);
 		await page.item("doing");
-		await second.shows("it in Doing in the other window", (shown) => find(shown, chat)?.group === "doing", 1000);
+		await second.shows("it in Doing in the other window", (shown) => find(shown, chat)?.group === "doing", soon);
 		await world.change(chat, { kind: "status", status: "next" });
 		// Open in both, or the menu goes with its row when the other window's pick moves it to a folded group.
 		for (const window of [page, second]) {
@@ -912,7 +948,7 @@ scenario("17 two: two windows", async (page, engine) => {
 		await eventually("one of the two to win", async () => ["future", "upcoming"].includes(await has()));
 		await pause(500);
 		const won = await has();
-		for (const window of [page, second]) await window.shows(`${won} in both`, (shown) => find(shown, chat)?.status === won, 1000);
+		for (const window of [page, second]) await window.shows(`${won} in both`, (shown) => find(shown, chat)?.status === won, soon);
 	} finally {
 		await second.close();
 	}
