@@ -69,7 +69,8 @@ for (const promptBox of [false, true])
 		assert.deepEqual([...all].filter((each) => each.endsWith("/512K") && each !== "29K/512K"), ["29.2K/512K", "35K/512K", "41K/512K"]);
 		await s.ends();
 		const { first, wide, fill } = await seen(w);
-		assert.deepEqual([first, wide, fill, await heights()], [true, false, "neutral", before]);
+		// The prompt box hides the figures this one stands before.
+		assert.deepEqual([promptBox || first, wide, fill, await heights()], [true, false, "neutral", before]);
 		const name = `94-context-${promptBox ? "prompt-box" : "roam"}`;
 		for (const [form, size] of [["desktop", DESKTOP], ["phone", PHONE]] as const) {
 			await w.browser.size(size);
@@ -381,4 +382,30 @@ it("101 context: each chat its own, and a new one Roam's", T, async () => {
 	await w.open(s.path);
 	await shows(w, "50K/512K");
 	assert.deepEqual(w.browser.errors, []);
+});
+
+const NAMED = `(() => { const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true }); const named = { "gray, light": [92, 92, 92], "gray, dark": [176, 176, 176], "violet, light": [129, 91, 210], "violet, dark": [152, 125, 222] }; return (color) => { pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); const got = [...pen.getImageData(0, 0, 1, 1).data]; return Object.keys(named).find((name) => named[name].every((part, i) => Math.abs(part - got[i]) <= 3)) ?? got.join(" "); }; })()`;
+it("119 ring: AGY's count is the one ring, and Roam's after a switch", T, async () => {
+	const { s, w } = await opened({ promptBox: true });
+	const now = () => w.browser.evaluate(`(() => {
+		const all = [...document.querySelectorAll('[data-composer-footer] [data-figure="context"]')].filter((e) => e.checkVisibility({ visibilityProperty: true }));
+		return { agys: all.map((e) => e.hasAttribute("data-agy-context")), says: all.map((e) => e.getAttribute("data-rbf-tip")), ring: all.map((e) => e.getAttribute("data-rbf-ring")), color: all.map((e) => (${NAMED})(/conic-gradient\\((.*?\\)) [\\d.]+%/.exec(getComputedStyle(e.querySelector("[aria-valuenow] > span")).backgroundImage)?.[1])), cost: document.querySelector('[data-composer-footer] [data-figure="cost"]').checkVisibility() };
+	})()`) as Promise<{ agys: boolean[]; says: string[]; ring: string[]; color: string[]; cost: boolean }>;
+	let ends = 0;
+	for (const [tokens, says] of [[200_000, "39% used, 200K"], [440_000, "85% used, 440K"], [500_000, "97% used, 500K"], [530_000, "100% used, 512K"]] as const) {
+		await s.send(holding(tokens));
+		await s.ends(++ends);
+		const got = await eventually("the ring", now, (each) => each.says[0]?.startsWith(`Context: ${says}`) === true);
+		assert.deepEqual([got.agys, got.ring, got.cost], [[true], [tokens < 409_600 ? "far" : "near"], false]);
+		assert.ok(got.color[0]!.startsWith(tokens < 409_600 ? "gray" : "violet"), got.color[0]);
+		await w.shots(`119-${tokens / 1_000}K`);
+	}
+	await w.browser.evaluate(`document.querySelector("[data-agy-context]").click()`);
+	await w.browser.wait(`!!document.querySelector("[data-agy-context-detail]")`);
+	assert.match((await now()).says[0]!, / before it compacts$/);
+	await w.browser.evaluate(`document.querySelector("[data-agy-context]").click()`);
+	await s.pickOther();
+	const other = await eventually("Roam's own ring", now, (each) => each.agys.length === 1 && each.agys[0] === false);
+	assert.deepEqual(other.agys, [false]);
+	await w.shots("119-other");
 });

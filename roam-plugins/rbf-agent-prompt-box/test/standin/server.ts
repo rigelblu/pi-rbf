@@ -18,7 +18,8 @@ export default defineFacet((host, self) => {
 				info: constant({
 					providerType: PROVIDER,
 					providerName: "Stand-in",
-					method: "api_key" as const,
+					// A test sets it before it starts its Roam.
+					method: (process.env.STANDIN_LOGIN === "account" ? "oauth" : "api_key") as "oauth" | "api_key",
 					status: "signedIn" as const,
 					catalog: { kind: "listed" as const },
 				}),

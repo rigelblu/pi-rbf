@@ -23,6 +23,16 @@
 	--rbf-size-box-most: 180px;
 	--rbf-size-icon: 32px;
 	--rbf-size-glyph: 20px;
+	--rbf-size-meter: 16px;
+	--rbf-size-meter-line: 2.5px;
+	--rbf-size-meter-mark: 1.5px;
+	--rbf-size-tip: 22px;
+	--rbf-time-tip: 350ms;
+	--rbf-page-tip: light-dark(#292929, #e9e9e5);
+	--rbf-text-tip: light-dark(#f5f5f3, #1c1c1c);
+	/* Roam's own violet, by its name. */
+	--rbf-fill-compact: light-dark(var(--primitive-color-amethyst-violet-500), var(--primitive-color-amethyst-violet-400));
+	--rbf-type-tip: 400 12px / 16px var(--rbf-font);
 	--rbf-size-row: 36px;
 	--rbf-size-menu: 284px;
 	--rbf-size-skills-most: 264px;
@@ -168,6 +178,180 @@
 :global([data-composer-footer] button) {
 	color: var(--rbf-text-soft);
 	font: var(--rbf-type-note);
+}
+
+/* How full and what it costs (figures.tsx). Each rule asks for our mark: without it the line is Roam's own. */
+:global([data-composer-footer][data-rbf-context] :is([data-figure="cache"], [data-figure="context"] :is([data-figure-value], [data-figure-loading]))),
+:global([data-composer-footer][data-rbf-context="off"] [data-figure="context"]),
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-ring="none"]),
+:global([data-composer-footer][data-rbf-cost="off"] [data-figure="cost"]) {
+	display: none;
+}
+
+/* Without its number the button would be as low as the ring. */
+:global([data-composer-footer][data-rbf-context] [data-figure="context"]) {
+	position: relative;
+	align-items: center;
+	align-self: center;
+	box-sizing: border-box;
+	min-block-size: 24px;
+}
+
+:global([data-composer-footer][data-rbf-context="waiting"] [data-figure="context"]) {
+	visibility: hidden;
+}
+
+/* The ring, on Roam's meter. It fills from the top, clockwise. */
+:global([data-composer-footer][data-rbf-context] [data-figure="context"] [aria-valuenow]) {
+	--rbf-ring-used: var(--rbf-text-soft);
+
+	position: relative;
+	display: block;
+	inline-size: var(--rbf-size-meter);
+	block-size: var(--rbf-size-meter);
+}
+
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-ring="near"] [aria-valuenow]) {
+	--rbf-ring-used: var(--rbf-fill-compact);
+}
+
+:global([data-composer-footer][data-rbf-context] [data-figure="context"] [aria-valuenow] > span) {
+	inline-size: 100%;
+	block-size: 100%;
+	border-radius: 50%;
+	background: conic-gradient(var(--rbf-ring-used) var(--rbf-share, 0%), var(--rbf-fill-press) 0);
+	mask: radial-gradient(closest-side, #0000 calc(100% - var(--rbf-size-meter-line)), #000 calc(100% - var(--rbf-size-meter-line) + 0.5px));
+}
+
+:global([data-composer-footer][data-rbf-context] [data-figure="context"] [aria-valuenow] > span > span) {
+	display: none;
+}
+
+/* The line at 80%, until the ring gets there: 80% of a turn from the top. */
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-ring="far"] [aria-valuenow])::after {
+	content: "";
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-start: calc(50% - var(--rbf-size-meter-mark) / 2);
+	inline-size: var(--rbf-size-meter-mark);
+	block-size: var(--rbf-size-meter-line);
+	background: var(--rbf-fill-compact);
+	transform: rotate(288deg);
+	transform-origin: 50% calc(var(--rbf-size-meter) / 2);
+}
+
+/* Codex: only the tokens used are known, so they stand there as words. */
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-ring="words"] [aria-valuenow]) {
+	display: none;
+}
+
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-ring="words"])::before {
+	content: attr(data-rbf-tip);
+	white-space: nowrap;
+}
+
+/* Its tooltip. Roam's ::after is where the button can be pressed. */
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-tip]:not([data-rbf-ring="words"]))::before {
+	content: attr(data-rbf-tip);
+	position: absolute;
+	inset-block-end: calc(100% + 4px);
+	inset-inline-end: 0;
+	z-index: 1;
+	box-sizing: border-box;
+	min-block-size: var(--rbf-size-tip);
+	padding: 3px 8px;
+	border-radius: 4px;
+	background: var(--rbf-page-tip);
+	color: var(--rbf-text-tip);
+	font: var(--rbf-type-tip);
+	white-space: nowrap;
+	pointer-events: none;
+	visibility: hidden;
+}
+
+:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-tip]:not([data-rbf-ring="words"]):focus-visible:not([data-popup-open]))::before {
+	visibility: visible;
+}
+
+@media (hover: hover) {
+	:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-tip]:not([data-rbf-ring="words"]):hover:not([data-popup-open], :active))::before {
+		visibility: visible;
+		transition: visibility 0s var(--rbf-time-tip);
+	}
+}
+
+/* On one line it would run out of a narrow box, where Roam cuts it off. The cost and the model stand at its right. */
+@container (inline-size < 540px) {
+	:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-tip]:not([data-rbf-ring="words"]))::before {
+		inline-size: 176px;
+		text-align: start;
+		white-space: normal;
+	}
+}
+
+@container (inline-size < 380px) {
+	:global([data-composer-footer][data-rbf-context] [data-figure="context"][data-rbf-tip]:not([data-rbf-ring="words"]))::before {
+		inline-size: 132px;
+	}
+}
+
+@media (forced-colors: active) {
+	:global([data-composer-footer][data-rbf-context] [data-figure="context"] [aria-valuenow]) {
+		forced-color-adjust: none;
+	}
+}
+
+/* Nearly full, and the send keys beside it: no room for the model's name or the cost. */
+@container (inline-size < 600px) {
+	:global([data-composer-footer][data-rbf-context="on"]:has([data-rbf-ring="near"])):has(.keys) :is(.model, [data-figure="cost"]) {
+		display: none;
+	}
+}
+
+@container (inline-size < 340px) {
+	:global([data-composer-footer][data-rbf-context]:not(:has([data-rbf-ring="near"])) [data-figure="context"]) {
+		display: none;
+	}
+
+	:global([data-composer-footer][data-rbf-context="on"]:has([data-rbf-ring="near"])) .model {
+		display: none;
+	}
+}
+
+.settings {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.figureRow {
+	display: flex;
+	align-items: center;
+	gap: 20px;
+	min-block-size: 36px;
+}
+
+/* In line with Roam's own headings. */
+.figureRow,
+.hint {
+	padding-inline: 6px;
+}
+
+.modelName {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.switch {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	inline-size: 92px;
 }
 
 .keys {

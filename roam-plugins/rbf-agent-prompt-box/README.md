@@ -7,6 +7,8 @@ You write to your agents in a box that's one line tall until you write more. Eve
 - **`/` anywhere in a message** lists your skills. ↵ picks one, and it reads as a blue word in your sentence
 - **Pictures you attach** stand above your words, each with a number. "Image 1" stands in your sentence, right where you pasted it, and in the sent message too
 - **While an agent works,** the words under the box say what each key does: ↵ sends at its next step, ⌥↵ when it's done
+- **How full a chat is** stands under the box as a small ring. It's full where the agent shortens the chat by itself, and violet from 80%. Point at it for the number. Press it for the tokens, and the cache where Roam draws it
+- **What a chat cost** stands there only for models you pay by use. Your own settings → *Context and cost* switches the ring and the cost for each model
 - **Stop an agent** with Escape, wherever your cursor is in its chat, or with *Stop*, which stays beside *Send* while you write. What you wrote stays
 - **The +** adds a file, and so does ⌘U. *Feature* is there, and says "Coming soon"
 - **`/compact`** is listed at the start of a message, as in Roam
@@ -16,7 +18,7 @@ You write to your agents in a box that's one line tall until you write more. Eve
    ```bash
    bash roam-plugins/rbf-agent-prompt-box/install.sh
    ```
-   It copies 12 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
+   It copies 18 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
 2. In Pi Roam: Settings → **Plugins** → **Apply**
 3. Open any chat. The box is one line tall, and says "/ for skills, @ to mention"
 
@@ -25,6 +27,10 @@ You write to your agents in a box that's one line tall until you write more. Eve
 - **A message that ends in one word after a `/`,** like "put it in /etc" or "look in /tmp": when any skill matches that word, ↵ picks the skill, and sends nothing. With many skills, most single words match one. Press Escape first, or write `/etc/`, or send with ⌥↵
 - **Escape does its other jobs first:** it closes an open list, a menu, a picture or a button's tooltip, and the next one stops the agent. On a question card it leaves the field you're in, and keeps what you wrote there. In a terminal, a page or a field outside the chat, it does what it did before. You can change the key in Roam's own keys editor: it's called "Stop the agent"
 - **An agent gets the first 4 pictures of a message:** PNG, JPEG, GIF or WebP, up to 20 MB each. Any other stays a name, and from the fifth on a line under the pictures says so. On the start screen, a picture is gone after a reload, as in Roam alone
+- **The cost is the whole session's, at list prices.** After you change from a subscription to a model you pay by use, it also counts what the subscription paid
+- **Codex says only "75K used",** because it tells Roam a chat holds a billion tokens, so nobody knows how full it is
+- **No ring right after AGY shortened a chat.** AGY says the new size with its next answer
+- **Your switches stay** when you take the plugin out, and count again when it's back in
 - **Prompt templates** aren't listed under `/`. One you type by hand still works
 - **Deleting into a skill** turns `/check-prices` into `@check-prices`, and so does copying it from a sent message. Roam writes that `@` itself
 - **Quoting an answer** is still Roam's own way
@@ -64,6 +70,7 @@ Scenario 10 checks each of these:
 - The words name the open list in `aria-controls`
 - `data-attach-drop` is around a whole chat, its messages and its box. `stop.tsx` and `pictures.tsx` need it to tell this chat from others
 - For the pictures: `data-row-key` is `e:` and the entry's number, `data-chip-id`, `data-chip-kind`, `data-upload`, `data-mention-unavailable`, `data-file-chip`, and files he attached land in `…/Pi/uploads/<chat>/`. When one changes, names show again
+- For the ring: `data-composer-figures`, `data-figure`, `data-figure-value`, and the meter's `aria-valuenow`. When one of them is gone, Roam's own line is back, with its colors and numbers. Roam's defaults for shortening a chat, 16,384 and 32,768 tokens before the model's end and never the newest 20,000: "17 where it compacts" checks the first two. From AGY's plugin `data-agy-context` and `data-agy-compacts`
 - Roam has two entries of its own under `/`: `pi.prompt.templates` and `pi.transcript.commands`. Ours takes their place, so the page's console reports exactly two conflicts, which nobody sees in Roam itself. They're no fault: `chord page: composer part pi.prompt.templates triggers on "/" as rbf.agent-prompt-box.skills does, otherwise`, and the same for `pi.transcript.commands`
 
 ## 🟠⋯ Work on the plugin

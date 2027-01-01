@@ -12,13 +12,13 @@ import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { makeThing, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { Browser, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
+import { Browser, ids, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { SHORT, StandIn } from "./standin/contract.ts";
 
 export { context };
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = dirname(HERE);
-export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "pictures.tsx", "picture-rules.ts", "small-picture.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
+export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "figures.tsx", "figure-rules.ts", "figure-settings.tsx", "login.ts", "use-login.ts", "server.ts", "pictures.tsx", "picture-rules.ts", "small-picture.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type EngineName = "chrome" | "webkit";
@@ -121,6 +121,13 @@ export async function startWorld({ plugins, sharedRoot, slowSkills = false, mode
 		addSkill,
 		signIn,
 		projectPath: `/w/${pi}/${made.project}`,
+		pi,
+		provider: made.provider,
+		/** Runs `act` on the server with the rights of `who`, and no others. */
+		as: <T>(who: { readonly person: string; readonly name: string }, act: (ctx: any) => Promise<T>) =>
+			server.host.root(act, context, { principal: { kind: "person", person: who.person, name: who.name, signIn: ids.signIn("test") } as never }),
+		/** Someone signed in who was never let in anywhere. */
+		stranger: (name: string) => person(server, { name, in: [] as never, role: "viewer" } as never, context),
 		/** A second person in Pi. With one who may send, Alex's chats count as shared. */
 		join: (name: string, role: "participant" | "viewer") => person(server, { name, in: [pi], role }, context),
 		origin: `http://127.0.0.1:${server.port}`,

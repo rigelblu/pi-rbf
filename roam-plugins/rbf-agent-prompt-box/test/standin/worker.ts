@@ -29,6 +29,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
  * What it does, by words in the last message:
  * - SLOW3 — works for 3 seconds before it answers
  * - TALK3 — writes a few words every 50 ms, for 3 seconds
+ * - FILL85.9 — leaves the chat 85.9% full
  * - HELPER — starts a helper named "price-helper"
  * It answers `msg=` and what it got, with the text of any skill. Before that, how wide each PNG is that it got.
  */
@@ -41,7 +42,10 @@ function createStandIn(): Provider {
 			const asked = context.messages.filter((message) => message.role === "user").at(-1)?.content;
 			const text = textOf(asked);
 			const pictures = (Array.isArray(asked) ? asked : []).flatMap((part) => (part.type === "image" ? [Buffer.from(part.data, "base64").readUInt32BE(16)] : []));
-			const usage = { input: 1000, output: 10, cacheRead: 500, cacheWrite: 0, totalTokens: 1510, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+			const full = /\bFILL([\d.]+)/.exec(text);
+			const input = full === null ? 1000 : Math.round((model.contextWindow * Number(full[1])) / 100) - 510;
+			const paid = model.cost.input > 0 ? 1.24 : 0;
+			const usage = { input, output: 10, cacheRead: 500, cacheWrite: 0, totalTokens: input + 510, cost: { input: paid, output: 0, cacheRead: 0, cacheWrite: 0, total: paid } };
 			const partial: AssistantMessage = { role: "assistant", content: [{ type: "text", text: "" }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: Date.now() };
 			let said = "";
 			const say = (delta: string) => {
