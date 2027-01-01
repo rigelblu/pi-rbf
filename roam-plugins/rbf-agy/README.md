@@ -54,7 +54,7 @@ AGY decides this itself, from `toolPermission` in `~/.gemini/antigravity-cli/set
 
 ## 🟠⋯ Answer AGY's questions
 
-The question shows as a card. Pick an option, add a note if you like, and press **Send**. For an answer of your own, write it in the field. AGY gets both, and goes on in the same turn.
+The question shows as a card. Pick an option, add a note if you like, and press **Send**. For an answer of your own, write it in the field. AGY gets both, the note marked as one, and goes on in the same turn.
 
 - **Check it first:** AGY runs `/convo-is-very-best` on its own pick, then asks you again. What you've written goes along. It isn't there for a question AGY gives no field, such as a yes or no
 - **Ask me in the chat:** AGY lists the question as text and ends its turn. Your next message answers it. It's off while there are words in the field, because they'd be lost
