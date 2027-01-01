@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.40.1 (2027-01-01)
+## 🟠⋯ Fixed for End Users
+- 2027-01-01 - fix | have a message you type while AGY is quiet reach it right away in Pi Roam. Before, it waited for AGY's next step or the end of its turn. Now AGY gets it as soon as it's between two steps, for example while its subagents work, and goes on in the same turn. It still waits before AGY has said or done anything in the turn, and while another message of yours waits for after the turn. Pick another company's model while AGY is quiet, and AGY stops at once (#pi-80.7)
+
+**To get it:** run `bash roam-plugins/rbf-agy/install.sh` and press **Apply** on Roam's **Plugins** page. Tried with a scripted AGY in Pi Roam 1.12.0. Not yet with the real AGY.
+
+---
+
 # 🔵⋯ v0.40.0 (2027-01-01)
 ## 🟠⋯ Added for End Users
 - 2027-01-01 - feat | see how full AGY's context is in Pi Roam, before you change its effort or give it more work: the bar under the text box shows how many tokens AGY holds, and where AGY shortens the chat, like `29K/512K`. Before, it showed a guess like `3.8K/1B`. It changes after each of AGY's steps, and it's there again when you open the chat later. The second number is your `agyCompactAt` from Pi's `settings.json`. With another company's model picked, and where AGY can't go on in a chat, you see Roam's own number. It turns yellow at 80% and red at 95%, as Roam's bar does for every model (#pi-80.3)
