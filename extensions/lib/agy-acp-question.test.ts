@@ -505,8 +505,8 @@ describe("agyAnswerContent", () => {
 		expect(agyAnswerContent(form, [{ kind: "one", value: "2" }])).toEqual({ q1: "2" });
 	});
 
-	it("sends a pick with a note on both keys, and own text alone on the <key>_other key", () => {
-		expect(agyAnswerContent(form, [{ kind: "one", value: "2", other: "it's calmer" }])).toEqual({ q1: "2", q1_other: "it's calmer" });
+	it("sends a pick and a note that says it's one on both keys, and own text alone on the <key>_other key", () => {
+		expect(agyAnswerContent(form, [{ kind: "one", value: "2", other: "it's calmer" }])).toEqual({ q1: "2", q1_other: "Note on my pick: it's calmer" });
 		expect(agyAnswerContent(form, [{ kind: "one", other: "kiwi" }])).toEqual({ q1_other: "kiwi" });
 	});
 
@@ -1178,7 +1178,7 @@ describe("recordAnswers", () => {
 
 	it("keeps by position what Tom saw and what AGY got", () => {
 		expect(recordAnswers(form, [{ kind: "one", value: "2" }])).toEqual({ "0": { shown: "2. Red", value: { q1: "2" } } });
-		expect(recordAnswers(form, [{ kind: "one", value: "2", other: "it's calmer" }])).toEqual({ "0": { shown: `2. Red, your own: "it's calmer"`, value: { q1: "2", q1_other: "it's calmer" } } });
+		expect(recordAnswers(form, [{ kind: "one", value: "2", other: "it's calmer" }])).toEqual({ "0": { shown: `2. Red, your own: "it's calmer"`, value: { q1: "2", q1_other: "Note on my pick: it's calmer" } } });
 		expect(recordAnswers(form, [{ kind: "one", other: "kiwi" }])).toEqual({ "0": { shown: 'your own: "kiwi"', value: { q1_other: "kiwi" } } });
 	});
 

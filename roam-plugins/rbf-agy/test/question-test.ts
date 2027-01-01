@@ -31,7 +31,7 @@ it("51 question: a pick with a note goes back in the same turn", async () => {
 	assert.deepEqual([text.render(title as Parameters<typeof text.render>[0]), description], ["AGY", COLOUR.q]);
 	await s.pickIn(request, [{ picks: [2], text: "but darker" }]);
 	await s.ends();
-	assert.deepEqual(s.heard(), [{ q1: "2", q1_other: "but darker" }]);
+	assert.deepEqual(s.heard(), [{ q1: "2", q1_other: "Note on my pick: but darker" }]);
 	assert.deepEqual([s.got().length, await s.outcomes(), await s.cards()], [1, ["finished"], []]);
 	assert.deepEqual((await s.rows()).slice(1), ["text: I'll ask you now.", `step: ${COLOUR.q}`, "output: [ran] 2. Red\nbut darker", "text: Carrying on."]);
 });

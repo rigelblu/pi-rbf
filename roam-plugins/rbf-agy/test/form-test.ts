@@ -63,7 +63,7 @@ for (const place of ["chat", "Inbox"]) {
 		await w.shot(`73-${place}-2-filled`);
 		await press(w, "send");
 		await s.ends();
-		assert.deepEqual([s.heard(), s.got().length], [[{ q1: "2", q1_other: "but darker" }], 1]);
+		assert.deepEqual([s.heard(), s.got().length], [[{ q1: "2", q1_other: "Note on my pick: but darker" }], 1]);
 		await w.browser.wait(`!!document.querySelector('[data-question-answered="resolved"]')`);
 		assert.deepEqual(await w.browser.evaluate(`(() => { const card = document.querySelector('[data-question-answered="resolved"]'); return [[...card.querySelectorAll("[data-question-pick][data-checked]")].map((each) => each.dataset.questionPick), card.querySelector("textarea").value, card.querySelectorAll("button:not([disabled])").length]; })()`), [["2"], "but darker", 0]);
 		await w.shots(`73-${place}-3-answered`);
@@ -160,7 +160,7 @@ it("76 form: what he's writing stays, over another chat and a redraw", async () 
 	assert.deepEqual(await state(w), { picked: ["3"], words: ["half a thought"] });
 	await press(w, "send");
 	await s.ends();
-	assert.deepEqual(s.heard(), [{ q1: "3", q1_other: "half a thought" }]);
+	assert.deepEqual(s.heard(), [{ q1: "3", q1_other: "Note on my pick: half a thought" }]);
 	await other.answer(second.request, false);
 	await other.ends();
 });
@@ -187,7 +187,7 @@ it("76 form: a Send that fails says so, and keeps his pick and his words", async
 		await type(page2, "now");
 		await press(page2, "send");
 		await s.ends();
-		assert.deepEqual(s.heard(), [{ q1: "2", q1_other: "now" }]);
+		assert.deepEqual(s.heard(), [{ q1: "2", q1_other: "Note on my pick: now" }]);
 	} finally {
 		await page2.close(context);
 	}

@@ -2259,8 +2259,8 @@ describe("pi-21.10 AGY question, one choice", () => {
 
 		it("sends the first question's pick with its note on both its keys, beside the second question's ticks", async () => {
 			const { reply, record } = await asked([{ kind: "pick", option: 2, other: "calmer" }, { kind: "many", options: [1] }]);
-			expect(reply).toEqual({ action: "accept", content: { q1: "2", q1_other: "calmer", q2: ["1"] } });
-			expect(record.data.answers["0"]).toEqual({ shown: '2. Red, your own: "calmer"', value: { q1: "2", q1_other: "calmer" } });
+			expect(reply).toEqual({ action: "accept", content: { q1: "2", q1_other: "Note on my pick: calmer", q2: ["1"] } });
+			expect(record.data.answers["0"]).toEqual({ shown: '2. Red, your own: "calmer"', value: { q1: "2", q1_other: "Note on my pick: calmer" } });
 		});
 
 		it("answers -32603 and saves the closed line when Tom asks the second question in the chat, after answering the first", async () => {

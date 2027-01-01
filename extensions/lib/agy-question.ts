@@ -203,6 +203,9 @@ export function parseAgyQuestionForm(params: unknown): ParsedForm {
 // ─────────────────────────────────────────────────────────────────────────────
 // The reply
 
+/** AGY joins a pick and the words beside it, and reads "Omelette, two". With several picks his words can be one more choice, so they stay bare. */
+const noteOn = (words: string) => `Note on my pick: ${words}`;
+
 export function agyAnswerContent(form: AgyQuestionForm, answers: readonly FormAnswer[]): Record<string, unknown> {
 	const content: Record<string, unknown> = {};
 	form.questions.forEach((question, i) => {
@@ -215,7 +218,7 @@ export function agyAnswerContent(form: AgyQuestionForm, answers: readonly FormAn
 			default:
 				if (answer.kind === "one" && answer.value !== undefined) content[question.key] = answer.value;
 				if (answer.kind === "many" && answer.values.length > 0) content[question.key] = answer.values;
-				if (answer.other !== undefined && "otherKey" in question && question.otherKey !== undefined) content[question.otherKey] = answer.other;
+				if (answer.other !== undefined && "otherKey" in question && question.otherKey !== undefined) content[question.otherKey] = answer.kind === "one" && answer.value !== undefined ? noteOn(answer.other) : answer.other;
 		}
 	});
 	return content;
