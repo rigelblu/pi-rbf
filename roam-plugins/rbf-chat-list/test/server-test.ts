@@ -1,0 +1,178 @@
+// What the chat list does on the server, with no window open.
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { ChatFacts, AgentThread } from "../contract.ts";
+import { NEW_CHAT } from "../plugin.ts";
+import { DAY, madeAtOf } from "../rules.ts";
+import { MAKE_SESSION } from "../worker.ts";
+import { context, copyPlugin, eventually, startWorld, swap, type TestChat, type World } from "./roam.ts";
+
+const MINUTE = 60_000;
+const now = () => Date.now();
+
+/** A scenario in a Roam of its own. */
+function scenario(name: string, act: (world: World) => Promise<void>, start: () => Promise<World> = () => startWorld()) {
+	it(name, async () => {
+		const world = await start();
+		try {
+			await act(world);
+			assert.deepEqual(world.server.errors, [], "Roam's server says nothing went wrong");
+		} finally {
+			await world.close();
+		}
+	});
+}
+
+const status = async (world: World, chat: TestChat) => (await world.factOf(chat))?.status ?? "new";
+const becomes = (world: World, chat: TestChat, what: string, ms?: number) => eventually(`${chat.name} to be ${what}`, async () => (await status(world, chat)) === what, ms);
+
+scenario("10 sleep: it wakes with no window open", async (world) => {
+	const [doing, future, fresh, waits, other, archived, gone] = await Promise.all(["Doing one", "Future one", "New one", "Waits for another", "The other", "Archived one", "Gone one"].map((name) => world.chat(name)));
+	await world.change(doing!, { kind: "status", status: "doing" });
+	await world.change(future!, { kind: "status", status: "future" });
+	const placed = (await world.factOf(doing!))!.placedAt;
+	for (const chat of [doing!, future!, fresh!, archived!]) await world.change(chat, { kind: "sleep", sleep: { until: "hour" } });
+	assert.equal(await status(world, doing!), "snoozed");
+	assert.ok(Math.abs((await world.factOf(doing!))!.wakeAt - now() - 60 * MINUTE) < MINUTE, "an hour from now, by the server's clock");
+	await world.change(waits!, { kind: "sleep", sleep: { until: "chat", after: other!.session } });
+	await assert.rejects(world.change(other!, { kind: "sleep", sleep: { until: "chat", after: waits!.session } }), /waits-for-itself/);
+
+	await world.archive(archived!, true);
+	const due = now() + 1500;
+	for (const chat of [doing!, future!, fresh!, archived!]) await world.rewrite(chat, { wakeAt: due });
+	await becomes(world, doing!, "doing");
+	assert.ok(now() >= due, "not before its time");
+	await becomes(world, future!, "future");
+	await becomes(world, fresh!, "doing");
+	const woken = (await world.factOf(doing!))!;
+	assert.deepEqual([woken.placedAt, woken.unreadSince === woken.lineAt, woken.lineAt >= due, woken.wakeAt], [placed, true, true, 0]);
+	assert.equal(await status(world, archived!), "snoozed", "it sleeps on in the archive");
+	await world.archive(archived!, false);
+	await becomes(world, archived!, "doing");
+
+	assert.equal(await status(world, waits!), "snoozed");
+	await world.change(other!, { kind: "status", status: "closed" });
+	await becomes(world, waits!, "doing");
+	for (const leave of [world.archive.bind(undefined, gone!, true), () => world.archive(gone!, false).then(() => world.remove(gone!))]) {
+		await world.change(waits!, { kind: "sleep", sleep: { until: "chat", after: gone!.session } });
+		await leave();
+		await becomes(world, waits!, "doing");
+	}
+});
+
+scenario("10 sleep: 60 chats and a restart wake nobody and close nobody", async (world) => {
+	const chats: TestChat[] = [];
+	for (let i = 0; i < 60; i++) chats.push(await world.chat(`Chat ${i}`));
+	// The newest stand first in Roam's list, so these two are past its first 50 rows.
+	const [far, thread] = chats as [TestChat, TestChat];
+	const [sleeper, parent] = chats.slice(-2) as [TestChat, TestChat];
+	// Else the one it waits for closes by itself, and waking is right.
+	await world.change(far, { kind: "status", status: "next" });
+	await world.change(sleeper, { kind: "sleep", sleep: { until: "chat", after: far.session } });
+	await world.change(thread, { kind: "made", parent: parent.session });
+	await world.change(thread, { kind: "status", status: "doing" });
+	await new Promise((resolve) => setTimeout(resolve, 2100));
+	await world.restart();
+	await new Promise((resolve) => setTimeout(resolve, 3000));
+	assert.equal(await status(world, sleeper), "snoozed");
+	assert.equal(await status(world, parent), "new");
+	assert.equal(await status(world, chats[30]!), "closed", "a quiet one does close, so the server did look");
+}, async () => startWorld({ plugin: await copyPlugin((file, text) => (file === "rules.ts" ? swap(text, "QUIET_MS = 3 * DAY", "QUIET_MS = 2000") : text)) }));
+
+scenario("12 quiet: new chats close by themselves", async (world) => {
+	const names = ["Quiet", "In Doing", "Asleep", "Pinned", "Works", "Asks", "Unread", "Read", "Over Doing", "Over a question", "A thread in Doing", "A thread that asks", "From the archive", "Today"] as const;
+	const chats = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await world.chat(name)] as const))) as Record<(typeof names)[number], TestChat>;
+	// What keeps a chat open comes first: the server looks after every change, and closes what's quiet by then.
+	await world.change(chats["In Doing"], { kind: "status", status: "doing" });
+	await world.change(chats.Asleep, { kind: "sleep", sleep: { until: "parked" } });
+	await world.change(chats.Pinned, { kind: "pin", before: "" });
+	await world.asks(chats.Asks, "Which flour?");
+	await world.change(chats["A thread in Doing"], { kind: "made", parent: chats["Over Doing"].session });
+	await world.change(chats["A thread in Doing"], { kind: "status", status: "doing" });
+	await world.change(chats["A thread that asks"], { kind: "made", parent: chats["Over a question"].session });
+	await world.asks(chats["A thread that asks"], "Light or dark?");
+	await world.change(chats["From the archive"], { kind: "brought-back" });
+	const long = now() - 9 * DAY;
+	await world.reads(chats.Unread, long - 1);
+	await world.reads(chats.Read, long);
+	for (const name of names) {
+		if (name === "Today") continue;
+		await world.says(chats[name], { touchedAt: long, attention: name === "Works" ? "working" : "none", answeredAt: name === "Unread" || name === "Read" ? long : 0 });
+	}
+	await becomes(world, chats.Quiet, "closed", 20_000);
+	assert.equal(await status(world, chats.Read), "closed");
+	const fact = (await world.factOf(chats.Quiet))!;
+	assert.equal(fact.closedBy, "quiet");
+	for (const name of names) if (!["Quiet", "Read", "In Doing", "Asleep", "A thread in Doing"].includes(name)) assert.equal(await status(world, chats[name]), "new", name);
+
+	await world.send(chats.Quiet, "hello");
+	await becomes(world, chats.Quiet, "new");
+	// A message to an agent that still works starts no new run.
+	await eventually("its answer", async () => (await world.answered(chats.Quiet)) > long);
+	await world.change(chats.Quiet, { kind: "status", status: "closed" });
+	await world.send(chats.Quiet, "hello again");
+	await becomes(world, chats.Quiet, "doing");
+}, async () => startWorld({ plugin: await copyPlugin((file, text) => (file === "rules.ts" ? swap(text, "return Number.isFinite(ms) ? ms : 0;", "return ms * 0;") : text)) }));
+
+scenario("7 line: the server notes when a chat broke, and a restart isn't a break", async (world) => {
+	const [breaks, closed] = [await world.chat("Breaks"), await world.chat("Closed while it works")];
+	const before = now();
+	await world.send(breaks, "BREAK");
+	const broke = await eventually("the break to be noted", async () => (await world.factOf(breaks))?.brokeAt);
+	assert.ok(broke >= before && broke <= now());
+	await world.change(breaks, { kind: "read" });
+	const seen = (await world.factOf(breaks))!;
+	await world.restart();
+	await new Promise((resolve) => setTimeout(resolve, 2000));
+	assert.deepEqual(await world.factOf(breaks), seen);
+
+	await world.send(closed, "TALK2");
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	await world.change(closed, { kind: "status", status: "closed" });
+	await new Promise((resolve) => setTimeout(resolve, 3000));
+	assert.equal(await status(world, closed), "closed", "finishing doesn't bring it back");
+
+	const sentBack = await world.chat("Sent back");
+	await world.change(sentBack, { kind: "send-back" });
+	assert.ok((await world.factOf(sentBack))!.unreadSince > 0);
+	await world.send(sentBack, "go on");
+	await eventually("the mark to go", async () => (await world.factOf(sentBack))!.unreadSince === 0);
+});
+
+scenario("15 under: a chat an agent starts stands under its own, and a deleted one's threads move up", async (world) => {
+	const top = await world.chat("Top");
+	await world.lets(top);
+	await world.send(top, `MAKE=${top.parent}`);
+	const helper = await eventually("the helper under its agent's chat", async () => [...(await world.facts()).values()].find(({ parent, byAgent }) => byAgent && parent === top.session));
+	assert.notEqual(helper.session, top.session);
+
+	const [middle, last] = [await world.chat("Middle"), await world.chat("Last")];
+	await world.change(middle, { kind: "made", parent: top.session });
+	await world.change(last, { kind: "made", parent: middle.session });
+	await assert.rejects(world.change(top, { kind: "made", parent: last.session }), /under-itself/);
+	await world.remove(middle);
+	await eventually("the last to move up", async () => (await world.factOf(last))?.parent === top.session);
+	assert.equal(await world.factOf(middle), undefined, "nothing of the deleted chat is kept");
+});
+
+scenario("20 safe: who may call what", async (world) => {
+	const [mine, his] = [await world.chat("Mine"), await world.chat("His")];
+	await world.change(his, { kind: "status", status: "doing" });
+	const as = (principal: object) => <T>(act: (ctx: any) => Promise<T>) => world.server.host.root(act, context, { principal: principal as never });
+	const worker = as({ kind: "worker", session: mine.session });
+	await assert.rejects(worker(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /only a person/);
+	await assert.rejects(world.asServer(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /only a person/, "nobody signed in");
+	await assert.rejects(worker(async (ctx) => (await ctx.get(AgentThread, {})).attach({ child: his.session }, ctx)), /not-just-made/);
+	assert.equal((await world.factOf(his))!.parent, "");
+	await assert.rejects(world.asPerson(async (ctx) => (await ctx.get(AgentThread, {})).attach({ child: his.session }, ctx)), /only a chat's own program/);
+});
+
+scenario("21 lean: each thing in Roam we lean on", async (world) => {
+	const before = now();
+	const chat = await world.chat(NEW_CHAT);
+	const made = madeAtOf(chat.session);
+	assert.ok(made >= before - 5000 && made <= now() + 5000, `a chat's id starts with the time it was made (UUIDv7). ${chat.session} says ${new Date(made).toISOString()}`);
+	await world.lets(chat);
+	await world.send(chat, `MAKE=${chat.parent}`);
+	await eventually(`Roam's tool ${MAKE_SESSION} to say which chat it made, as { session }`, async () => [...(await world.facts()).values()].some(({ parent, byAgent }) => byAgent && parent === chat.session));
+});
