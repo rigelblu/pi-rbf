@@ -6,6 +6,21 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.39.0 (2026-12-31)
+## 🟠⋯ Added for End Users
+- 2026-12-31 - feat | use AGY's Claude models, in Pi and in Pi Roam: Claude Opus 5.5 and Claude Sonnet 5.5 stand in the model list next to AGY's Gemini models, at low, medium and high. They count toward your AGY plan, apart from its Gemini models. In Pi Roam, a model that runs through AGY has `(AGY)` or `(Antigravity (harness))` behind its name. A Roam that has no model yet now suggests AGY's Claude Opus 5.5. GPT-OSS stays out (#pi-115)
+- 2026-12-31 - feat | answer AGY's questions in Pi Roam: a question shows as a card in the chat and in the Inbox. Pick an option, add a note, or write your own answer, and AGY goes on in the same turn. *Check it first* has AGY run `/convo-is-very-best` on its pick and ask again. *Ask me in the chat* moves the question there (#pi-80.2)
+- 2026-12-31 - feat | show AGY a picture in Pi Roam: paste, drop or attach it, or name it with `@`. Up to four go with a message, as PNG, JPEG, GIF or WebP. One that stays behind is named under your message, with the reason (#pi-80.6)
+- 2026-12-31 - feat | see AGY's subagents in Pi Roam: how many are at work and their names stand above the text box until AGY's turn ends, and each has a row in the chat with its task. AGY doesn't say when one is done, so nothing says finished (#pi-80.5)
+
+## 🟠⋯ Fixed for End Users
+- 2026-12-31 - fix | AGY reads the note on your pick as a note, in Pi and in Pi Roam: "Omelette" with the note "two" reached it as "Omelette, two". It now reads `Note on my pick: two` (#pi-80.2)
+- 2026-12-31 - fix | use AGY in Pi Roam 1.12.0, which asks each model for its thinking levels (#pi-103)
+
+**To get it in Pi Roam:** run `bash roam-plugins/rbf-agy/install.sh` and press **Apply** on Roam's **Plugins** page. **In Pi:** copy the AGY files again, now fifteen, by [the steps in the README](extensions/README.md#-rbf-agy), and restart Pi. `rbf-question-form` needs `lib/question-typed.ts` too. Tried with the real AGY 1.6.7 on Claude Sonnet 5.5, in Pi Roam 1.12.0. Not in Pi Roam yet: `/compact` and how full AGY's context is. To stop AGY there with Escape or **Stop**, the text box has to be empty for now.
+
+---
+
 # 🔵⋯ v0.38.1 (2026-12-31)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-31 - fix | see your agent's page in your outie in Pi Roam also when the agent saved it with no `.html`: the outie showed such a page's code. When a file's name has no ending, the outie now looks at how the file starts, and `<!doctype html>` or `<html` makes it a page. Any other file without an ending still shows as text, and a file with an ending stays what its ending says. ⌥⇧O opens the file itself in your browser, and Chrome still shows the code there. To get it, run `bash roam-plugins/rbf-outie/install.sh` again and press **Apply** on Roam's **Plugins** page (#pi-83.4)
