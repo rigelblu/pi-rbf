@@ -1278,10 +1278,23 @@ module.exports = function run(cfg) {
 	}
 
 	let buf = "";
+	// An answer is dealt with before the next frame, also when one read brings both: otherwise a message right behind an approval is refused as if AGY still waited for it.
+	const frames = [];
+	let reading = false;
+	const readOn = () => {
+		reading = false;
+		while (frames.length) {
+			const m = frames.shift();
+			record({ in: shrink(logged(m)) });
+			handle(m);
+			if (m.method === undefined && frames.length) { reading = true; setImmediate(readOn); return; }
+		}
+	};
 	process.stdin.on("data", d => {
 		buf += d;
 		let i;
-		while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const m = JSON.parse(line); record({ in: shrink(logged(m)) }); handle(m); }
+		while ((i = buf.indexOf("\n")) >= 0) { frames.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
+		if (!reading) readOn();
 	});
 	process.stdin.on("end", () => {
 		record({ eof: true });
