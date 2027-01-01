@@ -890,6 +890,7 @@ it("10 leans on", async () => {
 			await page.focus();
 			assert.ok(await page.ev(`document.querySelector("${BOX}").firstElementChild.contains(document.querySelector("${TEXT}"))`), "the box's first part holds his words");
 			assert.ok(await page.ev(`document.querySelector("${BOX}").lastElementChild.matches("div") && document.querySelector("${BOX}").lastElementChild.contains(document.querySelector("[data-composer-send]"))`), "its last part holds Send");
+			assert.ok(await page.ev(`document.querySelector("${BOX}").closest("[data-attach-drop]")?.querySelector("[data-transcript]") != null`), "one part of the page holds a chat's messages and its box");
 			assert.equal((await press(page, "/zzz")).did, "sent", "with the box, /zzz is sent");
 			await page.type("run /check");
 			await page.rows("skills", "check-prices");
@@ -1018,6 +1019,7 @@ scenario("12 keys", async (page, engine) => {
 
 /** Each part of ours with an error in it. */
 const BROKEN = {
+	Stop: "function StopIn({ session, conversation, focus }: { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void }) {",
 	Keys: "function Keys() {",
 	PlusMenu: "function PlusMenu({ focus }: ComposerButtonProps) {",
 	SendKeys: "function SendKeysIn({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {",
@@ -1027,7 +1029,7 @@ const BROKEN = {
 
 for (const [part, line] of Object.entries(BROKEN))
 	it(`12 errors in ${part}`, async () => {
-		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === "web.tsx" ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
+		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Stop" ? "stop.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
 		try {
 			await inBoth(world, async (page, engine) => {
 				await page.open(`${world.origin}${(await world.chat(`Broken ${engine}`)).path}`);
@@ -1047,6 +1049,12 @@ for (const [part, line] of Object.entries(BROKEN))
 				await page.type("now");
 				await page.key("Enter");
 				await page.answer(SENTINEL);
+				if (part !== "Stop") return;
+				await page.type("SLOW20 go");
+				await page.key("Enter");
+				await page.working();
+				await page.key("Escape");
+				await page.wait(`!document.querySelector("[data-composer-stop]")`, "Roam's own Escape, in an empty box", 3000);
 			});
 		} finally {
 			await world.close();
@@ -1173,4 +1181,189 @@ it("13 install", async () => {
 	} finally {
 		await world.close();
 	}
+});
+
+const STOPS = "[data-rbf-stop], [data-composer-stop]";
+
+scenario("16 escape", async (page, engine) => {
+	const wrong: string[] = [];
+	const is = (what: string, got: unknown, want: unknown) => {
+		if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+	};
+	let session = "";
+	// The mark in Roam's list of chats. Not a Stop button: Roam takes its own away as soon as there are words in the box.
+	const mark = () => `(() => { let row = document.querySelector('[data-coding-row="${session}"]'); while (row.parentElement.querySelectorAll("[data-coding-row]").length === 1) row = row.parentElement; return row.querySelector("[data-working]") !== null; })()`;
+	const works = () => page.ev<boolean>(mark());
+	const stopped = async (what: string) => page.wait(`!${mark()}`, what, 4000).then(() => true, () => false);
+	/** A chat of its own whose agent works for 20 s, with `words` in the box. */
+	const busy = async (name: string, words = "", before = "") => {
+		const chat = await page.world.chat(`${name} ${engine}`);
+		session = chat.session;
+		await page.chat(chat);
+		if (before !== "") {
+			await page.type(before, 0);
+			await page.key("Enter");
+			await page.answer(before);
+			await page.idle();
+		}
+		await page.type("SLOW20 go", 0);
+		await page.key("Enter");
+		await page.working();
+		await page.wait(mark(), "the mark of a working agent");
+		await page.type(words, 0);
+		await pause(250);
+	};
+	const text = async () => (await page.text()).replace(/\u00a0/g, " ");
+	const press = (init: string) => page.ev(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true, composed: true, ${init} }))`);
+	const field = (inside: string) => page.ev(`(() => { const f = document.createElement("textarea"); f.id = "test-field"; f.value = "half an answer"; f.style.cssText = "position:fixed;top:0;left:0"; document.querySelector(${JSON.stringify(inside)}).append(f); f.focus(); })()`);
+	const inField = () => page.ev<[boolean, string]>(`(() => { const f = document.querySelector("#test-field"); return [document.activeElement === f, f.value]; })()`);
+
+	for (const words of ["", " ", "wait"]) {
+		await busy(`Escape with "${words}"`, words);
+		await page.key("Escape");
+		is(`Escape with "${words}" in the box stops`, await stopped("a stop"), true);
+		is("and the words stay", await text(), words);
+	}
+	await page.type(" more", 0);
+	await page.key("Escape");
+	await pause(200);
+	is("Escape with no agent at work does nothing", await text(), "wait more");
+
+	await busy("Nowhere", "wait");
+	await page.ev("document.activeElement.blur()");
+	await page.key("Escape");
+	is("Escape with the cursor nowhere stops", await stopped("a stop"), true);
+
+	// An answer has a button to copy it.
+	await busy("On a button", "", "hello");
+	const copy = `document.querySelector('[data-attach-drop] button[aria-label="Copy answer"]')`;
+	await page.wait(copy, "the answer's Copy button");
+	await page.ev(`${copy}.focus()`);
+	await page.wait(`[...document.querySelectorAll("[role=tooltip], [class*=tooltip-module]")].some((e) => e.textContent === "Copy answer")`, "its tooltip");
+	await pause(300);
+	await page.key("Escape");
+	await pause(500);
+	is("the first Escape closes a button's tooltip", [await works(), await page.ev(`document.activeElement === ${copy}`)], [true, true]);
+	await page.key("Escape");
+	is("Escape on a button of the chat stops", await stopped("a stop"), true);
+
+	await busy("A card's field");
+	await field("[data-attach-drop]");
+	await page.key("Escape");
+	await pause(500);
+	is("the first Escape in a card's field leaves it", [await works(), ...(await inField())], [true, false, "half an answer"]);
+	await page.key("Escape");
+	is("the second stops", await stopped("a stop"), true);
+
+	await busy("Other places", "run /check");
+	await page.rows("skills", "check-prices");
+	await page.key("Escape");
+	await pause(400);
+	is("the first Escape closes the list", [(await page.list()).open, await works()], [false, true]);
+	await page.press(PLUS);
+	await page.wait(`document.querySelector("[data-rbf-menu]")`, "the + menu");
+	await pause(200);
+	await page.key("Escape");
+	await page.wait(`!document.querySelector("[data-rbf-menu]")`, "a closed + menu");
+	await pause(400);
+	is("Escape closes the + menu", await works(), true);
+	await field("body");
+	await page.key("Escape");
+	await pause(500);
+	is("a field outside the chat keeps its Escape", [await works(), ...(await inField())], [true, true, "half an answer"]);
+	await page.focus();
+	await press("isComposing: true");
+	await press("repeat: true");
+	await pause(500);
+	is("a letter being chosen, and a held key", await works(), true);
+	await page.key("Escape");
+	is("then Escape stops", await stopped("a stop"), true);
+	is("with the words as they were", await text(), "run /check");
+
+	const listed = await page.world.chat(`From the list ${engine}`);
+	await page.chat(listed);
+	await page.type("SLOW20 go", 0);
+	await page.key("Enter");
+	await page.working();
+	await page.chat(await page.world.chat(`Another ${engine}`));
+	// Not by its place: the other engine's new chats move the list.
+	await page.ev(`(() => { const row = document.querySelector('a[href*="${listed.session}"]'); row.focus(); row.click(); })()`);
+	await page.working();
+	session = listed.session;
+	await pause(500);
+	await page.key("Escape");
+	is("a chat he just opened from the list", await stopped("a stop"), true);
+
+	await busy("The button", "wait");
+	if (!(await page.seen("[data-rbf-stop]"))) return assert.deepEqual([...wrong, "Stop isn't there with words in the box"], []);
+	const [stop, send] = [await page.rect("[data-rbf-stop]"), await page.rect("[data-composer-send]")];
+	is("Stop stands left of Send, as big", [Math.round(send.x - stop.right), stop.width, stop.height, stop.y], [4, 32, 32, send.y]);
+	is("one Stop", await page.ev(`document.querySelectorAll('${STOPS}').length`), 1);
+	await page.snap("16-stop");
+	await page.press("[data-rbf-stop]");
+	is("Stop stops", await stopped("a stop"), true);
+	is("and the cursor is back in the words", [await text(), await page.ev(`document.activeElement === document.querySelector(${JSON.stringify(TEXT)})`)], ["wait", true]);
+	is("Send hasn't moved", (await page.rect("[data-composer-send]")).x, send.x);
+
+	await busy("Waiting messages", "later");
+	await page.key("Enter", { option: true });
+	await page.wait(`document.querySelector("[data-transcript-note]")`, "a waiting message");
+	await page.type("wait", 0);
+	await page.key("Escape");
+	await page.key("Escape");
+	is("Escape twice stops", await stopped("a stop"), true);
+	await page.wait(`document.querySelector(${JSON.stringify(TEXT)}).innerText.includes("later")`, "the waiting message, back in the box").catch(({ message }) => wrong.push(message));
+	is("beside what he wrote", (await text()).split(/\s+/).sort(), ["later", "wait"]);
+	await page.clear();
+	await page.type("one more", 0);
+	await page.key("Enter");
+	await page.answer("one more");
+	assert.deepEqual(wrong, []);
+});
+
+scenario("16 two chats", async (page, engine) => {
+	const { world } = page;
+	const chat = await world.chat(`Main ${engine}`);
+	await page.chat(chat);
+	await page.type("HELPER please");
+	await page.key("Enter");
+	await page.wait(`document.querySelector("[data-subagents-summary]")`, "a helper", 25_000);
+	await page.idle();
+	const helper = await world.withAgent(chat.session, async (agent, ctx) => {
+		const watched = await agent.subagents.watch(ctx);
+		const [row] = watched.value.rows;
+		await watched.stop();
+		return row.conversation as string;
+	});
+	await page.open(`${world.origin}${chat.path}/-/~side/pi.subagents.pane/${helper}`);
+	const theirs = `document.querySelector('[data-subagents-pane]')`;
+	const his = `[...document.querySelectorAll("[data-attach-drop]")].find((e) => !e.querySelector("[data-subagents-pane]"))`;
+	await page.wait(`${theirs}?.querySelector("[data-message]") && ${his}?.querySelector("[data-message]")`, "the chat, and its helper's beside it");
+	await pause(800);
+	/** Roam's own Stop, in an empty box. */
+	const works = (where: string) => page.ev<boolean>(`${where}.querySelector("[data-composer-stop]") !== null`);
+	const into = (where: string) => page.ev(`${where}.querySelector("[data-message]").focus()`);
+	for (const where of [his, theirs]) {
+		await into(where);
+		await page.type("SLOW20 go", 0);
+		await page.key("Enter");
+		await page.wait(`${where}.querySelector("[data-composer-stop]")`, "an agent at work");
+	}
+	await into(his);
+	await page.type("wait");
+	await page.wait(`${his}.querySelector("[data-message]").innerText.includes("wait")`, "his words in the chat he's in", 3000);
+	await page.snap("16-two");
+	await page.key("Escape");
+	await pause(1000);
+	for (let i = 0; i < 4; i++) await page.key("Backspace");
+	await pause(400);
+	assert.deepEqual([await works(his), await works(theirs)], [false, true], "only the chat he's in stops");
+	await page.ev(`${theirs}.querySelector("[data-message]").focus()`);
+	const { x, y } = await page.ev<{ x: number; y: number }>(`(() => { const r = ${theirs}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 3 }; })()`);
+	await page.click(x, y);
+	await pause(200);
+	assert.equal(await page.ev(`document.activeElement.closest("[data-message]") === null`), true, "a click in a chat takes the cursor out of its box");
+	await page.key("Escape");
+	await pause(1200);
+	assert.equal(await works(theirs), false, "with the cursor nowhere, the one he used last");
 });

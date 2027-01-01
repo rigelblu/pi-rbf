@@ -1,13 +1,13 @@
 import { Composer, type ComposerSuggestionTrigger, IconButton } from "@earendil-works/elanor-react";
-import { defineFacet, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type MentionTypeName, rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	Components,
+	command,
 	componentOf,
 	Menu,
-	useAction,
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
@@ -18,11 +18,13 @@ import {
 	composerPart,
 	type TextSourceProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
 import { FeatureIcon, FolderIcon, MachineIcon, PlusIcon, UploadIcon } from "./icons.tsx";
 import { messages, ROAM_WORDS, promptBoxPlugin } from "./plugin.ts";
+import { Stop, StopAgent } from "./stop.tsx";
 import styles from "./web.module.css";
+import { useWorking } from "./working.ts";
 
 const COMPACT = "compact";
 const SKILL = "pi.prompt.skill" as MentionTypeName;
@@ -58,6 +60,9 @@ function Plus(props: ComposerButtonProps) {
 			</Safe>
 			<Safe>
 				<PlusMenu {...props} />
+			</Safe>
+			<Safe>
+				<Stop {...props} />
 			</Safe>
 		</>
 	);
@@ -166,40 +171,6 @@ function useListPlace(here: RefObject<HTMLElement | null>) {
 	}, [here]);
 }
 
-/** Whether the agent works, from the feed Roam's own box holds too. The page updates only when it flips. */
-function useWorking(session: SessionId, conversation: ConversationKey): boolean {
-	const hold = useHeld(AgentConversation, { session, conversation }, NO_READ);
-	const feed = hold.kind === "ready" ? hold.held : undefined;
-	const reader = feed?.can.read;
-	const { overlap } = useAction(feed);
-	const [working, setWorking] = useState(false);
-	useEffect(() => {
-		if (reader === undefined) return;
-		const abort = new AbortController();
-		let stop: (() => Promise<unknown>) | undefined;
-		const apply = (view: unknown) => {
-			// Null while the chat isn't there.
-			const { docs } = (view ?? {}) as { readonly docs?: { readonly "pi.live"?: { readonly run?: unknown } } };
-			setWorking(docs?.["pi.live"]?.run !== undefined);
-		};
-		void overlap((ctx) => reader.view.watch(withAbortSignal(abort.signal, ctx))).then((result) => {
-			if (result.kind !== "done") return;
-			const watched = result.value;
-			if (abort.signal.aborted) return void watched.stop();
-			stop = () => watched.stop();
-			apply(watched.value);
-			watched.start(async (call) => {
-				if (!abort.signal.aborted && call.kind === "value") apply(call.value);
-			});
-		});
-		return () => {
-			abort.abort();
-			void stop?.();
-		};
-	}, [reader, overlap]);
-	return working;
-}
-
 function SendKeys({ where: { session, conversation } }: ComposerButtonProps) {
 	if (session === undefined || conversation === undefined) return null;
 	return (
@@ -278,6 +249,7 @@ export default defineFacet((_host, self) => {
 		{ namespace: "pi.transcript", locale: "en", override: true, messages: ROAM_WORDS },
 	]);
 	self.contribute(Components, [componentOf(ComposerFooterView, Footer, { replaces: true })]);
+	command(self, StopAgent);
 	composerPart(self, { slot: "controls", part: promptBoxPlugin.id("plus"), component: Plus });
 	composerPart(self, { slot: "footer", part: promptBoxPlugin.id("send-keys"), component: SendKeys });
 	composerPart(self, {
