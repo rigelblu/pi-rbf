@@ -159,7 +159,7 @@ const CELLS: readonly Cell[] = [
 	["13 who gets it: queued, AGY's turn ends", "queuedAtEnd", "goesOn", "AGY", []],
 	["27 who gets it: queued, Stop", "queued", "stop", "nobody", ["stop"]],
 	["29 who gets it: queued, another model", "queued", "pick", "the other model", ["switched"]],
-	["29 who gets it: queued, another model as AGY's turn ends", "queuedAtEnd", "pick", "the other model", []],
+	["29 who gets it: queued, another model while AGY is quiet", "queuedAtEnd", "pick", "the other model", ["switched"]],
 	["17 who gets it: queued, another model and a dead worker", "queued", "pickThenDie", "the other model", ["restarted"]],
 	["17 who gets it: queued, another model and a dead worker while AGY writes", "queuedInText", "pickThenKill", "nobody", ["restarted"], "stays queued"],
 	["17 who gets it: queued, AGY dies", "queued", "agyDies", "nobody", ["lost", "unknownOutcome"]],

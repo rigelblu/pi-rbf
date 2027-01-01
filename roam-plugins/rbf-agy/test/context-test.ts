@@ -65,8 +65,8 @@ for (const promptBox of [false, true])
 		await s.send(play(["count", 29_000], ["start", "a", "ls"], ["wait", 1_200], ["done", "a", "a.txt"], ["count", 35_000], ["wait", 1_200], ["count", 41_000], ["text", "Done."], ["wait", 1_500]));
 		const all = new Set<string>();
 		await eventually("the bar follows AGY", async () => (all.add((await seen(w)).bars.join("|")), [...all]), (bars) => bars.includes("41K/512K"));
-		// The scripted AGY adds 150 with its step.
-		assert.deepEqual([...all].filter((each) => each.endsWith("/512K")), ["29.2K/512K", "35K/512K", "41K/512K"]);
+		// The scripted AGY adds 150 with its step, milliseconds after the first count, so the page shows 29K only now and then.
+		assert.deepEqual([...all].filter((each) => each.endsWith("/512K") && each !== "29K/512K"), ["29.2K/512K", "35K/512K", "41K/512K"]);
 		await s.ends();
 		const { first, wide, fill } = await seen(w);
 		assert.deepEqual([first, wide, fill, await heights()], [true, false, "neutral", before]);

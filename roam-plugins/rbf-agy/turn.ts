@@ -126,6 +126,8 @@ export class Turn {
 	readonly shown: Shown[] = [];
 	/** The step whose call Roam is running. */
 	step: Step | undefined;
+	/** An answer ended so that Roam puts a waiting message in the chat. Its next request goes on with this turn. */
+	paused = false;
 	state: TurnState | undefined;
 	why: StoppedBy = "stop";
 	/** Its outcome is stored. */
@@ -186,7 +188,19 @@ export class Turn {
 		if (end !== undefined) this.end(step, end);
 	}
 
+	/** Waits until there's something to show, at most this long. */
+	async quiet(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+		const until = AbortSignal.any([AbortSignal.timeout(ms), ...(signal === undefined ? [] : [signal])]);
+		await this.#wait(until);
+		return this.shown.length === 0 && signal?.aborted !== true;
+	}
+
 	async next(signal: AbortSignal | undefined): Promise<Shown | undefined> {
+		await this.#wait(signal);
+		return signal?.aborted === true ? undefined : this.shown.shift();
+	}
+
+	async #wait(signal: AbortSignal | undefined): Promise<void> {
 		while (this.shown.length === 0 && signal?.aborted !== true) {
 			await new Promise<void>((wake) => {
 				this.#wake = () => {
@@ -196,7 +210,6 @@ export class Turn {
 				signal?.addEventListener("abort", this.#wake);
 			});
 		}
-		return signal?.aborted === true ? undefined : this.shown.shift();
 	}
 
 	stop(why: StoppedBy) {
