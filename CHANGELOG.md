@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.42.1 (2027-01-01)
+## 🟠⋯ Improved for End Users
+- 2027-01-01 - improve | see a new chat as a draft in your chat list in Pi Roam, at the very top, until you send its first message. Before, nothing in the list showed where you were after *New*. A draft has a pencil and no circle. Leave it empty and it goes, and the list holds still until your pointer leaves it. Leave words in it and it stays, named by them, until you send, empty or delete it. Roam keeps unsent words only in the browser you wrote them in, so a draft shows only there. *Share* in the right-click menu has a new icon, two people (#pi-81.1)
+
+**To get it:** run `bash roam-plugins/rbf-chat-list/install.sh` and press **Apply** on Roam's **Plugins** page. A new chat you typed in before and never sent may show as an empty "Draft": right-click it, then *Delete*. The first time you install the chat list, the README has one line that loads it without a restart. Tried in Pi Roam 1.12.0.
+
+---
+
 # 🔵⋯ v0.42.0 (2027-01-01)
 ## 🟠⋯ Added for End Users
 - 2027-01-01 - feat | shrink a long AGY chat with `/compact` in Pi Roam, before you switch AGY's effort or model: AGY sums up what it holds and goes on in the same chat, so the switch costs less. Your messages all stay as they are. Before, Roam said "Nothing to compact yet". You see Roam's "Compacting context…" with **Cancel**, and then a line that says how it ended. Sent while AGY works, it waits until AGY is done. A message you send while AGY compacts goes to AGY right after. The bar under the text box has no first number until your next message. It pays off past about 200K tokens (#pi-80.4)
