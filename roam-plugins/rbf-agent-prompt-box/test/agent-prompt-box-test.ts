@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { ROAM_WORDS } from "../plugin.ts";
 import { context, copyPlugin, ENGINES, type EngineName, FILES, openPage, type Page, PLUGIN, pause, startWorld, swap, type World } from "./roam.ts";
-import { LONG } from "./standin/contract.ts";
+import { LONG, PRICED } from "./standin/contract.ts";
 
 const SENTINEL = "SENTINEL_PRICE_4291";
 const BOX = "[data-composer-field]";
@@ -655,11 +655,11 @@ scenario("8 narrow and start", async (page, engine) => {
 		assert.deepEqual(over, [], `${what}: nothing runs over`);
 		assert.ok(right > 0);
 	};
-	const shown = async () => Promise.all(['[data-figure="cost"]', "[data-providers-model-trigger]"].map((part) => page.seen(`${FOOT} ${part}`)));
+	const shown = async () => Promise.all(['[data-figure="context"]', "[data-providers-model-trigger]"].map((part) => page.seen(`${FOOT} ${part}`)));
 	for (const width of [660, 640, 459, 376]) {
 		await page.boxWidth(width);
 		await line(`${width} px`);
-		assert.deepEqual(await shown(), [true, true], `${width} px: the cost and the model`);
+		assert.deepEqual(await shown(), [true, true], `${width} px: the bar and the model`);
 		await page.snap(`8-${width}`);
 	}
 	await page.focus();
@@ -833,7 +833,9 @@ const DRAWN = `(() => {
 		const of = {};
 		for (const name of style) if (!moves.test(name)) of[name] = style.getPropertyValue(name);
 		seen[path] = of;
-		[...element.children].forEach((child, i) => walk(child, path + ">" + child.tagName.toLowerCase() + i));
+		// A chat goes by its name: the list has the newest first, and two browsers write in it at once.
+		const chat = (one) => { const names = one.tagName === "LI" ? one.querySelectorAll("[data-coding-row-name]") : []; return names.length === 1 ? names[0].textContent.trim() : undefined; };
+		[...element.children].forEach((child, i) => walk(child, path + ">" + child.tagName.toLowerCase() + (chat(child) ?? i)));
 	};
 	walk(document.body, "body");
 	return seen;
@@ -854,7 +856,7 @@ it("9 look changes nothing outside the box", async () => {
 					await page.idle();
 					await page.point(5, 895);
 					await pause(1500);
-					line[`${engine} ${which}`] = await page.ev(`[...document.querySelectorAll("${FOOT} button")].map((e) => [e.getAttribute("aria-label"), e.innerText.trim(), e.dataset.figure ?? ""].join(" | ")).sort()`);
+					line[`${engine} ${which}`] = await page.ev(`[...document.querySelectorAll("${FOOT} button")].map((e) => [e.getAttribute("aria-label"), e.dataset.figure ?? e.innerText.trim()].join(" | ")).sort()`);
 					for (const dark of [false, true]) {
 						await page.dark(dark);
 						await pause(400);
@@ -874,7 +876,7 @@ it("9 look changes nothing outside the box", async () => {
 		for (const dark of [false, true]) {
 			const [ours, stock] = [drawn[`${engine} ${dark} ours`]!, drawn[`${engine} ${dark} stock`]!];
 			assert.ok(Object.keys(stock).length > 60, "there's a page to compare");
-			assert.deepEqual(Object.keys(ours), Object.keys(stock), `${engine}: the same parts`);
+			assert.deepEqual(Object.keys(ours).sort(), Object.keys(stock).sort(), `${engine}: the same parts`);
 			const different = Object.keys(stock).flatMap((path) => Object.keys(stock[path]!).filter((name) => stock[path]![name] !== ours[path]![name]).map((name) => `${path} ${name}: ${stock[path]![name]} → ${ours[path]![name]}`));
 			assert.deepEqual(different.slice(0, 10), [], `${engine}, ${dark ? "dark" : "light"}`);
 		}
@@ -891,6 +893,7 @@ it("10 leans on", async () => {
 			assert.ok(await page.ev(`document.querySelector("${BOX}").firstElementChild.contains(document.querySelector("${TEXT}"))`), "the box's first part holds his words");
 			assert.ok(await page.ev(`document.querySelector("${BOX}").lastElementChild.matches("div") && document.querySelector("${BOX}").lastElementChild.contains(document.querySelector("[data-composer-send]"))`), "its last part holds Send");
 			assert.ok(await page.ev(`document.querySelector("${BOX}").closest("[data-attach-drop]")?.querySelector("[data-transcript]") != null`), "one part of the page holds a chat's messages and its box");
+			assert.ok(await page.ev(`document.querySelector('[data-composer-footer] [data-composer-figures] [data-figure="context"] [aria-valuenow]') !== null && document.querySelector('[data-composer-footer] [data-figure="context"] [data-figure-value]') !== null`), "the bar under the box, with its number");
 			assert.equal((await press(page, "/zzz")).did, "sent", "with the box, /zzz is sent");
 			await page.type("run /check");
 			await page.rows("skills", "check-prices");
@@ -1019,6 +1022,7 @@ scenario("12 keys", async (page, engine) => {
 
 /** Each part of ours with an error in it. */
 const BROKEN = {
+	Figures: "function FiguresIn({ session, conversation }: Here) {",
 	Stop: "function StopIn({ session, conversation, focus }: { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void }) {",
 	Pictures: "export function Pictures({ where }: ComposerButtonProps) {",
 	SentPictures: "export function SentPictures({ where: { session, conversation } }: ComposerButtonProps) {",
@@ -1031,7 +1035,7 @@ const BROKEN = {
 
 for (const [part, line] of Object.entries(BROKEN))
 	it(`12 errors in ${part}`, async () => {
-		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Stop" ? "stop.tsx" : part.endsWith("Pictures") ? "pictures.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
+		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Figures" ? "figures.tsx" : part === "Stop" ? "stop.tsx" : part.endsWith("Pictures") ? "pictures.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
 		try {
 			await inBoth(world, async (page, engine) => {
 				await page.open(`${world.origin}${(await world.chat(`Broken ${engine}`)).path}`);
@@ -1042,7 +1046,8 @@ for (const [part, line] of Object.entries(BROKEN))
 					assert.equal(await page.seen(PLUS), false);
 					assert.ok(await page.seen("[data-composer-attach]"), "Roam's own Attach is back");
 				}
-				if (part === "Footer") assert.ok(await page.seen('[data-figure="cost"]'), "Roam's own line is back");
+				if (part === "Figures") assert.ok((await page.seen('[data-figure="context"] [data-figure-value]')) && (await page.seen('[data-figure="cost"]')), "Roam's own numbers are back");
+				if (part === "Footer") assert.ok((await page.seen('[data-figure="context"]')) && !(await page.seen("[data-rbf-right]")), "Roam's own line is back");
 				await page.type("run /check");
 				await page.rows("skills", "check-prices");
 				await page.key("Enter");
@@ -1179,6 +1184,55 @@ it("13 install", async () => {
 			await page.key("Enter");
 			await page.answer(SENTINEL);
 			await page.answer("half a wo");
+		});
+	} finally {
+		await world.close();
+	}
+});
+
+it("13 his switches outlast the plugin", async () => {
+	const { root, run } = await installer();
+	assert.equal((await run()).code, 0);
+	const world = await startWorld({ plugins: [], sharedRoot: root });
+	const page = await openPage(ENGINES[0]!, world);
+	const cost = '[data-composer-footer] [data-figure="cost"]';
+	try {
+		const chat = await world.chat("Outlasts", PRICED as never);
+		await page.open(`${world.origin}${chat.path}?modal=pi.chrome.me/context-and-cost`);
+		await page.wait(`document.querySelector('[data-rbf-switch="cost priced"][aria-checked="true"]')`, "the switch, on");
+		await page.ev(`document.querySelector('[data-rbf-switch="cost priced"]').click()`);
+		await pause(1000);
+		await page.chat(chat);
+		await pause(500);
+		assert.equal(await page.seen(cost), false, "switched off");
+		assert.equal((await run("--remove")).code, 0);
+		await world.server.apply(context);
+		await page.chat(chat);
+		await pause(500);
+		assert.equal(await page.seen(cost), true, "Roam's own line, without the plugin");
+		assert.equal((await run()).code, 0);
+		await world.server.apply(context);
+		await page.chat(chat);
+		await pause(800);
+		assert.deepEqual([await page.seen(PLUS), await page.seen(cost)], [true, false], "back in, and still off");
+	} finally {
+		await page.close();
+		await world.close();
+	}
+});
+
+it("12 errors in the page with the switches", async () => {
+	const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === "figure-settings.tsx" ? swap(text, "export function FigureSettings() {", 'export function FigureSettings() {\n\tthrow new Error("planted");') : text))] });
+	try {
+		await inBoth(world, async (page, engine) => {
+			const chat = await world.chat(`Broken page ${engine}`);
+			await page.open(`${world.origin}${chat.path}?modal=pi.chrome.me/context-and-cost`);
+			await pause(1500);
+			assert.ok(await page.ev(`document.body.innerText.includes("Keyboard shortcuts")`), "the rest of his settings is there");
+			await page.chat(chat);
+			await page.type("still works");
+			await page.key("Enter");
+			await page.answer("still works");
 		});
 	} finally {
 		await world.close();

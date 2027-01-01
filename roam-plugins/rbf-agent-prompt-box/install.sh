@@ -16,7 +16,7 @@ ROOT="$HOME/.config/pi/plugins"
 DEST="$ROOT/ahead-rbf-agent-prompt-box"
 BACKUPS="$HOME/.config/pi/plugins-backup"
 BACKUP=""
-FILES=(plugin.json plugin.ts enter.ts icons.tsx stop.tsx working.ts pictures.tsx picture-rules.ts small-picture.ts web.tsx web.module.css LICENSE-hugeicons.md)
+FILES=(plugin.json plugin.ts enter.ts icons.tsx stop.tsx working.ts figures.tsx figure-rules.ts figure-settings.tsx login.ts use-login.ts server.ts pictures.tsx picture-rules.ts small-picture.ts web.tsx web.module.css LICENSE-hugeicons.md)
 
 STAGE=""
 TMP_FILE=""

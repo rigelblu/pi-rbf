@@ -18,9 +18,12 @@ import {
 	composerPart,
 	type TextSourceProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
+import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
-import { FeatureIcon, giveMasks, PlusIcon, UploadIcon } from "./icons.tsx";
+import { FigureSettings } from "./figure-settings.tsx";
+import { Figures } from "./figures.tsx";
+import { FeatureIcon, GaugeIcon, giveMasks, PlusIcon, UploadIcon } from "./icons.tsx";
 import { Pictures, SentPictures } from "./pictures.tsx";
 import { messages, ROAM_WORDS, promptBoxPlugin } from "./plugin.ts";
 import { Stop, StopAgent } from "./stop.tsx";
@@ -174,12 +177,19 @@ function useListPlace(here: RefObject<HTMLElement | null>) {
 	}, [here]);
 }
 
-function SendKeys({ where: { session, conversation } }: ComposerButtonProps) {
-	if (session === undefined || conversation === undefined) return null;
+function SendKeys(props: ComposerButtonProps) {
+	const { session, conversation } = props.where;
 	return (
-		<Safe>
-			<SendKeysIn conversation={conversation} session={session} />
-		</Safe>
+		<>
+			{session === undefined || conversation === undefined ? null : (
+				<Safe>
+					<SendKeysIn conversation={conversation} session={session} />
+				</Safe>
+			)}
+			<Safe>
+				<Figures {...props} />
+			</Safe>
+		</>
 	);
 }
 
@@ -254,6 +264,7 @@ export default defineFacet((_host, self) => {
 	]);
 	self.contribute(Components, [componentOf(ComposerFooterView, Footer, { replaces: true })]);
 	command(self, StopAgent);
+	preferenceSection(self, { name: "context-and-cost", title: messages.message("figures"), icon: GaugeIcon, component: FigureSettings });
 	composerPart(self, { slot: "controls", part: promptBoxPlugin.id("plus"), component: Plus });
 	composerPart(self, { slot: "footer", part: promptBoxPlugin.id("send-keys"), component: SendKeys });
 	composerPart(self, {

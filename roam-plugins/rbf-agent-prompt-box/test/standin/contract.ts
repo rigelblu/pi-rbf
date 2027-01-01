@@ -29,4 +29,8 @@ const model = (id: string, name: string) => ({
 export const SHORT = model("neon", "Neon");
 /** 40 letters. */
 export const LONG = model("long", "A model with a very long name, forty one");
-export const MODELS = [SHORT, LONG];
+/** He pays for this one. */
+export const PRICED = { ...model("priced", "Priced"), cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } };
+/** As Codex does. */
+export const ENDLESS = { ...model("endless", "Endless"), contextWindow: 1_000_000_000 };
+export const MODELS = [SHORT, LONG, PRICED, ENDLESS];
