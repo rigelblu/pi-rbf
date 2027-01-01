@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.41.0 (2027-01-01)
+## 🟠⋯ Added for End Users
+- 2027-01-01 - feat | find, pin and put away your chats in your own chat list in Pi Roam. Your chats stand in groups by what you're doing with them: Doing, Snoozed, Next, Recently Closed and Archived. Click a chat's circle to change that. Nothing moves because an agent wrote something. A chat that waits for you gets a number, and 1 has waited longest: ⌘⇧U opens it. Pin a chat to keep it on top, in your order. Put one to sleep until a time, or until another chat is closed, and it comes back by itself, also with no window open. Put one away from its circle: *Closed* only takes it out of your sight. *Archive* stops what runs in its terminals, so it asks first, and its threads go along. A chat under a chat shows under it, also one your agent starts (#pi-81.1)
+
+**To get it:** run `bash roam-plugins/rbf-chat-list/install.sh`, then quit Pi Roam and open it again. It takes the place of Roam's own list. In the first minute, chats with no status that were quiet for 3 days go to Recently Closed, and nothing in them stops. One that still waits for you stays. Pins you made in Roam's own list aren't taken over. On a phone you still have Roam's own list. To take it out, run the same file with `--remove` and press **Apply** again: no chat has changed. Tried in Pi Roam 1.12.0 with made-up chats and stand-in agents, in Chrome's engine and in Apple's. Not yet in Roam's Mac app.
+
+---
+
 # 🔵⋯ v0.40.1 (2027-01-01)
 ## 🟠⋯ Fixed for End Users
 - 2027-01-01 - fix | have a message you type while AGY is quiet reach it right away in Pi Roam. Before, it waited for AGY's next step or the end of its turn. Now AGY gets it as soon as it's between two steps, for example while its subagents work, and goes on in the same turn. It still waits before AGY has said or done anything in the turn, and while another message of yours waits for after the turn. Pick another company's model while AGY is quiet, and AGY stops at once (#pi-80.7)
