@@ -32,6 +32,8 @@
 	--rbf-text-tip: light-dark(#f5f5f3, #1c1c1c);
 	/* Roam's own violet, by its name. */
 	--rbf-fill-compact: light-dark(var(--primitive-color-amethyst-violet-500), var(--primitive-color-amethyst-violet-400));
+	/* A step lighter than the ring in dark, so it reads as text. */
+	--rbf-text-command: light-dark(var(--primitive-color-amethyst-violet-500), var(--primitive-color-amethyst-violet-300));
 	--rbf-type-tip: 400 12px / 16px var(--rbf-font);
 	--rbf-size-row: 36px;
 	--rbf-size-menu: 284px;
@@ -163,6 +165,11 @@
 :global([data-composer-footer] :is(button, [role="combobox"]):focus-visible) {
 	outline: 2px solid var(--rbf-text-link);
 	outline-offset: 2px;
+}
+
+/* Roam's own command in his words (command-color.tsx). Violet, as the ring when a chat will be shortened. */
+:global([data-composer-field] [data-message])::highlight(rbf-command) {
+	color: var(--rbf-text-command);
 }
 
 /* The line under the box. */
@@ -556,6 +563,11 @@
 :global([data-suggestion-group="pi.prompt.skill"] > [data-suggestion] > span:first-of-type),
 :global([data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion] > span:first-of-type) {
 	color: var(--rbf-text-link);
+}
+
+/* A command, in the color it has in his words. */
+:global([data-suggestion-group="rbf.agent-prompt-box.compact"] > [data-suggestion] > span:first-of-type) {
+	color: var(--rbf-text-command);
 }
 
 :global([data-suggestion-group="pi.prompt.skill"] > [data-suggestion] > span + span),

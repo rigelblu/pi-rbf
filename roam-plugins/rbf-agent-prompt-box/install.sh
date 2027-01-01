@@ -16,7 +16,7 @@ ROOT="$HOME/.config/pi/plugins"
 DEST="$ROOT/ahead-rbf-agent-prompt-box"
 BACKUPS="$HOME/.config/pi/plugins-backup"
 BACKUP=""
-FILES=(plugin.json plugin.ts enter.ts icons.tsx stop.tsx working.ts figures.tsx figure-rules.ts figure-settings.tsx login.ts use-login.ts server.ts pictures.tsx picture-rules.ts small-picture.ts web.tsx web.module.css LICENSE-hugeicons.md)
+FILES=(plugin.json plugin.ts enter.ts icons.tsx stop.tsx working.ts command-color.tsx command-rules.ts figures.tsx figure-rules.ts figure-settings.tsx login.ts use-login.ts server.ts pictures.tsx picture-rules.ts small-picture.ts web.tsx web.module.css LICENSE-hugeicons.md)
 
 STAGE=""
 TMP_FILE=""
@@ -143,13 +143,14 @@ install_file_atomic() {
 }
 
 install() {
-  local f
+  local f first=0 app="${PI_ROAM_APP:-/Applications/Pi Roam.app}"
   check_root_dir "Nothing was changed."
   check_duplicates || fail "Duplicate rbf.agent-prompt-box plugin found. Nothing was changed."
   for f in "${FILES[@]}"; do
     [[ -f "$HERE/$f" ]] || fail "$HERE/$f is missing from the repo. Nothing was changed."
   done
   if ! exists "$DEST"; then
+    first=1
     mkdir -p "$ROOT"
     # Stage into a dot-prefixed sibling dir (skipped by Pi Roam discovery) then rename atomically into place.
     STAGE="$(mktemp -d "$ROOT/.ahead-rbf-agent-prompt-box.tmp.XXXXXX")"
@@ -181,6 +182,10 @@ install() {
   extras | sed 's/^/EXTRA    /; s/$/ is not from this repo. It was left there/'
   versions || true
   echo "Installed in $DEST. If Roam is open, press Apply on its Plugins page."
+  if [[ "$first" == 1 ]]; then
+    echo "Roam doesn't notice a new plugin while it runs. If Apply doesn't show, run:"
+    echo "  \"$app/Contents/Resources/runtime/node/bin/node\" \"$app/Contents/Resources/runtime/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js\" apply"
+  fi
 }
 
 check() {
