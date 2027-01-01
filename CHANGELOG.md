@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.40.0 (2027-01-01)
+## 🟠⋯ Added for End Users
+- 2027-01-01 - feat | see how full AGY's context is in Pi Roam, before you change its effort or give it more work: the bar under the text box shows how many tokens AGY holds, and where AGY shortens the chat, like `29K/512K`. Before, it showed a guess like `3.8K/1B`. It changes after each of AGY's steps, and it's there again when you open the chat later. The second number is your `agyCompactAt` from Pi's `settings.json`. With another company's model picked, and where AGY can't go on in a chat, you see Roam's own number. It turns yellow at 80% and red at 95%, as Roam's bar does for every model (#pi-80.3)
+
+**To get it:** run `bash roam-plugins/rbf-agy/install.sh` and press **Apply** on Roam's **Plugins** page. Tried with a scripted AGY in Pi Roam 1.12.0, in Chrome's engine and in Apple's. Not yet with the real AGY. Not in Pi Roam yet: `/compact`.
+
+---
+
 # 🔵⋯ v0.39.2 (2026-12-31)
 ## 🟠⋯ Fixed for End Users
 - 2026-12-31 - fix | stop an agent with Escape or *Stop* in Pi Roam, also when you've written something or clicked in the chat. Before, Escape worked only with the cursor in an empty box, and *Send* took the place of *Stop* as soon as there were words. Now Escape stops the agent wherever your cursor is in its chat, *Stop* stays beside *Send* while you write, and what you wrote stays. An open list, menu, picture or tooltip takes the first Escape, and on a question card it only leaves the field. In your agent prompt box: run its `install.sh` again, then press **Apply** (#pi-118)
