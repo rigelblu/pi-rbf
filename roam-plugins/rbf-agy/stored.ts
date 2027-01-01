@@ -3,11 +3,13 @@ import { BACKGROUND_CONTEXT, type Context, type JsonValue, reportError, uuidv7 }
 import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { type Conversation, type ConversationId, type Entry, type EntryDraft, type EntryId, type EntryRecord, InboxDoc, type InboxItem, LiveDoc, type SubmissionId } from "@earendil-works/pi-roam/v1/worker";
 import type { Roam } from "./chat.ts";
-import { AGY_API, ChatEntry, type Line, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
+import { AGY_API, ChatEntry, type Holds, type Line, LineEntry, type LineReason, OutcomeEntry, type OutcomeReason, type RefusalReason, RefusedEntry, SentEntry, type TurnState, WakeEntry } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { Not, Waiting } from "./waiting.ts";
 
 const PAGE = 100;
+/** AGY didn't run for the message at all. */
+const NO_AGY: readonly RefusalReason[] = ["noStart", "signIn", "machine"];
 
 export type Past = {
 	readonly waiting: Waiting[];
@@ -109,6 +111,26 @@ export class Stored {
 		return { cut, answered: last !== undefined && (answerOf(last)?.api === AGY_API || sent.some(({ messages }) => messages.includes(last.id))) };
 	}
 
+	/** What AGY held at the end of its last turn. Nothing where AGY can't go on: no number is better than an old one. A fork has none of its own, because AGY's chat belongs to the parent. */
+	async holds(context: Context): Promise<Holds | undefined> {
+		const conversation = await this.conversation(context);
+		const rows = await this.#writes(context);
+		for (let cursor: Parameters<Conversation["entries"]>[2], first = true; first || cursor !== undefined; first = false) {
+			const page = await conversation.entries({ order: "descending" }, PAGE, cursor, context);
+			const mine = (first ? [...rows, ...page.items] : page.items).filter((row) => row.conversationId === this.id);
+			// From here back it's all the parent's.
+			if (mine.length === 0) return undefined;
+			for (const row of mine) {
+				if (OutcomeEntry.is(row)) return row.data.state === "unknown" ? undefined : row.data.holds;
+				// A turn without an outcome was cut off.
+				if (SentEntry.is(row) || (RefusedEntry.is(row) && NO_AGY.includes(row.data.reason))) return undefined;
+				if (answerOf(row) !== undefined && answerOf(row)?.api !== AGY_API) return undefined;
+			}
+			cursor = page.next;
+		}
+		return undefined;
+	}
+
 	async #named(all: readonly { readonly messages: readonly number[]; readonly submissions?: readonly number[] }[], context: Context): Promise<Set<number>> {
 		for (const submission of all.flatMap((data) => (data.submissions ?? []) as readonly SubmissionId[])) if (!this.#queued.has(submission)) this.#queued.set(submission, undefined);
 		for (const [submission, entry] of this.#queued) if (entry === undefined) this.#queued.set(submission, await this.#placed(submission, context));
@@ -174,10 +196,10 @@ export class Stored {
 		}
 	}
 
-	async outcome(turn: string, state: TurnState, reason: OutcomeReason | null): Promise<void> {
+	async outcome(turn: string, state: TurnState, reason: OutcomeReason | null, holds?: Holds): Promise<void> {
 		log("ended", { turn, state, reason });
 		// Without its outcome, the next message finds a turn that never ended, and is refused.
-		await this.tell(OutcomeEntry, { turn, state, reason });
+		await this.tell(OutcomeEntry, { turn, state, reason, ...(holds && { holds }) });
 		this.owe(turn, reason);
 	}
 

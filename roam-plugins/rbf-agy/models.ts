@@ -1,7 +1,10 @@
 // AGY's model list, from `agy models`. It sends no prompt.
 import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { AGY_API } from "./contract.ts";
 import { AGY_EXECUTABLE, type AgyCatalogueModel, LEVELS, parseAgyCatalogue, sanitizeDisplayText } from "./lib/agy-native.ts";
+import { compactPointFor, readAgyCompactAt } from "./lib/agy-settings.ts";
 
 const LIST_MS = 10_000;
 const LIST_BYTES = 256 * 1024;
@@ -33,6 +36,9 @@ export function listModels(): Promise<Listing> {
 		});
 	});
 }
+
+/** Where AGY shortens a chat with this model: Tom's `agyCompactAt` in Pi's settings. Pi reads a project's own too, and a Roam chat has no such folder: nothing can lie in /dev/null. */
+export const limitOf = (id: string, size: number) => Math.min(compactPointFor(readAgyCompactAt(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent"), "/dev/null"), id) ?? size, size);
 
 export const definitionOf = ({ id, name, variants }: AgyCatalogueModel) => ({
 	id,

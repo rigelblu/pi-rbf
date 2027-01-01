@@ -11,6 +11,7 @@ This plugin adds AGY, Google's Antigravity CLI, to Pi Roam as a model provider. 
 - When AGY asks you a question, you pick an option or write your own answer, in the chat or in the Inbox, and AGY carries on with it
 - Only your own messages go to AGY. A command like `/goal`, and other people's messages are refused, and the chat says why
 - When AGY hands work to subagents, you see how many are at work, and their names, above the text box
+- Under the text box you see how full AGY's context is, by AGY's own count
 - A picture you paste, drop, attach or name with `@` goes to AGY with your message
 - A file you name with `@` goes to AGY as its path, as in Pi. AGY opens it itself
 
@@ -78,6 +79,14 @@ AGY gets the picture and its path, so it can look at it and also use the file. I
 - **`Didn't send subagent`:** you said no, or AGY couldn't. The row says which
 - **While the page has lost Roam,** there's no count
 
+## 🟠⋯ See how full AGY's context is
+
+The bar under the text box says how many tokens AGY holds, and where AGY shortens the chat: `29K/512K`. It changes after each of AGY's steps, and it's there again when you open the chat later. Click it for the same in words. Like Roam's bar for other models, it turns yellow at 80% and red at 95%.
+
+- **Where the second number comes from:** AGY doesn't tell it to Roam, so you do, with `agyCompactAt` in `~/.pi/agent/settings.json`. AGY in Pi uses the same line ([how to set it](../../extensions/README.md#-rbf-agy)). A change shows with AGY's next count. A project's own `.pi/settings.json` doesn't count here. Without the line, or when the model holds less than that, it's all that the model can hold, as AGY says
+- **You see Roam's own number,** a guess from the chat's text, before AGY's first answer, and while you've picked another company's model. Also where AGY can't go on: another model has answered, AGY couldn't start or isn't signed in, or its last turn was cut off
+- **After AGY shortened a chat while Roam was closed,** the old number shows until its next step
+
 ## 🟠⋯ Stop AGY
 Press **Escape** with the cursor in the text box, or press **Stop**. For now, Roam needs the text box to be empty for both: with anything typed, even a space, Escape does nothing and **Send** takes Stop's place.
 
@@ -126,11 +135,13 @@ bash roam-plugins/rbf-agy/test.sh "1 first screen"   # the tests whose name star
 bash roam-plugins/rbf-agy/test.sh types              # the typecheck
 ```
 
-The tests need Pi Roam in `/Applications`, this repo's packages (`bun install`), and Playwright's headless Chromium (`npx playwright install chromium-headless-shell`). They start a Roam of their own in a throwaway home folder, with a scripted AGY, so they never touch your sessions and never send the real AGY a message.
+The tests need Pi Roam in `/Applications`, this repo's packages (`bun install`), and Playwright's headless Chromium (`npx playwright install chromium-headless-shell`). Most start a Roam of their own in a throwaway home folder, and all use a scripted AGY, so they never touch your sessions and never send the real AGY a message.
 
 - After the tests pass on a new Roam or AGY, change `TESTED_ROAM` or `TESTED_AGY` in `install.sh`, and the versions above
 - The count leans on the order of Roam's own parts round the text box. When Roam moves them, it shows under the box, and `test.sh "47 subagent count"` fails
+- The bar for AGY's context goes into Roam's own line under the text box. It needs three names there: `data-composer-below`, `data-composer-figures` and `data-figure="context"`. When Roam changes one, Roam's own bar shows, and `test.sh "94 context"` fails
+- Never put AGY's count in the `usage` of an answer. Roam would shorten the chat by it, and cut short what another model may answer
 - Before you change `TESTED_AGY`, send a real AGY a task with a subagent once, and look at the count and the row
-- Six files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
+- Seven files in `~/.config/pi/plugins/rbf-agy/lib/` are copies from `extensions/lib/`, which AGY in Pi uses too: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-settings.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. Change them there, run both sets of tests, and install again. The tests for Pi are in [`extensions/README.md`](../../extensions/README.md#-rbf-agy)
 - `lib/agy-wire-log.ts` here is the plugin's own. It replaces Pi's file of the same name, which needs Pi
 - Roam's sessions store the names and fields in `contract.ts`. Changing one leaves older sessions with parts the plugin can't read

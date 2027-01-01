@@ -1040,7 +1040,7 @@ module.exports = function run(cfg) {
 				case "exit-idle": { chunk("Hello"); nextCount(sid); end(); while (!fs.existsSync(cfg.release)) await sleep(10); process.exit(2); return; }
 				case "repeat-count": { const n = ++countN; chunk("a"); nextCount(sid, n); chunk("b"); nextCount(sid, n); return end(); }
 				case "usage-update": notify(sid, fixture.usageUpdate); chunk("usage ok"); return end();
-				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["sub", id, {Role, TypeName, Prompt}] (a subagent; its "done" is the sending, 18 ms later on the real AGY, and names no tool), ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
+				// `[play] <JSON>` plays any order of AGY's frames, a list of: ["text", words], ["think", words], ["count", tokens AGY holds, tokens its model can hold], ["start", id, command], ["edit", id, file], ["other", id, title], ["done" | "fail", id, output], ["sub", id, {Role, TypeName, Prompt}] (a subagent; its "done" is the sending, 18 ms later on the real AGY, and names no tool), ["ask", id, more of the tool call] (waits for the answer, whatever it is), ["wait", ms], ["end", stop reason]. Steps after an "end" come between turns.
 				// A message sent meanwhile joins, and is answered after the last step. `["until", file]` waits for a file in AGY's folder. `["refuse", ms]`: from here on AGY refuses such a message, after that long.
 				case "play": {
 					const st = steerTurn(turn, sid), calls = {};
@@ -1049,6 +1049,7 @@ module.exports = function run(cfg) {
 						if (st.cancelled) return;
 						const call = (more, status) => notify(sid, { sessionUpdate: more.sessionUpdate, toolCallId: a, status, ...calls[a], ...more });
 						if (what === "text") say("agent_message_chunk", a);
+						else if (what === "count") notify(sid, { sessionUpdate: "usage_update", used: a, size: b ?? 1048576 });
 						else if (what === "think") say("agent_thought_chunk", a);
 						else if (what === "wait") await steerWait(st, a);
 						else if (what === "until") while (!st.cancelled && !fs.existsSync(a)) await steerWait(st, 20);

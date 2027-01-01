@@ -1,4 +1,4 @@
-import { Button, Chip, CodeSnippet, Collapsible, InlineCode, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
+import { Button, Chip, CodeSnippet, Collapsible, InlineCode, Meter, Notice, Stack, Text, Ticker } from "@earendil-works/elanor-react";
 import { defineFacet, type MessageData, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	BuildIcon,
@@ -9,6 +9,7 @@ import {
 	ExpandLessIcon,
 	ExpandMoreIcon,
 	PageConnection,
+	Popover,
 	type RequestFormProps,
 	requestForm,
 	RowList,
@@ -20,8 +21,10 @@ import {
 	useHeld,
 	useMessages,
 	useMessageText,
+	usePopup,
 	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
+import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CardCall, type ComposerButtonProps, composerPart, entryRenderer, type ItemCall, type Label, toolCard, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Component, type ComponentType, type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -213,7 +216,9 @@ const Refused = ({ words }: Words) => (
 	</Notice.Root>
 );
 
-const NOW_READ = ["chats"] as const;
+const NOW_READ = ["subagents"] as const;
+const CONTEXT_READ = ["context"] as const;
+const MODEL_READ = ["model"] as const;
 
 function Subagents({ where: { session, conversation } }: ComposerButtonProps) {
 	return session === undefined || conversation === undefined ? null : <SubagentCount session={session} conversation={conversation} />;
@@ -224,10 +229,10 @@ type Where = Required<Pick<ComposerButtonProps["where"], "session" | "conversati
 /** The subagents at work, above the text box. Roam has no place for a plugin there, so this looks for the composer's header, and stays under the box when Roam has moved it. */
 function SubagentCount({ session, conversation }: { readonly [key in keyof Where]: NonNullable<Where[key]> }) {
 	const { t } = useMessages(messages);
-	const hold = useHeld(AgyNow, { session }, NOW_READ);
+	const hold = useHeld(AgyNow, { session, conversation }, NOW_READ);
 	// The hold keeps its last value while the page has lost Roam, and nobody would update that count.
 	const connected = useRegistry(PageConnection) === "connected";
-	const names = connected && hold.kind === "ready" ? (hold.held.data.chats.find((each) => each.conversation === conversation)?.subagents ?? []) : [];
+	const names = connected && hold.kind === "ready" ? hold.held.data.subagents : [];
 	const here = useRef<HTMLSpanElement>(null);
 	const [header, setHeader] = useState<Element | null>();
 	const shows = names.length > 0;
@@ -253,8 +258,72 @@ function SubagentCount({ session, conversation }: { readonly [key in keyof Where
 	return header === null ? count : createPortal(count, header);
 }
 
+function ContextHere({ where: { session, conversation } }: ComposerButtonProps) {
+	return session === undefined || conversation === undefined ? null : <ContextFigure session={session} conversation={conversation} />;
+}
+
+/** How Roam's own figure looks here, by its classes: in Roam's box and in Tom's. */
+type Roams = { readonly figures: Element; readonly button: string; readonly meter: string; readonly track: string; readonly neutral: string };
+
+/** AGY's own count, in the place of Roam's: Roam only guesses it from the text. Once it's drawn, web.module.css hides Roam's, so Roam's is back when this one can't be drawn. */
+function ContextFigure({ session, conversation }: { readonly [key in keyof Where]: NonNullable<Where[key]> }) {
+	const { t } = useMessages(messages);
+	const now = useHeld(AgyNow, { session, conversation }, CONTEXT_READ);
+	const choice = useHeld(ConversationChoice, { session, conversation }, MODEL_READ);
+	const popup = usePopup();
+	const here = useRef<HTMLSpanElement>(null);
+	const [roams, setRoams] = useState<Roams>();
+	const held = now.kind === "ready" ? now.held.data.context : null;
+	const picked = choice.kind === "ready" ? choice.held.data.model?.provider : undefined;
+	// Another model gets the chat's text, not what AGY holds, and Roam's own guess is right for it.
+	const context = held !== null && held.provider === picked ? held : null;
+	useLayoutEffect(() => {
+		const figures = here.current?.closest("[data-composer-below]")?.previousElementSibling?.querySelector("[data-composer-figures]");
+		const button = figures?.querySelector('[data-figure="context"]:not([data-agy-context])');
+		const meter = button?.firstElementChild;
+		if (!figures || !button) return setRoams(undefined);
+		setRoams((was) => (was?.figures === figures ? was : { figures, button: button.className, meter: meter?.className ?? "", track: meter?.firstElementChild?.className ?? "", neutral: meter?.firstElementChild?.firstElementChild?.className ?? "" }));
+	});
+	const mark = <span ref={here} hidden />;
+	if (context === null || roams === undefined) return mark;
+	const { used, limit, size } = context;
+	const share = Math.min(used / limit, 1);
+	const semantic = share < 0.8 ? "neutral" : share < 0.95 ? "warning" : "negative";
+	return (
+		<>
+			{mark}
+			{createPortal(
+				<Popover.Root popup={popup}>
+					<Popover.Trigger aria-label={t("contextName", used, limit)} className={`${roams.button} ${styles.context}`} data-figure="context" data-agy-context="">
+						<Meter.Root aria-hidden className={roams.meter} render={<span />} semantic={semantic} value={share * 100}>
+							<Meter.Track className={roams.track} render={<span />}>
+								<Meter.Indicator className={semantic === "neutral" ? roams.neutral : undefined} render={<span />} />
+							</Meter.Track>
+						</Meter.Root>
+						<span data-figure-value="">
+							{t("tokens", used)}
+							{t("ofLimit", limit)}
+						</span>
+					</Popover.Trigger>
+					<Popover.Portal>
+						<Popover.Positioner align="end" side="top" sideOffset={4}>
+							<Popover.Popup data-agy-context-detail="">
+								<Popover.Title>{t("context")}</Popover.Title>
+								<Text>{t("usedOf", used, limit)}</Text>
+								{limit < size ? <Text className={styles.quiet}>{t("shortensAt", limit)}</Text> : null}
+							</Popover.Popup>
+						</Popover.Positioner>
+					</Popover.Portal>
+				</Popover.Root>,
+				roams.figures,
+			)}
+		</>
+	);
+}
+
 export default defineFacet((_host, self) => {
 	composerPart(self, { slot: "below", part: "rbf.agy.subagents", component: safe(Subagents, () => []) });
+	composerPart(self, { slot: "below", part: "rbf.agy.context", component: safe(ContextHere, () => []) });
 	thingPage(self, Agy, {
 		title: messages.message("agy"),
 		icon: TerminalIcon,

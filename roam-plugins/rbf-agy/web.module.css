@@ -108,3 +108,13 @@
 .names {
 	color: var(--semantic-color-text-secondary);
 }
+
+/* Roam's guess of AGY's context goes only when AGY's own count stands beside it. */
+:global([data-composer-figures]):has([data-agy-context]) > :global([data-figure="context"]:not([data-agy-context])) {
+	display: none;
+}
+
+/* In the page's order it's after Roam's figures. */
+.context {
+	order: -1;
+}

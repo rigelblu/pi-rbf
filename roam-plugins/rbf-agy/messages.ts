@@ -2,6 +2,11 @@ import type { MessageData } from "@earendil-works/pi-roam/v1";
 import type { Line, RefusalReason } from "./contract.ts";
 import { agyPlugin } from "./plugin.ts";
 
+const formatted = new Intl.NumberFormat("en");
+/** As Roam writes its own figures. */
+const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1, maximumSignificantDigits: 3, roundingPriority: "lessPrecision" });
+const tokens = (count: number) => short.format(count);
+
 const listed = (names: readonly string[]) => new Intl.ListFormat("en").format(names);
 
 // The keys from `newContext` on are the reasons that contract.ts stores in Tom's sessions.
@@ -53,6 +58,12 @@ export const messages = agyPlugin.messages({
 		subagent: "Subagent",
 		subagentsRunning: (count: number) => `${count} ${count === 1 ? "subagent" : "subagents"} running`,
 		failed: "Failed",
+		tokens: (count: number) => tokens(count),
+		ofLimit: (limit: number) => `/${tokens(limit)}`,
+		contextName: (used: number, limit: number) => `Context: ${formatted.format(used)} of ${formatted.format(limit)} tokens used`,
+		context: "AGY's context",
+		usedOf: (used: number, limit: number) => `${tokens(used)} of ${tokens(limit)} tokens`,
+		shortensAt: (limit: number) => `AGY shortens the chat by itself at ${tokens(limit)}.`,
 		showMore: "Show more",
 		showLess: "Show less",
 		itself: (words: string) => words,

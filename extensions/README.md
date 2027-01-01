@@ -852,9 +852,9 @@ The implementation consists of fifteen files:
 - `extensions/lib/agy-wire-log.ts` — the opt-in message log: with `RBF_AGY_WIRE_LOG=1` it appends one line per event (what AGY sent, what Pi answered, the approval queue and dialog steps, the question form's `ask` steps, the saved records) to `rbf-agy-wire.jsonl` in Pi's agent dir. It holds ids and states only, never AGY's text, a command, its output or an image
 - `extensions/lib/agy-subagent-rows.ts` — AGY's subagents, for Pi and Pi Roam: what each `invoke_subagent` call AGY sends records, and how its status settles
 - `extensions/lib/agy-subagents.ts` — the subagent list in Pi: its text, and the footer label's mouse pointer
-- `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point; display only, nothing it reads reaches AGY
+- `extensions/lib/agy-settings.ts` — reads your optional `agyCompactAt` from Pi's `settings.json` for the footer's compact point, and for the bar in Pi Roam; display only, nothing it reads reaches AGY
 
-Pi Roam's AGY plugin runs copies of six of them: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
+Pi Roam's AGY plugin runs copies of seven of them: `agy-acp.ts`, `agy-acp-session.ts`, `agy-native.ts`, `agy-question.ts`, `agy-settings.ts`, `agy-subagent-rows.ts` and `question-typed.ts`. After a change there, run the tests below and `bash roam-plugins/rbf-agy/test.sh`, then install both again ([the plugin's README](../roam-plugins/rbf-agy/README.md)).
 
 ## 🟠⋯ Capabilities & Behavior
 

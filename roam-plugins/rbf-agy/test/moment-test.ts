@@ -20,7 +20,7 @@ let starts: Promise<Roam> | undefined;
 beforeEach(async () => {
 	const stores = "sent = await this.#stored.sent(turn.id, going, turn.agy.heldPair());";
 	const looks = "return model !== undefined && model.provider !== this.#provider;";
-	const outcome = "await this.#stored.outcome(turn.id, state, reason);";
+	const outcome = "await this.#stored.outcome(turn.id, state, reason, this.#holds);";
 	const aborts = "roam!.harness()!.durable.abortTask(api.taskId, BACKGROUND_CONTEXT)";
 	const asks = "if ((await chatOf(api.conversationId)?.mayAsk(";
 	const newChat = 'if (past.earlier && last === undefined) await this.#stored.tell(LineEntry, { turn: turn.id, reason: "newContext" });';

@@ -1,5 +1,5 @@
-import { BACKGROUND_CONTEXT, type Context, contribute, type Ctx, defineFacet, obj, opt, type PersonId, type PiRoamPrincipal, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, uuidv7 } from "@earendil-works/pi-roam/v1";
-import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { BACKGROUND_CONTEXT, type Context, contribute, type Ctx, defineFacet, obj, opt, type PersonId, type PiRoamPrincipal, reportError, type RequestId, type SessionId, SessionRequests, SessionRequestWrites, str, until, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
 	admitBySessionAccess,
@@ -121,9 +121,15 @@ export default defineFacet((host, self) => {
 	host.serve(NowRows, { compose: (table) => table[0]?.value ?? [] });
 	host.serve(
 		AgyNow,
-		(_params, _principal, _admitted, object) => {
+		({ conversation }, _principal, _admitted, object) => {
 			const rows = object.registry(NowRows);
-			return { chats: () => object.derive([rows], ([value]) => [...value]) };
+			const harness = object.registry(SessionHarness);
+			object.onLive(async (ctx) => {
+				await until(harness, (open) => open !== undefined, ctx);
+				await chatOf(conversationId(conversation))?.remember();
+			});
+			const mine = (all: readonly Now[]) => all.find((each) => each.conversation === conversation);
+			return { subagents: () => object.derive([rows], ([all]) => [...(mine(all)?.subagents ?? [])]), context: () => object.derive([rows], ([all]) => mine(all)?.context ?? null) };
 		},
 		{ admit: admitBySessionAccess(AgyNow) },
 	);
@@ -145,7 +151,7 @@ export default defineFacet((host, self) => {
 				if (!closing) busy.set([...chats.values()].filter((chat) => chat.busy).length);
 			},
 			now: () => {
-				if (!closing) now.set([...chats].flatMap(([id, { subagents }]) => (subagents.length === 0 ? [] : [{ conversation: conversationKey(id), subagents }])));
+				if (!closing) now.set([...chats].flatMap(([id, { subagents, context }]) => (subagents.length === 0 && context === null ? [] : [{ conversation: conversationKey(id), subagents, context }])));
 			},
 			withdrawOld: desk.withdrawOld,
 			machineName: ({ machine }) => {
