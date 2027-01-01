@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { CommandColor } from "./command-color.tsx";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
 import { FigureSettings } from "./figure-settings.tsx";
 import { Figures } from "./figures.tsx";
@@ -67,6 +68,9 @@ function Plus(props: ComposerButtonProps) {
 			</Safe>
 			<Safe>
 				<Stop {...props} />
+			</Safe>
+			<Safe>
+				<CommandColor {...props} />
 			</Safe>
 			<Safe>
 				<Pictures {...props} />

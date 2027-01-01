@@ -199,6 +199,57 @@ scenario("3 compact", async (page, engine) => {
 	}
 });
 
+scenario("18 a command's color", async (page, engine) => {
+	const { world } = page;
+	/** The colored letters in his box, and their color as it's set. */
+	const colored = () => page.ev<string[]>(`[...(CSS.highlights.get("rbf-command") ?? [])].map(String)`);
+	await page.chat(await world.chat(`Colors ${engine}`));
+	for (const [text, want] of [["/compac", []], ["/compact", ["/compact"]], ["/compact keep the prices", ["/compact"]], ["/compacted", []], ["run /compact", []], ["/tmp is full", []]] as const) {
+		await page.type(text);
+		await pause(200);
+		assert.deepEqual(await colored(), want, text);
+		if (text === "/compact" && engine === "chrome") assert.match(await page.ev<string>(`getComputedStyle(document.querySelector("${TEXT}"), "::highlight(rbf-command)").color`), /^oklch\(0\.5688 /, "violet");
+		if (text.endsWith("prices"))
+			for (const dark of [false, true]) {
+				await page.dark(dark);
+				await pause(200);
+				await page.snap(`18-command-${dark ? "dark" : "light"}`);
+			}
+		await page.dark(false);
+		await page.clear();
+	}
+	assert.deepEqual(await colored(), [], "an empty box");
+	await page.type("/compact");
+	await page.key("Backspace");
+	await pause(150);
+	assert.deepEqual(await colored(), [], "one letter less");
+	await page.clear();
+
+	// As he does it: from the list. The text stays plain.
+	await page.type("/com");
+	await page.rows("both kinds", "compact", "design-feat-comms");
+	const named = (row: string) => page.ev<string>(`getComputedStyle(document.querySelector('[data-suggestion="${row}"] > span')).color`);
+	assert.match(await named("compact"), /^oklch\(0\.5688 /, "the command, in violet");
+	assert.equal(await named("design-feat-comms"), "rgb(42, 101, 129)", "a skill, in blue");
+	await page.snap("18-command-list");
+	await page.type("p");
+	await page.rows("compact", "compact");
+	await page.key("Enter");
+	await pause(250);
+	assert.deepEqual([await colored(), (await page.text()).trim()], [["/compact"], "/compact"]);
+
+	// For someone who can't run it, it's only words.
+	const other = await openPage(engine, world, await world.join(`Sam ${engine}`, "participant"));
+	try {
+		await other.chat(await world.chat(`Shared ${engine}`));
+		await other.type("/compact");
+		await pause(400);
+		assert.deepEqual(await other.ev(`[...(CSS.highlights.get("rbf-command") ?? [])].length`), 0);
+	} finally {
+		await other.close();
+	}
+});
+
 scenario("4 plus", async (page, engine) => {
 	const file = join(await mkdtemp(join(tmpdir(), "files-")), "prices.txt");
 	await writeFile(file, "Monthly 12\n");

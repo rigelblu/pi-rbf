@@ -11,14 +11,14 @@ You write to your agents in a box that's one line tall until you write more. Eve
 - **What a chat cost** stands there only for models you pay by use. Your own settings → *Context and cost* switches the ring and the cost for each model
 - **Stop an agent** with Escape, wherever your cursor is in its chat, or with *Stop*, which stays beside *Send* while you write. What you wrote stays
 - **The +** adds a file, and so does ⌘U. *Feature* is there, and says "Coming soon"
-- **`/compact`** is listed at the start of a message, as in Roam
+- **`/compact`** is listed at the start of a message, as in Roam, and reads as a violet word there. Your skills are blue
 
 ## 🟠⋯ Install
 1. From the `pi-rbf` folder, run:
    ```bash
    bash roam-plugins/rbf-agent-prompt-box/install.sh
    ```
-   It copies 18 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
+   It copies 20 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
 2. In Pi Roam: Settings → **Plugins** → **Apply**
 3. Open any chat. The box is one line tall, and says "/ for skills, @ to mention"
 
