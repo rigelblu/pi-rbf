@@ -4,12 +4,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pngBytes } from "./test-support/agy-test-images.js";
 
-const ROOT = resolve(import.meta.dirname, ".."), HOST = "/Users/tomhosiawa/Library/pnpm/bin/pi";
+const ROOT = resolve(import.meta.dirname, ".."), HOST = join(homedir(), "Library/pnpm/bin/pi");
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
 

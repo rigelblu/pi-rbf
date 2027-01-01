@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { replayScreen } from "./test-support/rbf-pty-screen.ts";
@@ -7,7 +8,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const DRIVER = join(import.meta.dirname, "test-support/rbf-row-gate-drive.py");
 const EXT = join(import.meta.dirname, "test-support/rbf-codex-agents-extension.ts");
 const OWNER = join(import.meta.dirname, "rbf-background-tasks.ts");
-const HOSTS = process.env.RBF_FOOTER_PI ? [process.env.RBF_FOOTER_PI] : [join(ROOT,"node_modules/.bin/pi"), "/Users/tomhosiawa/Library/pnpm/bin/pi"];
+const HOSTS = process.env.RBF_FOOTER_PI ? [process.env.RBF_FOOTER_PI] : [join(ROOT,"node_modules/.bin/pi"), join(homedir(), "Library/pnpm/bin/pi")];
 const submit = (s: string) => [{paste:s},{key:"enter"}];
 describe("Codex agents footer in actual Pi", () => {
  for (const host of HOSTS) for (const cols of [80,120]) it(host + " hover/click, shell coexistence and draft at " + cols, () => {

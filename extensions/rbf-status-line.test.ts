@@ -197,7 +197,7 @@ describe("resolveAgentTree", () => {
 
 	it("returns tree when agent wrote to different root within 30 minutes", () => {
 		const now = Math.floor(Date.now() / 1000);
-		writeFileSync(statePath, `.claude\t/Users/tomhosiawa/.claude\t${now - 100}\n`, "utf-8");
+		writeFileSync(statePath, `.claude\t/Users/someone/.claude\t${now - 100}\n`, "utf-8");
 
 		const tree = resolveAgentTree(statePath, "/Volumes/tom-ssd/src/rb/craftmans-shop/pi-rbf", now);
 		expect(tree).toBe("🌴 .claude");
@@ -205,7 +205,7 @@ describe("resolveAgentTree", () => {
 
 	it("returns null when agent timestamp is older than 30 minutes (1800s)", () => {
 		const now = Math.floor(Date.now() / 1000);
-		writeFileSync(statePath, `.claude\t/Users/tomhosiawa/.claude\t${now - 1801}\n`, "utf-8");
+		writeFileSync(statePath, `.claude\t/Users/someone/.claude\t${now - 1801}\n`, "utf-8");
 
 		const tree = resolveAgentTree(statePath, "/Volumes/tom-ssd/src/rb/craftmans-shop/pi-rbf", now);
 		expect(tree).toBeNull();

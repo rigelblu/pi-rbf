@@ -175,7 +175,7 @@ describe("rbf-standout-commands extension", () => {
 
 		it("ignores file paths with multiple slashes", () => {
 			expect(findCommandTokens("/usr/local/bin", registry)).toHaveLength(0);
-			expect(findCommandTokens("/Users/tom/project/file.ts", registry)).toHaveLength(0);
+			expect(findCommandTokens("/Users/someone/project/file.ts", registry)).toHaveLength(0);
 			expect(findCommandTokens("src/components/editor.ts", registry)).toHaveLength(0);
 			expect(findCommandTokens("./extensions/test.ts", registry)).toHaveLength(0);
 		});

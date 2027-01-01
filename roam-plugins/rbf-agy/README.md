@@ -21,7 +21,7 @@ It runs on a Mac, and only in sessions that work on that Mac.
 1. Check that AGY works:
 
    ```bash
-   /Users/tomhosiawa/.local/bin/agy models
+   ~/.local/bin/agy models
    ```
 
    It prints a list of models. If it asks you to sign in, run `agy` in a terminal, sign in, and try again. If your AGY is somewhere else, first change `AGY_EXECUTABLE` in `extensions/lib/agy-native.ts`

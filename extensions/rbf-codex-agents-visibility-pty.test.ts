@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { replayScreen } from "./test-support/rbf-pty-screen.ts";
@@ -8,7 +9,7 @@ import { replayScreen } from "./test-support/rbf-pty-screen.ts";
 const ROOT = resolve(import.meta.dirname, "..");
 const DRIVER = join(import.meta.dirname, "test-support/rbf-row-gate-drive.py");
 const EXT = join(import.meta.dirname, "test-support/rbf-codex-agents-extension.ts");
-const HOSTS = process.env.RBF_FOOTER_PI ? [process.env.RBF_FOOTER_PI] : [join(ROOT, "node_modules/.bin/pi"), "/Users/tomhosiawa/Library/pnpm/bin/pi"];
+const HOSTS = process.env.RBF_FOOTER_PI ? [process.env.RBF_FOOTER_PI] : [join(ROOT, "node_modules/.bin/pi"), join(homedir(), "Library/pnpm/bin/pi")];
 const submit = (text: string) => [{ paste: text }, { key: "enter" }];
 
 describe("Codex agents stay behind the footer in actual Pi", () => {

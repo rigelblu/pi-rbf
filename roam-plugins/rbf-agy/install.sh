@@ -33,7 +33,7 @@ versions() {
   local app="${PI_ROAM_APP:-/Applications/Pi Roam.app}" agy="${RBF_AGY_BIN:-}" plist roam found bad=0
   plist="$app/Contents/Info.plist"
   roam="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null) ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist" 2>/dev/null))" || roam="not found at $app"
-  [[ -n "$agy" ]] || agy="$(sed -n 's/^export const AGY_EXECUTABLE = "\(.*\)";$/\1/p' "$SHARED/agy-native.ts")"
+  [[ -n "$agy" ]] || agy="$HOME/$(sed -n 's/^export const AGY_EXECUTABLE = join(homedir(), "\(.*\)");$/\1/p' "$SHARED/agy-native.ts")"
   found="$("$agy" --version 2>/dev/null </dev/null | head -1)" || true
   [[ -n "$found" ]] || found="not found at $agy"
   [[ "$roam" == "$TESTED_ROAM" ]] || { echo "VERSION  Roam is $roam. The plugin was last tested with $TESTED_ROAM"; bad=1; }

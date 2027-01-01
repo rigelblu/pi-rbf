@@ -315,6 +315,9 @@ describe('settings file', () => {
 	});
 });
 describe('model catalogue discovery', () => {
+	it('says where it looked when AGY is not there', async () => {
+		await expect(readAgyCatalogue('/nowhere/agy')).rejects.toThrow("AGY wasn't found at /nowhere/agy");
+	});
 	it('cancels the metadata read before it spawns and while its worker is pending', async () => {
 		const h = harness('slow-metadata');
 		await h.ready;

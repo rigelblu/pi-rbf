@@ -9,7 +9,7 @@ export const messages = agyPlugin.messages({
 	en: {
 		agy: "Antigravity (harness)",
 		card: "AGY",
-		notInstalled: "AGY isn't installed on this Mac. Install it, then press Refresh models.",
+		notInstalled: "AGY wasn't found at ~/.local/bin/agy. Install it there, then press Refresh models.",
 		signedOut: "AGY isn't signed in on this Mac. Run agy in a terminal, sign in, then press Refresh models.",
 		noList: "AGY didn't list its models. Press Refresh models to try again.",
 		nothingToSend: "Nothing to send to AGY.",

@@ -46,7 +46,7 @@ it("1 first screen: one click to Connected, then Coding on AGY", async () => {
 });
 
 const words: [string, () => void, string][] = [
-	["missing", () => void (process.env.RBF_AGY_BIN = MISSING), "AGY isn't installed on this Mac. Install it, then press Refresh models."],
+	["missing", () => void (process.env.RBF_AGY_BIN = MISSING), "AGY wasn't found at ~/.local/bin/agy. Install it there, then press Refresh models."],
 	["signed-out", () => void scriptedAgy(SIGNED_OUT), "AGY isn't signed in on this Mac. Run agy in a terminal, sign in, then press Refresh models."],
 	["odd-output", () => void scriptedAgy({ out: "Gemini Neon, high\n" }), "AGY didn't list its models. Press Refresh models to try again."],
 ];
