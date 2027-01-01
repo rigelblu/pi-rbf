@@ -78,6 +78,9 @@ AGY gets the picture and its path, so it can look at it and also use the file. I
 - **`Didn't send subagent`:** you said no, or AGY couldn't. The row says which
 - **While the page has lost Roam,** there's no count
 
+## 🟠⋯ Stop AGY
+Press **Escape** with the cursor in the text box, or press **Stop**. For now, Roam needs the text box to be empty for both: with anything typed, even a space, Escape does nothing and **Send** takes Stop's place.
+
 ## 🟠⋯ When it fails
 
 - **Antigravity (harness) isn't in the list** → press the gear, then **Plugins**. Under *Plugins not loaded* it says why `rbf.agy` didn't load
