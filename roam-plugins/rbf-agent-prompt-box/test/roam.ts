@@ -18,7 +18,7 @@ import { SHORT, StandIn } from "./standin/contract.ts";
 export { context };
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = dirname(HERE);
-export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
+export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type EngineName = "chrome" | "webkit";
@@ -288,6 +288,8 @@ export async function openPage(engine: EngineName, world: World, who = world.ale
 		throw new Error(`waited ${ms} ms for ${what}`);
 	};
 	await raw.size(1280, 900);
+	// Or Apple's engine takes the Mac's own, which can change at night.
+	await raw.dark(false);
 	await raw.open(`${world.origin}/_pi-roam/signed-in`);
 	await ev(`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(await world.signIn(who))})`);
 	const at = async (selector: string) => {

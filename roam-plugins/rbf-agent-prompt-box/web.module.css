@@ -82,10 +82,19 @@
 	order: -1;
 }
 
+/* Our Stop stands right beside Send, and Send where it always is. */
+:global([data-composer-field] [data-rbf-stop]) {
+	order: 1;
+}
+
+:global([data-composer-field] [data-composer-send]) {
+	order: 2;
+}
+
 .plus.plus,
 :global([data-composer-field] [data-composer-chat-mode]),
 :global([data-composer-field] [data-composer-send]),
-:global([data-composer-field] [data-composer-stop]) {
+:global([data-composer-field] :is([data-composer-stop], [data-rbf-stop])) {
 	flex: none;
 	inline-size: var(--rbf-size-icon);
 	block-size: var(--rbf-size-icon);
@@ -97,7 +106,7 @@
 .plus.plus::before,
 :global([data-composer-field] [data-composer-chat-mode]::before),
 :global([data-composer-field] [data-composer-send]::before),
-:global([data-composer-field] [data-composer-stop]::before) {
+:global([data-composer-field] :is([data-composer-stop], [data-rbf-stop])::before) {
 	--icon-button-fill: transparent;
 	--icon-button-fill-hover: var(--rbf-fill-soft);
 	--icon-button-fill-active: var(--rbf-fill-press);
@@ -109,7 +118,7 @@
 }
 
 :global([data-composer-field] [data-composer-send] > svg),
-:global([data-composer-field] [data-composer-stop] > svg) {
+:global([data-composer-field] :is([data-composer-stop], [data-rbf-stop]) > svg) {
 	inline-size: var(--rbf-size-glyph);
 	block-size: var(--rbf-size-glyph);
 }
@@ -129,11 +138,11 @@
 	--icon-button-fill-active: var(--rbf-fill-main-press);
 }
 
-:global([data-composer-field] [data-composer-stop]) {
+:global([data-composer-field] :is([data-composer-stop], [data-rbf-stop])) {
 	color: var(--rbf-text-main);
 }
 
-:global([data-composer-field] [data-composer-stop]::before) {
+:global([data-composer-field] :is([data-composer-stop], [data-rbf-stop])::before) {
 	--icon-button-fill: var(--rbf-fill-soft);
 	--icon-button-fill-hover: var(--rbf-fill-press);
 }

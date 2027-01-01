@@ -14,6 +14,8 @@ export const messages = promptBoxPlugin.messages({
 		compactHint: "Shorten a long chat",
 		steerKey: "↵ at its next step",
 		followUpKey: "⌥↵ when it's done",
+		stop: "Stop",
+		stopAgent: "Stop the agent",
 	},
 });
 
