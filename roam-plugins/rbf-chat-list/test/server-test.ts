@@ -1,11 +1,17 @@
 // What the chat list does on the server, with no window open.
 import assert from "node:assert/strict";
+import { access, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { it } from "node:test";
-import { ChatFacts, AgentThread } from "../contract.ts";
+import { ChatFacts, ChatPlace, AgentThread } from "../contract.ts";
+import type { Place } from "../place-rules.ts";
 import { NEW_CHAT } from "../plugin.ts";
 import { DAY, madeAtOf } from "../rules.ts";
 import { MAKE_SESSION } from "../worker.ts";
 import { person } from "@earendil-works/pi-roam/v1/testing";
+import { Vcs } from "@earendil-works/pi-roam/v1/vcs";
+import { git, repoAt, shopIn, trapIn } from "./repos.ts";
 import { context, copyPlugin, eventually, startWorld, swap, type TestChat, type World } from "./roam.ts";
 
 const MINUTE = 60_000;
@@ -154,6 +160,88 @@ scenario("15 under: a chat an agent starts stands under its own, and a deleted o
 	await world.remove(middle);
 	await eventually("the last to move up", async () => (await world.factOf(last))?.parent === top.session);
 	assert.equal(await world.factOf(middle), undefined, "nothing of the deleted chat is kept");
+});
+
+/** What our server says about a folder. */
+const placeOf = (world: World, chat: TestChat, folder: string, as = world.asPerson) => as(async (ctx) => (await ctx.get(ChatPlace, {})).look({ workspace: chat.workspace, machine: world.machine as never, folder: folder as never }, ctx)) as Promise<Place>;
+const there = (file: string) => access(file).then(() => true, () => false);
+
+scenario("25 place: which repo and worktree a folder is in", async (world) => {
+	const chat = await world.chat("Prices in euros");
+	const at = await shopIn(dirname(world.folder));
+	/** What Roam's own Changes says about the same folder. */
+	const changes = (folder: string) => world.asPerson(async (ctx) => (await ctx.get(Vcs, { session: chat.session })).stack({ at: { machine: world.machine as never, folder: folder as never } }, ctx));
+	const shown = async (folder: string) => {
+		const place = await placeOf(world, chat, folder);
+		if (place.kind !== "repo") return place.kind;
+		if (place.counts) {
+			const theirs = await changes(folder);
+			assert.ok(theirs.kind === "repository");
+			assert.deepEqual([place.top, place.trees.find(({ path }) => path === place.top)?.branch], [theirs.stack.root, theirs.stack.branch], `as Changes says it, for ${folder}`);
+		}
+		const { repo, top, near, counts, trees } = place;
+		return { repo, in: trees.find(({ path }) => path === top)?.name, branch: trees.find(({ path }) => path === top)?.branch, near, counts, trees: trees.map(({ name }) => name) };
+	};
+	const trees = ["main", "euro-prices", "gift-cards"];
+	const prices = { repo: "store", in: "euro-prices", branch: "euro-prices_1", near: "", counts: true, trees };
+	assert.deepEqual(await shown(at.shop), { ...prices, in: "main", branch: "main" });
+	assert.deepEqual(await shown(at.prices), prices);
+	assert.deepEqual(await shown(at.web), prices, "a folder inside a worktree");
+	assert.deepEqual(await shown(at.onlyJj), { repo: "store", in: "new-logo", branch: "", near: "", counts: false, trees: [...trees, "new-logo"] });
+	git(at.cards, "commit", "--quiet", "--allow-empty", "-m", "Cards");
+	git(at.cards, "branch", "old-prices");
+	git(at.cards, "commit", "--quiet", "--allow-empty", "-m", "More cards");
+	assert.deepEqual(await shown(at.cards), { ...prices, in: "gift-cards", branch: "", near: "old-prices" }, "on top of the newest branch below it");
+	assert.equal(await shown(at.notes), "none");
+	assert.equal(await shown(at.gone), "gone");
+
+	const font = await repoAt(join(at.home, "src", "font"));
+	git(at.shop, "submodule", "--quiet", "add", font, "fonts");
+	assert.deepEqual(await shown(join(at.shop, "fonts")), { repo: "fonts", in: "main", branch: "main", near: "", counts: true, trees: ["main"] });
+	git(at.home, "clone", "--quiet", "--bare", font, "bare/font.git");
+	git(join(at.home, "bare", "font.git"), "worktree", "add", "--quiet", "--detach", join(at.home, "bare", "bold"));
+	assert.deepEqual(await shown(join(at.home, "bare", "bold")), { repo: "font", in: "bold", branch: "", near: "main", counts: true, trees: ["bold"] });
+	assert.equal(await shown(join(at.home, "bare", "font.git")), "none");
+	const empty = join(at.home, "empty");
+	await mkdir(empty);
+	git(empty, "init", "--quiet");
+	assert.deepEqual(await shown(empty), { repo: "empty", in: "main", branch: "main", near: "", counts: true, trees: ["main"] }, "a repo with no commit yet");
+});
+
+scenario("32 careful: git runs nothing of the repo's, and an answer is only for him", async (world) => {
+	const chat = await world.chat("Looks around");
+	const trap = await trapIn(dirname(world.folder));
+	const place = await placeOf(world, chat, trap.folder);
+	assert.deepEqual([place.kind, (place as { near?: string }).near], ["repo", "main"]);
+	assert.equal(await there(trap.ran), false, "none of the repo's programs ran");
+
+	const guest = await person(world.server, { name: "Guest", in: [chat.parent] }, context);
+	await assert.rejects(placeOf(world, chat, trap.folder, (act) => world.asPerson(act, guest as never)), /owner/i);
+	await assert.rejects(placeOf(world, chat, trap.folder, world.asServer), /owner/i, "nobody signed in");
+});
+
+it("32 careful: a git that hangs or breaks doesn't hold up the card", async (test) => {
+	const log = test.mock.method(console, "error", () => {});
+	const program = join(await mkdtemp(join(tmpdir(), "git-")), "git");
+	await writeFile(program, `#!/bin/sh\n[ "$PWD" = "/private/tmp" ] || { echo "fatal: bad thing in '/Users/you/my secret'" >&2; exit 128; }\nsleep 30\n`);
+	await chmod(program, 0o755);
+	const plugin = await copyPlugin((file, text) => (file === "place.ts" ? swap(swap(text, `["git", ...GUARDS`, `[${JSON.stringify(program)}, ...GUARDS`), "SECONDS = 5", "SECONDS = 1") : text));
+	const world = await startWorld({ plugin });
+	try {
+		const chat = await world.chat("Waits");
+		const began = now();
+		assert.deepEqual(await placeOf(world, chat, "/private/tmp"), { kind: "none" });
+		assert.ok(now() - began < 5000, "it was stopped");
+		for (let i = 0; i < 2; i++) assert.deepEqual(await placeOf(world, chat, world.folder), { kind: "none" });
+		const lines = log.mock.calls.map(({ arguments: [line] }) => String(line)).filter((line) => line.includes("rbf.chat-list"));
+		const said = lines.join("\n");
+		assert.equal(lines.length, 2, `each of the two said once: ${said}`);
+		assert.match(said, /took longer than 1 seconds/);
+		assert.match(said, /bad thing/);
+		assert.doesNotMatch(said, /secret/, "no path of his is in the log");
+	} finally {
+		await world.close();
+	}
 });
 
 scenario("20 safe: who may call what", async (world) => {

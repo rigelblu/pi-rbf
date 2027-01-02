@@ -10,6 +10,7 @@ Your chats stand by where your work on them stands, and they stay where you put 
 - **Put a chat to sleep:** *Snoozed* parks it. "until…" beside it asks why, and the chat comes back by itself, also with no window open
 - **Put a chat away** from its circle. *Closed* only takes it out of your sight. *Archive* asks first, because what runs in its terminals stops. Its threads go along, and a click in Archived brings all of it back
 - **A chat under a chat:** the pencil on a chat starts one under it. A chat your agent starts stands under that agent's chat
+- **Where a chat works:** point at its name, and its card says the model, the repo, the worktree, the branch and the folder. You can move it to another worktree or folder right there
 
 ## 🟠⋯ Keys
 | Key | What it does |
@@ -23,6 +24,21 @@ Your chats stand by where your work on them stands, and they stay where you put 
 | ⌘Z | in the list: undoes your last status, sleep or pin |
 | ⌘, | opens global settings, and closes them again, as the gear under the list does |
 | ⌘B | hides and shows the list, as always in Roam |
+| ⌘I | in a chat: opens the card that says where it works, over your text box, and closes it again. It needs a `rbf-agent-prompt-box` with the button for it |
+| W, F | in that card: change the worktree, or the folder |
+| ⌘C | in that card: copies the line you're on. A double-click on a value does too |
+
+## 🟠⋯ Where a chat works
+- **Worktree and Folder have an arrow.** Press it, pick another one, and the chat moves at once, also while its agent works. The command that runs ends where it began, and the next one runs in the new folder
+- **No file goes along.** The menu says what stays behind, like "2 changed files stay in main." Your agent can still open them by their path
+- **Helpers your agent started** go along with their next command, unless they were given a folder of their own
+- **"on top of main"** means the worktree has no branch of its own. Then it names the nearest branch below it
+- **An AGY chat** has no arrows: AGY stays in the folder it started in
+- **Your Pi agents take their chat along** when they start changing files in another worktree. For that, every Pi agent gets this in its instructions:
+  > This chat has a folder, and the person sees it beside the chat. When you start changing files in another worktree, first move this chat there: `await tools.pi__sessions__session__configure({ location: { folder: "<its full path>" } })`. Your next command then runs there. Don't move it only to read. Before that worktree is removed, move the chat back to the folder it came from, unless the person has moved it since.
+
+  A model may forget it. Then move the chat yourself, or tell the agent
+- **The machine** you still change with Roam's own computer icon under the text box
 
 ## 🟠⋯ Install
 On the Mac where your Pi runs:
@@ -30,7 +46,7 @@ On the Mac where your Pi runs:
    ```bash
    bash roam-plugins/rbf-chat-list/install.sh
    ```
-   It copies 21 files to `~/.config/pi/plugins/rbf-chat-list/`. It downloads nothing, and leaves other plugins alone
+   It copies 27 files to `~/.config/pi/plugins/rbf-chat-list/`. It downloads nothing, and leaves other plugins alone
 2. The first time, run this line. Pi Roam doesn't notice a new plugin by itself, and nothing that runs in it stops:
    ```bash
    R="/Applications/Pi Roam.app/Contents/Resources/runtime"; "$R/node/bin/node" "$R/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" apply
@@ -58,6 +74,9 @@ Then press **Apply**. Roam's own list is back, and no chat has changed. Your sta
 - **Roam's own list is there** → our list broke, and stepped aside. Load the page again. Still there → Settings → Plugins names the error, and `install.sh --check` says what doesn't match
 - **"Your groups aren't there right now."** → the part on the server didn't start, or can't read its table. Quit and open Pi Roam once. The Pi server's log says why. After going back to an older version of this plugin it stays so: put the newer one back in
 
+- **A card has no Repo, Worktree and Branch** → its folder is in no git repository, its machine is off, or git had no answer within 5 seconds. The Pi server's log says why, once for each reason
+- **A chat still says `main` while its agent works in a worktree** → the agent forgot to take it along
+
 ## 🟠⋯ After Pi Roam updates
 Tell an agent "Roam updated, check my chat list". The agent runs these, in this order:
 1. `install.sh --check`. It names the new version
@@ -72,6 +91,8 @@ Last tested with Roam 1.12.0 (202612251826).
 - An agent starts a chat with the tool `pi__sessions__session__make`, which answers `{ session }`
 - A chat's id starts with the time it was made (UUIDv7)
 - A new chat keeps the name we give it until its first message
+- An agent moves its own chat with the tool `pi__sessions__session__configure`, which takes `{ location: { folder } }`
+- AGY's model provider is a thing of the kind `rbf.agy.agy`, from our own `rbf-agy`
 
 ## 🟠⋯ Work on the plugin
 ```bash

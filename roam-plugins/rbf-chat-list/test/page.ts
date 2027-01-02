@@ -39,7 +39,7 @@ async function startChrome(): Promise<Raw> {
 		source: `(() => {
 			// Roam counts this one as no error either (src/web/page-errors.ts).
 			const note = "ResizeObserver loop completed with undelivered notifications.";
-			const say = (e) => String(e?.message ?? e?.error?.message ?? e?.error ?? e);
+			const say = (e) => { const said = e?.message ?? e?.error?.message ?? e?.error ?? e; return said !== null && typeof said === "object" ? JSON.stringify(said, (key, value) => (value instanceof Error ? value.stack : value)) : String(said); };
 			window.testErrors = [];
 			const log = console.error;
 			console.error = (...all) => { window.testErrors.push(all.map(say).join(" ")); log.apply(console, all); };
@@ -47,7 +47,7 @@ async function startChrome(): Promise<Raw> {
 			addEventListener("unhandledrejection", (e) => window.testErrors.push(say(e.reason)));
 		})()`,
 	});
-	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, F10: 121, t: 84, u: 85, z: 90, b: 66, ",": 188 };
+	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, F10: 121, t: 84, u: 85, z: 90, b: 66, i: 73, w: 87, f: 70, a: 65, c: 67, v: 86, x: 88, " ": 32, "1": 49, ",": 188 };
 	return {
 		name: "chrome",
 		open: (url) => browser.open(url),
@@ -55,9 +55,10 @@ async function startChrome(): Promise<Raw> {
 		letter: async (letter) => void (await browser.call("Input.insertText", { text: letter })),
 		key: async (name, { option, shift, command, control } = {}) => {
 			const modifiers = (option ? 1 : 0) | (control ? 2 : 0) | (command ? 4 : 0) | (shift ? 8 : 0);
-			const text = name === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {};
-			const key = { key: name, code: name === "," ? "Comma" : name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
-			await browser.call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", ...key, ...text });
+			const types = name === "Enter" ? "\r" : name.length === 1 && modifiers === 0 ? name : "";
+			const text = types === "" ? {} : { text: types, unmodifiedText: types };
+			const key = { key: name, code: name === "," ? "Comma" : name === " " ? "Space" : name === "1" ? "Digit1" : name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
+			await browser.call("Input.dispatchKeyEvent", { type: types === "" ? "rawKeyDown" : "keyDown", ...key, ...text });
 			await browser.call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 		},
 		click: async (x, y) => {
@@ -96,7 +97,7 @@ async function startWebKit(): Promise<Raw> {
 			waiting.set(id, { resolve, reject });
 			proc.stdin!.write(`${JSON.stringify({ id, op, ...args })}\n`);
 		});
-	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], F10: ["\uf70d", 109], Tab: ["\t", 48], t: ["t", 17], u: ["u", 32], z: ["z", 6], ",": [",", 43], b: ["b", 11] };
+	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], F10: ["\uf70d", 109], Tab: ["\t", 48], t: ["t", 17], u: ["u", 32], z: ["z", 6], ",": [",", 43], b: ["b", 11], i: ["i", 34], w: ["w", 13], f: ["f", 3], a: ["a", 0], c: ["c", 8], v: ["v", 9], x: ["x", 7], " ": [" ", 49], "1": ["1", 18] };
 	const evaluate = async <T>(code: string): Promise<T> => {
 		const raw = await send<string | undefined>("eval", { code });
 		return raw === undefined || raw === null ? (undefined as T) : (JSON.parse(raw) as T);
@@ -169,6 +170,17 @@ export async function openPage(engine: EngineName, world: World, who: { readonly
 		wait,
 		at,
 		signIn,
+		/** Points at something and stays there. The hidden window of WebKit has no mouse, so there it's only told. */
+		rest: async (selector: string) => {
+			const { x, y } = await at(selector);
+			if (engine === "chrome") return raw.point(x, y);
+			await ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); for (const type of ["pointerover", "pointermove"]) e.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerType: "mouse", clientX: ${x}, clientY: ${y} })); })()`);
+		},
+		/** Takes the mouse away from everything of ours. */
+		leaves: async (selector: string) => {
+			if (engine === "chrome") return raw.point(1000, 500);
+			await ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); document.querySelector(${JSON.stringify(LIST)})?.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); e?.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, composed: true, pointerType: "mouse", relatedTarget: document.body })); })()`);
+		},
 		press: async (selector: string) => {
 			const { x, y } = await at(selector);
 			await raw.click(x, y);

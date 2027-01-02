@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { defineFacet, type Provider } from "@earendil-works/pi-roam/v1";
 import { type AssistantMessage, CODEMODE_TOOL_NAME, createAssistantMessageEventStream, fauxProvider } from "@earendil-works/pi-roam/v1/worker";
 import { thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -30,6 +31,8 @@ const sleep = (ms: number, signal?: AbortSignal) =>
  * - TALK3 — writes a few words every 50 ms, for 3 seconds
  * - BREAK — stops on an error
  * - MAKE=<a workspace> — starts a chat named "Helper" there with Roam's own tool, in a script
+ * - RUN=<a file> <steps> — runs steps one after another, each a command or, after "js:", a script (JSON in base64).
+ *   It writes into the file, at each request, what the last step gave and how often it has been told \`rbf_chat_folder\`
  * It answers `msg=` and what it got.
  */
 function createStandIn(): Provider {
@@ -65,6 +68,26 @@ function createStandIn(): Provider {
 					stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial });
 					stream.push({ type: "done", reason: "toolUse", message: partial });
 					return;
+				}
+				const [, file, packed] = /\bRUN=(\S+) (\S+)/.exec(text) ?? [];
+				if (file !== undefined && packed !== undefined) {
+					const steps = JSON.parse(Buffer.from(packed, "base64").toString("utf8")) as string[];
+					const from = context.messages.findLastIndex((message) => message.role === "user");
+					const results = context.messages.slice(from + 1).filter((message) => message.role === "toolResult");
+					const done = results.length;
+					const told = JSON.stringify(context).split("This chat has a folder, and the person sees it").length - 1;
+					appendFileSync(file, `${JSON.stringify({ step: done, told, got: textOf(results.at(-1)?.content) })}\n`);
+					const step = steps[done];
+					if (step !== undefined) {
+						const code = step.startsWith("js:") ? step.slice(3) : `return await tools.bash({ command: ${JSON.stringify(step)} });`;
+						const toolCall = { type: "toolCall" as const, id: `call-${done}-${Date.now()}`, name: CODEMODE_TOOL_NAME, arguments: { code } };
+						partial.content = [toolCall];
+						partial.stopReason = "toolUse";
+						stream.push({ type: "toolcall_start", contentIndex: 0, partial });
+						stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial });
+						stream.push({ type: "done", reason: "toolUse", message: partial });
+						return;
+					}
 				}
 				stream.push({ type: "text_start", contentIndex: 0, partial });
 				const end = Date.now() + Number(/\bTALK(\d+)\b/.exec(text)?.[1] ?? 0) * 1000;

@@ -3,30 +3,17 @@ import { contribute, defineFacet, Translations, type WorkspaceId } from "@earend
 import { type Command, Components, command, componentOf, navigate, pageHold, useCommand, useKeyMatch, useLinks, useMe, useNarrowViewport, useThings } from "@earendil-works/pi-roam/v1/web";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { type RailFootModel, RailFootView, type RailModel, RailView } from "@earendil-works/pi-roam/v1/web/coding";
-import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { type Acts, useActs } from "./acts.ts";
 import { type Chats, Shared, useChats, useLost, useUsed } from "./chats.ts";
 import { List } from "./list.tsx";
+import { useWhereKey, WhereCard, type WhereCardProps, WhereCardToken } from "./place-card.tsx";
 import { chatList, messages } from "./plugin.ts";
 import { waits } from "./rules.ts";
+import { Safe } from "./safe.tsx";
+import { WholeTips } from "./tips.tsx";
 import { BottomRow, type Given, Strip } from "./top.tsx";
-
-/** An error in our part draws nothing there, and says so to `onBroke`. */
-class Safe extends Component<{ readonly children: ReactNode; readonly onBroke?: () => void }, { readonly broke: boolean }> {
-	override state = { broke: false };
-
-	static getDerivedStateFromError() {
-		return { broke: true };
-	}
-
-	override componentDidCatch() {
-		this.props.onBroke?.();
-	}
-
-	override render() {
-		return this.state.broke ? null : this.props.children;
-	}
-}
+import { useLooks } from "./use-place.ts";
 
 const OpenFirst: Command = { id: chatList.id("open-first"), title: messages.message("openFirst"), keys: ["mod+shift+u"] };
 const ToggleRead: Command = { id: chatList.id("toggle-read"), title: messages.message("toggleRead"), keys: ["mod+alt+u"] };
@@ -127,6 +114,24 @@ function Holds({ session, use }: { readonly session: string; readonly use: (sess
 	return null;
 }
 
+/** Of its own, because each look would draw again whoever asks. */
+function Looks() {
+	useLooks();
+	return null;
+}
+
+/** Parts we offer Roam, or take back. Setting what's already set would end the page's hold on our part when he presses Apply. */
+function offering<T>(self: Parameters<Parameters<typeof contribute>[2]>[0], parts: readonly T[]) {
+	const offered = self.writable<readonly T[]>(parts);
+	let now = true;
+	const offer = (to: boolean) => {
+		if (to === now) return;
+		now = to;
+		offered.set(to ? parts : []);
+	};
+	return [offered, offer] as const;
+}
+
 export default defineFacet((host, self) => {
 	self.contribute(Translations, messages.translations);
 	for (const one of [OpenFirst, ToggleRead, SendBack, OpenSettings]) command(self, one);
@@ -147,11 +152,11 @@ export default defineFacet((host, self) => {
 		};
 		const ours = [componentOf(RailView, OurList, { replaces: true }), componentOf(RailFootView, OurFoot, { replaces: true })];
 		// Roam gives a replacement no way to draw Roam's own part. So on a phone, and when ours breaks, ours isn't offered at all.
-		const offered = self.writable<typeof ours>(ours);
+		const [offered, offer] = offering(self, ours);
 		let broke = false;
 		const stepBack = () => {
 			broke = true;
-			offered.set([]);
+			offer(false);
 		};
 		self.contribute(Components, offered);
 
@@ -160,11 +165,35 @@ export default defineFacet((host, self) => {
 			const me = useMe();
 			// The server lets nobody else in on it, so anyone he invited has Roam's own list.
 			const guest = me !== undefined && !(me.kind === "person" && me.owner);
-			useLayoutEffect(() => offered.set(narrow || guest || broke ? [] : ours), [narrow, guest]);
+			useLayoutEffect(() => offer(!narrow && !guest && !broke), [narrow, guest]);
 			return guest ? null : (
 				<Safe onBroke={stepBack}>
 					<Always given={given} />
 				</Safe>
+			);
+		});
+	});
+
+	// The button under the text box opens this card. It's there from the first moment, or Roam's computer icon would
+	// show and go. Who may see it, it finds out by itself.
+	contribute(host, chatList.id("where"), (self) => {
+		const OurCard = (props: WhereCardProps) => (
+			<Safe>
+				<WhereCard {...props} />
+			</Safe>
+		);
+		const [offered, offer] = offering(self, [componentOf(WhereCardToken, OurCard)]);
+		self.contribute(Components, offered);
+		pageHold(self, () => {
+			const narrow = useNarrowViewport();
+			useLayoutEffect(() => offer(!narrow), [narrow]);
+			const me = useMe();
+			useWhereKey();
+			return narrow ? null : (
+				<>
+					<WholeTips />
+					{me?.kind === "person" && me.owner ? <Looks /> : null}
+				</>
 			);
 		});
 	});

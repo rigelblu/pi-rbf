@@ -1,5 +1,7 @@
-// What we keep about a chat, and who may change it: a person, or the program of the agent that started it.
-import { arr, bool, EpochMs, int, listOf, lit, method, obj, oneOf, opt, Server, SessionId, type Static, str, union } from "@earendil-works/pi-roam/v1";
+// What we keep about a chat, and who may change it: a person, or the program of the agent that started it. And what we
+// find out about the folder it works in.
+import { arr, bool, EpochMs, FolderPath, int, listOf, lit, method, obj, oneOf, opt, Server, SessionId, type Static, str, union, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { chatList } from "./plugin.ts";
 import type { Before, Change, ClosedBy, Status, WakeTo, Why } from "./rules.ts";
@@ -91,4 +93,22 @@ export const AgentThread = chatList.remote("agent-thread", {
 	admission: obj({ session: SessionId }),
 	state: {},
 	methods: { attach: method(obj({ child: SessionId })) },
+});
+
+/** Which repo and worktree a folder is in, asked anew each time. The Pi's owner's only. */
+export const ChatPlace = chatList.remote("chat-place", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		look: method(
+			obj({ workspace: WorkspaceId, machine: MachineId, folder: FolderPath }),
+			union([
+				obj({ kind: oneOf("none", "gone", "off") }),
+				obj({ kind: lit("repo"), repo: str(), top: str(), near: str(), counts: bool(), trees: arr(obj({ path: str(), name: str(), branch: str() })) }),
+			]),
+		),
+	},
 });
