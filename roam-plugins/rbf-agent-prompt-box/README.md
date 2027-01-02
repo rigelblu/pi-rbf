@@ -9,6 +9,7 @@ You write to your agents in a box that's one line tall until you write more. Eve
 - **While an agent works,** the words under the box say what each key does: ↵ sends at its next step, ⌥↵ when it's done
 - **How full a chat is** stands under the box as a small ring. It's full where the agent shortens the chat by itself, and violet from 80%. Point at it for the number. Press it for the tokens, and the cache where Roam draws it
 - **What a chat cost** stands there only for models you pay by use. Your own settings → *Context and cost* switches the ring and the cost for each model
+- **Where a chat works** stands at the left under the box, as a button: "shop · euro-prices", the repo and the worktree. Press it for the chat's card. Your chat list (`rbf-chat-list`) draws that card and gives the button its words, so without one that offers the card there's no button, and Roam's computer icon stands there as before
 - **Stop an agent** with Escape, wherever your cursor is in its chat, or with *Stop*, which stays beside *Send* while you write. What you wrote stays
 - **The +** adds a file, and so does ⌘U. *Feature* is there, and says "Coming soon"
 - **`/compact`** is listed at the start of a message, as in Roam, and reads as a violet word there. Your skills are blue
@@ -18,12 +19,13 @@ You write to your agents in a box that's one line tall until you write more. Eve
    ```bash
    bash roam-plugins/rbf-agent-prompt-box/install.sh
    ```
-   It copies 20 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
+   It copies 23 files to `~/.config/pi/plugins/ahead-rbf-agent-prompt-box/`. It downloads nothing, and leaves other plugins alone
 2. In Pi Roam: Settings → **Plugins** → **Apply**
 3. Open any chat. The box is one line tall, and says "/ for skills, @ to mention"
 
 ## 🟠⋯ Good to know
-- **A chat's folder or machine** changes with the computer icon under the box, or with "Change location…" in ⌘K
+- **A chat's folder or machine** changes with the computer icon under the box, or with "Change location…" in ⌘K. The icon goes once your chat list's card changes both. If the card can't say where a chat works within 2 seconds, the icon is back
+- **In a narrow window** things leave the line under the box one at a time: the repo, the cost, the ring, then the model and the computer icon. From 80% the model goes before the ring. Last the button's name shortens. Beside the two send keys only the button stays. This counts only while the button is there
 - **A message that ends in one word after a `/`,** like "put it in /etc" or "look in /tmp": when any skill matches that word, ↵ picks the skill, and sends nothing. With many skills, most single words match one. Press Escape first, or write `/etc/`, or send with ⌥↵
 - **Escape does its other jobs first:** it closes an open list, a menu, a picture or a button's tooltip, and the next one stops the agent. On a question card it leaves the field you're in, and keeps what you wrote there. In a terminal, a page or a field outside the chat, it does what it did before. You can change the key in Roam's own keys editor: it's called "Stop the agent"
 - **An agent gets the first 4 pictures of a message:** PNG, JPEG, GIF or WebP, up to 20 MB each. Any other stays a name, and from the fifth on a line under the pictures says so. On the start screen, a picture is gone after a reload, as in Roam alone
@@ -71,6 +73,7 @@ Scenario 10 checks each of these:
 - `data-attach-drop` is around a whole chat, its messages and its box. `stop.tsx` and `pictures.tsx` need it to tell this chat from others
 - For the pictures: `data-row-key` is `e:` and the entry's number, `data-chip-id`, `data-chip-kind`, `data-upload`, `data-mention-unavailable`, `data-file-chip`, and files he attached land in `…/Pi/uploads/<chat>/`. When one changes, names show again
 - For the ring: `data-composer-figures`, `data-figure`, `data-figure-value`, and the meter's `aria-valuenow`. When one of them is gone, Roam's own line is back, with its colors and numbers. Roam's defaults for shortening a chat, 16,384 and 32,768 tokens before the model's end and never the newest 20,000: "17 where it compacts" checks the first two. From AGY's plugin `data-agy-context` and `data-agy-compacts`
+- For the button: `data-composer` is around the line and its box, `data-popup-open` stands on a button whose list is open, and `data-error-line` on why Roam refused a move. The chat list and this plugin share the name `rbf.chat-list.where-card`, and the types in `where.tsx`. A change that breaks those gets a new name, because one plugin can be newer than the other
 - Roam has two entries of its own under `/`: `pi.prompt.templates` and `pi.transcript.commands`. Ours takes their place, so the page's console reports exactly two conflicts, which nobody sees in Roam itself. They're no fault: `chord page: composer part pi.prompt.templates triggers on "/" as rbf.agent-prompt-box.skills does, otherwise`, and the same for `pi.transcript.commands`
 
 ## 🟠⋯ Work on the plugin
@@ -85,7 +88,9 @@ Each scenario runs in Chrome's engine and in Apple's, which Roam's Mac app uses.
 - `enter.ts` — what Enter does while the `/` list is open
 - `stop.tsx` — Escape and *Stop*. The stop itself is Roam's own
 - `pictures.tsx` — the pictures above the words and in sent messages. `picture-rules.ts` says which ones an agent gets, and their numbers. `small-picture.ts` draws them small
+- `where.tsx` — the button that says where the chat works, and the types it shares with the chat list. `fit.ts` measures what has room on the line
 - `working.ts` — whether the agent works
+- `safe.tsx` — keeps an error in one part away from the box
 - `icons.tsx` — the + and its menu's icons, the × and the two in your words, from Hugeicons (MIT, `LICENSE-hugeicons.md`)
 - `plugin.ts` — every word you read
 - `web.module.css` — the look. Its values come from the design language, and `9 look` compares each with that file on rb-drive

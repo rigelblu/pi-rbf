@@ -137,6 +137,7 @@ scenario("17 how full", async (page, engine, world) => {
 		}
 		await page.dark(false);
 		is(`the words at ${percent}%`, await tip(), `Context: ${says} of 151K before it compacts`);
+		is(`the number for the chat's card at ${percent}%`, await page.ev(`document.querySelector('${BAR}').getAttribute("data-rbf-percent")`), says.split("%")[0]);
 		is(`the box and its line at ${percent}%`, await places(), before);
 	}
 	const { width, height } = await page.rect(RING);
@@ -457,6 +458,7 @@ scenario("17 a model that says it holds a billion", async (page, engine, world) 
 	await pause(300);
 	const says = () => page.ev(`getComputedStyle(document.querySelector('${BAR}'), "::before").content`);
 	is("the tokens, and no ring", [await says(), await page.seen(RING), await page.seen(BAR)], ['"2K used"', false, true]);
+	is("no number for the chat's card", await page.ev(`document.querySelector('${BAR}').hasAttribute("data-rbf-percent")`), false);
 	await page.snap("17-words");
 	await page.press(BAR);
 	await page.wait(`document.querySelector('[data-figure-detail="context"]')`, "Roam's popover, still there");

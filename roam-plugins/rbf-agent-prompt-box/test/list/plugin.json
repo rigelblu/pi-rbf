@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.chat-list",
+	"version": "0.1.0",
+	"title": "Chat list",
+	"description": "A stand-in for the chat list, which offers the card that says where a chat works."
+}

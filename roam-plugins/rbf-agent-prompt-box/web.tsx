@@ -19,7 +19,7 @@ import {
 	type TextSourceProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
-import { Component, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { CommandColor } from "./command-color.tsx";
 import { letEnterSend, type SlashQuery } from "./enter.ts";
 import { FigureSettings } from "./figure-settings.tsx";
@@ -27,8 +27,10 @@ import { Figures } from "./figures.tsx";
 import { FeatureIcon, GaugeIcon, giveMasks, PlusIcon, UploadIcon } from "./icons.tsx";
 import { Pictures, SentPictures } from "./pictures.tsx";
 import { messages, ROAM_WORDS, promptBoxPlugin } from "./plugin.ts";
+import { Safe } from "./safe.tsx";
 import { Stop, StopAgent } from "./stop.tsx";
 import styles from "./web.module.css";
+import { WhereItWorks } from "./where.tsx";
 import { useWorking } from "./working.ts";
 
 const COMPACT = "compact";
@@ -37,19 +39,6 @@ const NO_READ = [] as const;
 const ANYWHERE = { character: "/", position: "word-start" } as const satisfies ComposerSuggestionTrigger;
 const SLASH_ANYWHERE: readonly ComposerSuggestionTrigger[] = [ANYWHERE];
 const SLASH_AT_START: readonly ComposerSuggestionTrigger[] = [{ character: "/", position: "start" }];
-
-/** An error in one of our parts takes away that part, and never the box he writes in. */
-class Safe extends Component<{ readonly children: ReactNode; readonly fallback?: ReactNode }, { readonly broke: boolean }> {
-	override state = { broke: false };
-
-	static getDerivedStateFromError() {
-		return { broke: true };
-	}
-
-	override render() {
-		return this.state.broke ? (this.props.fallback ?? null) : this.props.children;
-	}
-}
 
 /** Roam's box around one of our parts: the frame with his words and the buttons. */
 const boxOf = (part: RefObject<HTMLElement | null>) => part.current?.closest<HTMLElement>("[data-composer-field]") ?? null;
@@ -185,6 +174,9 @@ function SendKeys(props: ComposerButtonProps) {
 	const { session, conversation } = props.where;
 	return (
 		<>
+			<Safe>
+				<WhereItWorks {...props} />
+			</Safe>
 			{session === undefined || conversation === undefined ? null : (
 				<Safe>
 					<SendKeysIn conversation={conversation} session={session} />
@@ -222,7 +214,9 @@ function Footer(props: ComposerFooterViewProps) {
 function FooterRow({ location, figures, pickers }: ComposerFooterViewProps) {
 	return (
 		<div className={styles.right} data-rbf-right="">
-			{location}
+			<div className={styles.location} data-rbf-location="">
+				{location}
+			</div>
 			{figures}
 			<div className={styles.model}>{pickers}</div>
 		</div>

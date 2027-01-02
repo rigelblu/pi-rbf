@@ -7,7 +7,7 @@ import { it } from "node:test";
 import { promisify } from "node:util";
 import { ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { ROAM_WORDS } from "../plugin.ts";
-import { context, copyPlugin, ENGINES, type EngineName, FILES, openPage, type Page, PLUGIN, pause, startWorld, swap, type World } from "./roam.ts";
+import { context, copyPlugin, ENGINES, HERE, type EngineName, FILES, openPage, type Page, PLUGIN, pause, startWorld, swap, type World } from "./roam.ts";
 import { LONG, PRICED } from "./standin/contract.ts";
 
 const SENTINEL = "SENTINEL_PRICE_4291";
@@ -945,6 +945,7 @@ it("10 leans on", async () => {
 			assert.ok(await page.ev(`document.querySelector("${BOX}").lastElementChild.matches("div") && document.querySelector("${BOX}").lastElementChild.contains(document.querySelector("[data-composer-send]"))`), "its last part holds Send");
 			assert.ok(await page.ev(`document.querySelector("${BOX}").closest("[data-attach-drop]")?.querySelector("[data-transcript]") != null`), "one part of the page holds a chat's messages and its box");
 			assert.ok(await page.ev(`document.querySelector('[data-composer-footer] [data-composer-figures] [data-figure="context"] [aria-valuenow]') !== null && document.querySelector('[data-composer-footer] [data-figure="context"] [data-figure-value]') !== null`), "the bar under the box, with its number");
+			assert.ok(await page.ev(`document.querySelector("[data-composer-footer]").closest("[data-composer]")?.querySelector("${BOX}") != null && document.querySelector('[data-composer-footer] [data-figure="cost"]') !== null && document.querySelector("[data-rbf-location] button") !== null`), "one part of the page holds a box and the line under it, with the cost and the computer icon");
 			assert.equal((await press(page, "/zzz")).did, "sent", "with the box, /zzz is sent");
 			await page.type("run /check");
 			await page.rows("skills", "check-prices");
@@ -969,6 +970,7 @@ it("10 leans on", async () => {
 	}
 	// Roam's own entries under "/", by its source: one more, and ours would hide it without a word.
 	const plugins = join(process.env.PI_ROAM_APP!, "Contents/Resources/runtime/pi-roam/node_modules/@earendil-works/pi-roam/plugins");
+	assert.match(await readFile(join(plugins, "things/error-line.tsx"), "utf8"), /data-error-line=""/, "why Roam refused a move");
 	const found: string[] = [];
 	for (const file of await readdir(plugins, { recursive: true })) {
 		if (!/\.tsx?$/.test(file)) continue;
@@ -979,12 +981,13 @@ it("10 leans on", async () => {
 });
 
 it("11 typing", { skip: ENGINES.includes("webkit") ? false : "only Apple's engine is measured" }, async () => {
-	const [ours, stock] = await Promise.all([startWorld({ plugins: [await copyPlugin()] }), startWorld({ plugins: [] })]);
+	const [ours, stock] = await Promise.all([startWorld({ plugins: [await copyPlugin(), join(HERE, "list")] }), startWorld({ plugins: [] })]);
 	try {
 		const pages = await Promise.all([ours, stock].map((world) => openPage("webkit", world)));
 		await Promise.all(
 			pages.map(async (page) => {
 				await page.chat(await page.world.chat("Typing"));
+				if (page.world === ours) await page.wait(`document.querySelector("[data-rbf-where]")`, "the button under the box");
 				for (let i = 0; i < 45; i++) {
 					await page.type(`turn ${i} with **some** words`, 0);
 					await page.key("Enter");
@@ -1074,6 +1077,7 @@ scenario("12 keys", async (page, engine) => {
 /** Each part of ours with an error in it. */
 const BROKEN = {
 	Figures: "function FiguresIn({ session, conversation }: Here) {",
+	Where: "export function WhereItWorks({ where: { session, conversation }, focus }: ComposerButtonProps) {",
 	Stop: "function StopIn({ session, conversation, focus }: { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void }) {",
 	Pictures: "export function Pictures({ where }: ComposerButtonProps) {",
 	SentPictures: "export function SentPictures({ where: { session, conversation } }: ComposerButtonProps) {",
@@ -1086,7 +1090,7 @@ const BROKEN = {
 
 for (const [part, line] of Object.entries(BROKEN))
 	it(`12 errors in ${part}`, async () => {
-		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Figures" ? "figures.tsx" : part === "Stop" ? "stop.tsx" : part.endsWith("Pictures") ? "pictures.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
+		const world = await startWorld({ plugins: [await copyPlugin(undefined, (file, text) => (file === (part === "Figures" ? "figures.tsx" : part === "Stop" ? "stop.tsx" : part === "Where" ? "where.tsx" : part.endsWith("Pictures") ? "pictures.tsx" : "web.tsx") ? swap(text, line, `${line}\n\tthrow new Error("planted");`) : text))] });
 		try {
 			await inBoth(world, async (page, engine) => {
 				await page.open(`${world.origin}${(await world.chat(`Broken ${engine}`)).path}`);
