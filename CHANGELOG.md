@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.46.0 (2027-01-02)
+## 🟠⋯ Added for End Users
+- 2027-01-02 - feat | see where a chat works from a button under your prompt box in Pi Roam: "shop · euro-prices", the repo and the worktree. Press it, or ⌘I, and the chat's card opens above the box. In a narrow window the line under the box gives things up one at a time, and the button goes last (#pi-124)
+
+**To get it:** run `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. Alone it changes nothing you can see: your chat list (`rbf-chat-list`) draws the card and gives the button its words, and it does that from its next version on. Until then Roam's computer icon stays there. Tried in Pi Roam 1.12.0, not on a phone.
+
+---
+
 # 🔵⋯ v0.45.0 (2027-01-02)
 ## 🟠⋯ Added for End Users
 - 2027-01-02 - feat | read your agent's outie on your phone, in Pi Roam, over your own Tailscale. Open a chat that has a page you haven't seen, and the phone opens on that page. Before, an outie showed only on the Mac its agent runs on. If you're in the chat already, you stay there, and the outie's tab gets a dot. Two fingers show a page closer, and one moves it. In a browser on another computer of yours, the page stands beside its chat. What you've read or cleared on one device counts on all of them. On a slow link it says `Opening this page`. With no link it says so, and asks again by itself. Only your own devices get in: signed into your Tailscale and into Pi Roam. Nothing is on the public internet (#pi-87.2)
