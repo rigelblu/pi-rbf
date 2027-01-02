@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.42.2 (2027-01-01)
+## 🟠⋯ Improved for End Users
+- 2027-01-01 - improve | open global settings with ⌘, in Pi Roam, from any chat, also while you write, and press it again to go back. Before, Roam had no shortcut for them. It does what the gear under your chat list does. It does nothing while a menu or a window is open, and in Roam's Home, where there's no gear (#pi-81.1)
+
+**To get it:** run `bash roam-plugins/rbf-chat-list/install.sh` and press **Apply** on Roam's **Plugins** page. If you gave ⌘, to something else in Roam's `keybindings.json`, take that line out, or that one keeps the key. Tried in Pi Roam 1.12.0.
+
+---
+
 # 🔵⋯ v0.42.1 (2027-01-01)
 ## 🟠⋯ Improved for End Users
 - 2027-01-01 - improve | see a new chat as a draft in your chat list in Pi Roam, at the very top, until you send its first message. Before, nothing in the list showed where you were after *New*. A draft has a pencil and no circle. Leave it empty and it goes, and the list holds still until your pointer leaves it. Leave words in it and it stays, named by them, until you send, empty or delete it. Roam keeps unsent words only in the browser you wrote them in, so a draft shows only there. *Share* in the right-click menu has a new icon, two people (#pi-81.1)
