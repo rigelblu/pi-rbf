@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.47.1 (2027-01-02)
+## 🟠⋯ Fixed for End Users
+- 2027-01-02 - fix | see in your chat list in Pi Roam that an agent asks for more rights in its project. The hand stands on the chat that asks now, and the chat gets in line. Before, such a question counted for the project, and no chat showed it (#pi-81.1)
+
+**To get it:** it comes with v0.47.0, by the same `bash roam-plugins/rbf-chat-list/install.sh` and **Apply**. Tried in Pi Roam 1.12.0 with a stand-in agent.
+
+---
+
 # 🔵⋯ v0.47.0 (2027-01-02)
 ## 🟠⋯ Added for End Users
 - 2027-01-02 - feat | see which worktree, branch and model a chat has in Pi Roam, and move it to another worktree or folder by its name. Point at a chat's name in your list, and its card says the model, how full the chat is, the repo, the worktree, the branch and the folder. The same card opens over your text box, with ⌘I or the button under it. W changes the worktree and F the folder, also while the agent works. No file goes along, and the menu says what stays behind, like "2 changed files stay in main." (#pi-124.1, #pi-124.2)
