@@ -954,6 +954,53 @@ scenario("17 two: two windows", async (page, engine) => {
 	}
 });
 
+scenario("23 settings: ⌘, opens and closes global settings, as the gear does", async (page) => {
+	const chat = await page.world.chat("Prices");
+	await page.chat(chat);
+	const path = () => page.ev<string>("location.pathname");
+	const at = await path();
+	const goes = (to: string, what: string) => page.wait(`location.pathname === ${JSON.stringify(to)}`, what);
+	await page.press("[data-rbf-settings]");
+	await page.wait(`document.querySelector("[data-rbf-settings]")?.getAttribute("aria-pressed") === "true"`, "global settings");
+	const gear = await path();
+	await page.press("[data-rbf-settings]");
+	await goes(at, "the chat again");
+	const opensAndCloses = async (where: string) => {
+		await page.key(",", { command: true });
+		await goes(gear, `global settings, ${where}`);
+		await page.key(",", { command: true });
+		await goes(at, `the chat again, ${where}`);
+	};
+	await page.press(`${page.row(chat)} a`);
+	// WebKit takes a click a moment later, and it would bring the chat back over the settings.
+	await pause(500);
+	await opensAndCloses("in the list");
+	await page.write();
+	await opensAndCloses("in the text box");
+
+	// An open menu or window keeps the key, or what he does there would be gone.
+	await page.rightClick(chat);
+	await page.key(",", { command: true });
+	await pause(700);
+	assert.equal(await path(), at, "a menu is open");
+	await page.item("delete");
+	await page.wait(`document.querySelector("[data-rbf-delete]")`, "the question before deleting");
+	await page.key(",", { command: true });
+	await pause(700);
+	assert.equal(await path(), at, "a window is open");
+	await page.key("Escape");
+	await page.wait(`!document.querySelector("[data-rbf-delete]")`, "the question to go");
+
+	await page.press("[data-rbf-search] button");
+	await page.wait(`document.activeElement?.closest("[data-command-menu]")`, "Search");
+	for (const letter of "Hide sidebar") await page.letter(letter);
+	await page.wait(`/hide/i.test(document.querySelector("[data-command-menu] [data-highlighted]")?.textContent ?? "")`, "the command that hides the list");
+	await page.key("Enter");
+	await page.wait(`document.querySelector("[data-rbf-strip]")`, "the list hidden");
+	await page.write();
+	await opensAndCloses("with the list hidden");
+});
+
 scenario("18 look: the places, sizes and colors of Compact in Figma", async (page) => {
 	const { world } = page;
 	const chats = Object.fromEntries([...(await world.facts()).values()].map((fact) => [fact.session, fact]));

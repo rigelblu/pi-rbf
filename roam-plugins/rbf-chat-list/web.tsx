@@ -30,6 +30,8 @@ class Safe extends Component<{ readonly children: ReactNode; readonly onBroke?: 
 
 const OpenFirst: Command = { id: chatList.id("open-first"), title: messages.message("openFirst"), keys: ["mod+shift+u"] };
 const ToggleRead: Command = { id: chatList.id("toggle-read"), title: messages.message("toggleRead"), keys: ["mod+alt+u"] };
+/** What the gear at the bottom does. Roam has a command for the settings of the place shown, and none for these. */
+const OpenSettings: Command = { id: chatList.id("settings"), title: messages.message("openSettings"), keys: ["mod+,"] };
 const SendBack: Command = { id: chatList.id("send-back"), title: messages.message("sendBack"), keys: [{ key: "mod+ctrl+u", platform: "mac" }] };
 
 /** Once he opens a chat, its mark goes, and so does the number of one that broke. Offline, that waits until he's back online. */
@@ -127,7 +129,7 @@ function Holds({ session, use }: { readonly session: string; readonly use: (sess
 
 export default defineFacet((host, self) => {
 	self.contribute(Translations, messages.translations);
-	for (const one of [OpenFirst, ToggleRead, SendBack]) command(self, one);
+	for (const one of [OpenFirst, ToggleRead, SendBack, OpenSettings]) command(self, one);
 
 	const given: Given = { page: new Shared(), inbox: new Shared() };
 	contribute(host, chatList.id("list"), (self) => {
@@ -137,8 +139,10 @@ export default defineFacet((host, self) => {
 			</Safe>
 		);
 		const OurFoot = ({ model }: { readonly model: RailFootModel }) => {
-			const { frame, inbox } = model;
+			const { frame, inbox, settings } = model;
 			useLayoutEffect(() => given.inbox.give(inbox), [inbox]);
+			// Here and not in `Always`, so it's there when the gear is, and a window that's open keeps the key.
+			useCommand(OpenSettings, settings?.toggle);
 			return <Safe onBroke={stepBack}>{frame.kind === "sidebar" && frame.collapsed ? <Strip model={model} /> : <BottomRow model={model} />}</Safe>;
 		};
 		const ours = [componentOf(RailView, OurList, { replaces: true }), componentOf(RailFootView, OurFoot, { replaces: true })];

@@ -21,6 +21,7 @@ Your chats stand by where your work on them stands, and they stay where you put 
 | → ← | unfold and fold |
 | ⇧F10 | opens a chat's menu, as a right click does |
 | ⌘Z | in the list: undoes your last status, sleep or pin |
+| ⌘, | opens global settings, and closes them again, as the gear under the list does |
 | ⌘B | hides and shows the list, as always in Roam |
 
 ## 🟠⋯ Install

@@ -101,5 +101,6 @@ export const messages = chatList.messages({
 		openFirst: "Open the chat that waits longest",
 		toggleRead: "Mark this chat as read or unread",
 		sendBack: "Send this chat to the back of the line",
+		openSettings: "Open or close global settings",
 	},
 });
