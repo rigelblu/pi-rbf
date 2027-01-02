@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.44.0 (2027-01-01)
+## 🟠⋯ Added for End Users
+- 2027-01-01 - feat | see how full a chat is from a small ring under your prompt box in Pi Roam. Full means: here your agent shortens the chat by itself. From 80% the ring is violet. Point at it for the number, and press it for the tokens. It works for AGY too. Codex doesn't say how much a chat holds, so it shows only the tokens used. What a chat cost shows only for models you pay by use. Your own settings have a page, *Context and cost*, with a switch for the ring and one for the cost for each model (#pi-104.3)
+
+**To get it:** run `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. Checked by Tom in Pi Roam 1.12.0. "41K/512K" and the cache figure left the line: press the ring for them. An AGY chat shows no cache there. The cost is the whole session's at list prices, also for what a subscription paid.
+
+---
+
 # 🔵⋯ v0.43.0 (2027-01-01)
 ## 🟠⋯ Added for End Users
 - 2027-01-01 - feat | see the pictures you attach in Pi Roam, and not their file names. They stand in a row above your words, each with a number, and "Image 1" stands in your sentence right where you pasted it. The message you sent shows them too, and a press opens one full size. An agent gets the first 4 pictures of a message, and from the fifth on the box says so. Backspace beside a picture takes it out whole. *Machine* and *Folder* left the + menu: the computer icon under the box changes both (#pi-104.9)
