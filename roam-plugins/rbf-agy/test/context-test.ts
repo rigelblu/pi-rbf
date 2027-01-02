@@ -1,6 +1,6 @@
 // How full AGY's context is, under the text box: AGY's own count in the place of Roam's guess.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
@@ -17,6 +17,12 @@ import { type Edit, eventually, pause, play, Roam, type Session, sends } from ".
 
 const T = { timeout: 150_000 };
 const PROMPT_BOX = join(process.env.AGY_REPO!, "roam-plugins/rbf-agent-prompt-box");
+/** The prompt box's own stand-in for the chat list, which offers the card that says where a chat works. Copied: Roam refuses a plugin inside another. */
+function standInList(): string {
+	const list = join(mkdtempSync(join(tmpdir(), "list-")), "rbf-chat-list");
+	cpSync(join(PROMPT_BOX, "test/list"), list, { recursive: true });
+	return list;
+}
 
 let roam: Roam | undefined;
 let w: Look | undefined;
@@ -34,9 +40,9 @@ function settings(agyCompactAt: unknown = { "agy-harness": "512k" }) {
 }
 
 const drawn = (on: Look) => on.browser.wait(`!!document.querySelector("[data-composer-figures]")`);
-async function opened({ promptBox = false, edits = [] as Edit[] } = {}): Promise<{ s: Session; w: Look; roam: Roam }> {
+async function opened({ promptBox = false, list = false, edits = [] as Edit[] } = {}): Promise<{ s: Session; w: Look; roam: Roam }> {
 	settings();
-	roam = await Roam.start({ edits, plugins: promptBox ? [PROMPT_BOX] : [] });
+	roam = await Roam.start({ edits, plugins: [...(promptBox ? [PROMPT_BOX] : []), ...(list ? [standInList()] : [])] });
 	const s = await roam.session();
 	w = await look(s);
 	await drawn(w);
@@ -385,6 +391,43 @@ it("101 context: each chat its own, and a new one Roam's", T, async () => {
 });
 
 const NAMED = `(() => { const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true }); const named = { "gray, light": [92, 92, 92], "gray, dark": [176, 176, 176], "violet, light": [129, 91, 210], "violet, dark": [152, 125, 222] }; return (color) => { pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); const got = [...pen.getImageData(0, 0, 1, 1).data]; return Object.keys(named).find((name) => named[name].every((part, i) => Math.abs(part - got[i]) <= 3)) ?? got.join(" "); }; })()`;
+// The prompt box measures what has room on that line.
+it("119 where: AGY's count has its place beside the button that says where the chat works", T, async () => {
+	const { s, w } = await opened({ promptBox: true, list: true });
+	await w.browser.wait(`!!document.querySelector("[data-rbf-where]")`);
+	const at = async (width: number) => {
+		await w.browser.evaluate(`(document.querySelector("[data-composer]").style.cssText += ";inline-size:${width}px;max-inline-size:none;min-inline-size:0;box-sizing:border-box", 1)`);
+		await pause(150);
+		return (await w.browser.evaluate(`(() => {
+			const line = document.querySelector("[data-composer-footer]"), edge = line.getBoundingClientRect();
+			const seen = (at) => [...line.querySelectorAll(at)].find((e) => e.checkVisibility({ visibilityProperty: true }) && e.getBoundingClientRect().width > 0);
+			const parts = { where: seen("[data-rbf-where]"), ring: seen("[data-agy-context]"), roams: seen('[data-figure="context"]:not([data-agy-context])'), model: seen("[data-providers-model-trigger]"), keys: seen("[data-rbf-keys]") };
+			const places = Object.values(parts).filter((e) => e !== undefined).map((e) => e.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+			return { has: Object.keys(parts).filter((name) => parts[name]).join(" "), fits: places.every((r, i) => r.left >= edge.left - 1 && r.right <= edge.right + 1 && (i === 0 || r.left >= places[i - 1].right - 0.5)) };
+		})()`)) as { has: string; fits: boolean };
+	};
+	await w.browser.evaluate(`(window.testWhere = { words: [{ text: "a-shop-with-a-long-name · ", drops: true }, { text: "a-worktree-with-a-name-as-long" }], machine: false }, dispatchEvent(new Event("test-where")), 1)`);
+	let ends = 0;
+	for (const [tokens, narrow] of [[200_000, "where model"], [440_000, "where ring"]] as const) {
+		await s.send(holding(tokens));
+		await s.ends(++ends);
+		await eventually("AGY's ring", () => w.browser.evaluate(`document.querySelector("[data-agy-context]")?.getAttribute("data-rbf-ring")`), (ring) => ring === (tokens < 409_600 ? "far" : "near"));
+		const seen: string[] = [];
+		for (const width of [900, 600, 400, 280]) {
+			const { has, fits } = await at(width);
+			assert.ok(fits, `${tokens} tokens, ${width} px: ${has}`);
+			seen.push(has);
+			await w.shots(`119-where-${tokens / 1_000}K-${width}`);
+		}
+		assert.deepEqual([seen[0], seen[3]], ["where ring model", "where"]);
+		assert.ok(seen.every((has) => ["where ring model", narrow, "where"].includes(has)), seen.join(" · "));
+	}
+	await s.send(play(["wait", 20_000], ["text", "Ok."]));
+	await w.browser.type("[data-composer-field] [data-message]", "more");
+	await w.browser.wait(`!!document.querySelector("[data-rbf-keys]")`);
+	for (const width of [900, 600, 400]) assert.deepEqual(await at(width), { has: "where keys", fits: true }, `beside the send keys, ${width} px`);
+});
+
 it("119 ring: AGY's count is the one ring, and Roam's after a switch", T, async () => {
 	const { s, w } = await opened({ promptBox: true });
 	const now = () => w.browser.evaluate(`(() => {

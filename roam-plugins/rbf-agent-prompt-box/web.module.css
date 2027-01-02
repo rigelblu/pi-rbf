@@ -310,17 +310,17 @@
 
 /* Nearly full, and the send keys beside it: no room for the model's name or the cost. */
 @container (inline-size < 600px) {
-	:global([data-composer-footer][data-rbf-context="on"]:has([data-rbf-ring="near"])):has(.keys) :is(.model, [data-figure="cost"]) {
+	:global([data-composer-footer]:not([data-rbf-fit])[data-rbf-context="on"]:has([data-rbf-ring="near"])):has(.keys) :is(.model, [data-figure="cost"]) {
 		display: none;
 	}
 }
 
 @container (inline-size < 340px) {
-	:global([data-composer-footer][data-rbf-context]:not(:has([data-rbf-ring="near"])) [data-figure="context"]) {
+	:global([data-composer-footer]:not([data-rbf-fit])[data-rbf-context]:not(:has([data-rbf-ring="near"])) [data-figure="context"]) {
 		display: none;
 	}
 
-	:global([data-composer-footer][data-rbf-context="on"]:has([data-rbf-ring="near"])) .model {
+	:global([data-composer-footer]:not([data-rbf-fit])[data-rbf-context="on"]:has([data-rbf-ring="near"])) .model {
 		display: none;
 	}
 }
@@ -389,9 +389,135 @@
 }
 
 @container (inline-size < 460px) {
-	:global([data-composer-footer]):has(.keys) .right {
+	:global([data-composer-footer]:not([data-rbf-fit])):has(.keys) .right {
 		display: none;
 	}
+}
+
+/* Roam's computer icon stays on the line as if this weren't there, until the card does its job. */
+.location {
+	display: contents;
+}
+
+.location > * {
+	flex: none;
+}
+
+:global([data-composer-footer]):has(:global([data-rbf-where="all"])) .location:not(:has(:global([data-error-line]))) {
+	display: none;
+}
+
+/* The button's name gives way, and nothing that still stands at the right. 28 px are its arrow and its sides. */
+:global([data-composer-footer][data-rbf-fit]) .right {
+	flex-shrink: 0;
+	max-inline-size: calc(100% - 28px);
+}
+
+/* Why Roam refused a move. It counts 120 px, and takes what's left on the line up to all its words. */
+:global([data-composer-footer][data-rbf-fit]) .location > :global([data-error-line]) {
+	flex: 1 1 auto;
+	inline-size: 120px;
+	max-inline-size: max-content;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+:global([data-composer-footer][data-rbf-fit]) .right:has(:global([data-error-line])) {
+	flex-grow: 1;
+	justify-content: flex-end;
+}
+
+/* Where the chat works (where.tsx). */
+:global([data-composer-footer]) .where {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 4px;
+	block-size: 24px;
+	min-inline-size: 0;
+	margin: 0;
+	margin-inline-end: auto;
+	padding: 0 6px;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: none;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.where:disabled.where:disabled.where:disabled {
+	display: none;
+}
+
+.whereWords {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.where > svg {
+	flex: none;
+}
+
+:global([data-composer-footer]) .where[data-popup-open],
+.where [data-strong] {
+	color: var(--rbf-text-main);
+}
+
+:global([data-composer-footer]) .where[data-popup-open] {
+	background: var(--rbf-fill-soft);
+}
+
+@media (hover: hover) {
+	:global([data-composer-footer]) .where:hover {
+		background: var(--rbf-fill-soft);
+		color: var(--rbf-text-main);
+	}
+}
+
+:global([data-composer-footer]) .where:active {
+	background: var(--rbf-fill-press);
+	color: var(--rbf-text-main);
+}
+
+:global([data-composer-footer][data-rbf-fit]) .keys {
+	margin-inline: 14px 8px;
+}
+
+/* What fit.ts takes off a narrow line, step by step. Beside the two send keys, all of 2 to 4 goes at any width. What has
+   the keys or its list open stays until he leaves it, and so does what Roam says about a move it refused. */
+:global([data-composer-footer]:is([data-rbf-fit="1"], [data-rbf-fit="2"], [data-rbf-fit="3"], [data-rbf-fit="4"])) .where [data-drops],
+:global([data-composer-footer]:is([data-rbf-fit="2"], [data-rbf-fit="3"], [data-rbf-fit="4"]) [data-figure="cost"][data-figure="cost"]:not([data-popup-open], :focus-visible)),
+:global([data-composer-footer]:is([data-rbf-fit="3"], [data-rbf-fit="4"]):not([data-rbf-context="on"]:has([data-rbf-ring="near"])) [data-figure="context"][data-figure="context"]:not([data-popup-open], :focus-visible)),
+:global([data-composer-footer][data-rbf-context="on"]:is([data-rbf-fit="3"], [data-rbf-fit="4"]):has([data-rbf-ring="near"])) .right > .model:not(:has(:global([data-popup-open]), :focus-visible)),
+:global([data-composer-footer][data-rbf-fit="4"] [data-figure][data-figure]:not([data-popup-open], :focus-visible)),
+:global([data-composer-footer][data-rbf-fit]):has(.keys) :global([data-figure][data-figure]:not([data-popup-open], :focus-visible)),
+:global([data-composer-footer][data-rbf-fit="4"]) .right > :not(.location, :has(:global([data-popup-open]), :focus-visible)),
+:global([data-composer-footer][data-rbf-fit="4"]) .location:not(:has(:global([data-popup-open]), :focus-visible, :global([data-error-line]))),
+:global([data-composer-footer][data-rbf-fit]):has(.keys) .right > :not(.location, :has(:global([data-popup-open]), :focus-visible)),
+:global([data-composer-footer][data-rbf-fit]):has(.keys) .location:not(:has(:global([data-popup-open]), :focus-visible, :global([data-error-line]))),
+:global([data-composer-footer]) .where[data-rbf-aside],
+:global([data-composer-footer][data-rbf-hush]) .keys {
+	display: none;
+}
+
+/* While it measures, nothing gives way, and nothing stands out at the left, where it wouldn't count. */
+:global([data-composer-footer][data-rbf-measures][data-rbf-measures]) {
+	justify-content: flex-start;
+}
+
+:global([data-composer-footer][data-rbf-measures][data-rbf-measures]) :is(.where, .right, .right > .model, .keys) {
+	flex: none;
+	max-inline-size: none;
+}
+
+:global([data-composer-footer][data-rbf-measures]) .location > :global([data-error-line]) {
+	flex: none;
+}
+
+:global([data-composer-footer][data-rbf-measures] [data-rbf-tip][data-rbf-tip][data-rbf-tip]:not([data-rbf-ring="words"]))::before {
+	content: none;
 }
 
 /* On a touch screen Enter adds a line, so the two keys say nothing there. With its keyboard up, Roam hides the line. */

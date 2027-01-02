@@ -18,7 +18,7 @@ import { SHORT, StandIn } from "./standin/contract.ts";
 export { context };
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = dirname(HERE);
-export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "command-color.tsx", "command-rules.ts", "figures.tsx", "figure-rules.ts", "figure-settings.tsx", "login.ts", "use-login.ts", "server.ts", "pictures.tsx", "picture-rules.ts", "small-picture.ts", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
+export const FILES = ["plugin.json", "plugin.ts", "enter.ts", "icons.tsx", "stop.tsx", "working.ts", "command-color.tsx", "command-rules.ts", "figures.tsx", "figure-rules.ts", "figure-settings.tsx", "login.ts", "use-login.ts", "server.ts", "pictures.tsx", "picture-rules.ts", "small-picture.ts", "where.tsx", "fit.ts", "safe.tsx", "web.tsx", "web.module.css", "LICENSE-hugeicons.md"];
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type EngineName = "chrome" | "webkit";
@@ -173,7 +173,7 @@ async function startChrome(): Promise<Raw> {
 			addEventListener("unhandledrejection", (e) => window.testErrors.push(say(e.reason)));
 		})()`,
 	});
-	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowRight: 39, ArrowDown: 40, ArrowUp: 38, Tab: 9, u: 85, z: 90 };
+	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowRight: 39, ArrowDown: 40, ArrowUp: 38, Tab: 9, Space: 32, i: 73, k: 75, u: 85, z: 90 };
 	return {
 		name: "chrome",
 		open: (url) => browser.open(url),
@@ -181,10 +181,10 @@ async function startChrome(): Promise<Raw> {
 		letter: async (letter) => void (await browser.call("Input.insertText", { text: letter })),
 		key: async (name, { option, shift, command } = {}) => {
 			const modifiers = (option ? 1 : 0) | (command ? 4 : 0) | (shift ? 8 : 0);
-			const text = name === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {};
+			const text = name === "Enter" ? { text: "\r", unmodifiedText: "\r" } : name === "Space" ? { text: " ", unmodifiedText: " " } : {};
 			const commands = command && name === "z" ? { commands: [shift ? "redo" : "undo"] } : {};
-			const key = { key: name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
-			await browser.call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", ...key, ...text, ...commands });
+			const key = { key: name === "Space" ? " " : name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
+			await browser.call("Input.dispatchKeyEvent", { type: name === "Enter" || name === "Space" ? "keyDown" : "rawKeyDown", ...key, ...text, ...commands });
 			await browser.call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 		},
 		click: async (x, y) => {
@@ -244,7 +244,7 @@ async function startWebKit(): Promise<Raw> {
 			waiting.set(id, { resolve, reject });
 			proc.stdin!.write(`${JSON.stringify({ id, op, ...args })}\n`);
 		});
-	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], Delete: ["\uf728", 117], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], Tab: ["\t", 48], u: ["u", 32], z: ["z", 6] };
+	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], Delete: ["\uf728", 117], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], Tab: ["\t", 48], Space: [" ", 49], i: ["i", 34], k: ["k", 40], u: ["u", 32], z: ["z", 6] };
 	const evaluate = async <T>(code: string): Promise<T> => {
 		const raw = await send<string | undefined>("eval", { code });
 		return raw === undefined || raw === null ? (undefined as T) : (JSON.parse(raw) as T);

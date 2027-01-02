@@ -27,6 +27,8 @@ const RING = "data-rbf-ring";
 const TIP = "data-rbf-tip";
 const SAID = "aria-description";
 const SHARE = "--rbf-share";
+/** The same whole number as in the tooltip, for the chat list's card. Not there while nobody knows it. */
+const PERCENT = "data-rbf-percent";
 
 export function Figures({ where: { session, conversation } }: ComposerButtonProps) {
 	return session === undefined || conversation === undefined ? null : <FiguresIn conversation={conversation} session={session} />;
@@ -75,6 +77,7 @@ function unmark(button: HTMLElement) {
 	button.removeAttribute(RING);
 	button.removeAttribute(TIP);
 	button.removeAttribute(SAID);
+	button.removeAttribute(PERCENT);
 	button.style.removeProperty(SHARE);
 }
 
@@ -125,11 +128,13 @@ function markLine(line: HTMLElement, marks: { readonly context: string; readonly
 		button.setAttribute(SAID, says(full));
 		if (typeof full === "number") {
 			button.style.removeProperty(SHARE);
+			button.removeAttribute(PERCENT);
 			button.setAttribute(RING, "words");
 			continue;
 		}
 		const percent = percentOf(full);
 		button.style.setProperty(SHARE, `${percent}%`);
+		button.setAttribute(PERCENT, String(Math.floor(percent)));
 		button.setAttribute(RING, percent >= NEAR ? "near" : "far");
 	}
 	line.setAttribute("data-rbf-context", marks.context);
