@@ -5,6 +5,7 @@ import { ChatFacts, AgentThread } from "../contract.ts";
 import { NEW_CHAT } from "../plugin.ts";
 import { DAY, madeAtOf } from "../rules.ts";
 import { MAKE_SESSION } from "../worker.ts";
+import { person } from "@earendil-works/pi-roam/v1/testing";
 import { context, copyPlugin, eventually, startWorld, swap, type TestChat, type World } from "./roam.ts";
 
 const MINUTE = 60_000;
@@ -160,9 +161,14 @@ scenario("20 safe: who may call what", async (world) => {
 	await world.change(his, { kind: "status", status: "doing" });
 	const as = (principal: object) => <T>(act: (ctx: any) => Promise<T>) => world.server.host.root(act, context, { principal: principal as never });
 	const worker = as({ kind: "worker", session: mine.session });
-	await assert.rejects(worker(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /only a person/);
-	await assert.rejects(world.asServer(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /only a person/, "nobody signed in");
+	await assert.rejects(worker(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /owner/i);
+	await assert.rejects(world.asServer(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /owner/i, "nobody signed in");
 	await assert.rejects(worker(async (ctx) => (await ctx.get(AgentThread, {})).attach({ child: his.session }, ctx)), /not-just-made/);
+	const guest = await person(world.server, { name: "Guest", in: [mine.parent] }, context);
+	const asGuest = <T>(act: (ctx: any) => Promise<T>) => world.asPerson(act, guest as never);
+	await assert.rejects(asGuest(async (ctx) => (await ctx.get(ChatFacts, {})).change({ sessions: [mine.session], change: { kind: "pin", before: "" } }, ctx)), /owner/i, "someone invited changes nothing");
+	await assert.rejects(asGuest(async (ctx) => (await (await ctx.get(ChatFacts, {})).facts.watch(ctx)).value), /owner/i, "and sees nothing");
+	assert.equal((await world.factOf(mine))?.pin ?? 0, 0);
 	assert.equal((await world.factOf(his))!.parent, "");
 	await assert.rejects(world.asPerson(async (ctx) => (await ctx.get(AgentThread, {})).attach({ child: his.session }, ctx)), /only a chat's own program/);
 });

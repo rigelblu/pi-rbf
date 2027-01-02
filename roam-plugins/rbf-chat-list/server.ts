@@ -1,6 +1,6 @@
 // Serves what Tom does with his chats, and does what needs no window: wakes one, closes a quiet one, notes when one broke.
 import { allow, type Context, constant, contribute, defineFacet, deny, epochNow, type Host, type ListOf, NO_TIME, PI_WORKSPACE, type PiRoamPrincipal, type Reference, RequestInbox, SelectionList, type SessionId, type Watchable } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, serveSelections, Things } from "@earendil-works/pi-roam/v1/server";
+import { admitOwner, ServerRuntime, serveSelections, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
 import { AgentThread, AllChats, type ChatFact, ChatFacts } from "./contract.ts";
 import { chatList, NEW_CHAT } from "./plugin.ts";
@@ -27,7 +27,8 @@ export default defineFacet((host) => {
 				undo: (args, ctx) => store.undo(args, ctx),
 			};
 		},
-		{ admit: (_params, principal) => constant(principal.kind === "person" ? allow({}) : deny("rbf.chat-list: only a person changes the list")) },
+		// The list is one for the whole Pi and holds every chat, also those someone invited may not see.
+		{ admit: admitOwner },
 	);
 
 	host.serve(

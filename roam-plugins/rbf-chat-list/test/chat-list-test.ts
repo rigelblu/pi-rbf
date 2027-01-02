@@ -6,6 +6,7 @@ import { it } from "node:test";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { ChatFacts } from "../contract.ts";
 import { ENGINES, type EngineName, openPage, type Page, type Shown, type ShownRow } from "./page.ts";
+import { person } from "@earendil-works/pi-roam/v1/testing";
 import { context, copyPlugin, eventually, pause, startWorld, swap, type TestChat, type World } from "./roam.ts";
 
 type Start = () => Promise<World>;
@@ -999,6 +1000,27 @@ scenario("23 settings: ⌘, opens and closes global settings, as the gear does",
 	await page.wait(`document.querySelector("[data-rbf-strip]")`, "the list hidden");
 	await page.write();
 	await opensAndCloses("with the list hidden");
+});
+
+scenario("24 guest: someone he invited has Roam's own list, and nothing of his", async (page, engine) => {
+	const { world } = page;
+	const chat = await world.chat(`Prices ${engine}`);
+	await world.change(chat, { kind: "status", status: "doing" });
+	await page.chat(chat);
+	const guest = await person(world.server, { name: "Guest", in: [chat.parent] }, context);
+	const theirs = await openPage(engine, world, guest);
+	try {
+		await theirs.open(`${world.origin}${chat.path}?app=pi.coding.app`);
+		await theirs.wait(`document.querySelector("[data-coding-sidebar]")?.textContent.includes(${JSON.stringify(chat.name)})`, "Roam's own list with the chat they may see");
+		await theirs.wait(`!document.querySelector("[data-rbf-chats]")`, "no list of ours");
+		assert.equal(await theirs.ev(`document.querySelector("[data-rbf-bottom]") === null`), true);
+		// Ours also steps aside by an error, once it's been refused for 4 s. That isn't what's meant here.
+		await pause(5000);
+		assert.deepEqual(await theirs.errors(), [], "it stepped aside because of who they are");
+	} finally {
+		await theirs.close();
+	}
+	assert.equal(await page.ev(`document.querySelector("[data-rbf-chats]") !== null`), true, "he still has his");
 });
 
 scenario("18 look: the places, sizes and colors of Compact in Figma", async (page) => {

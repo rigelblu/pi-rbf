@@ -1,6 +1,6 @@
 // Puts Tom's list and its bottom row in place of Roam's, and keeps what has to run while the list is hidden.
 import { contribute, defineFacet, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { type Command, Components, command, componentOf, navigate, pageHold, useCommand, useKeyMatch, useLinks, useNarrowViewport, useThings } from "@earendil-works/pi-roam/v1/web";
+import { type Command, Components, command, componentOf, navigate, pageHold, useCommand, useKeyMatch, useLinks, useMe, useNarrowViewport, useThings } from "@earendil-works/pi-roam/v1/web";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { type RailFootModel, RailFootView, type RailModel, RailView } from "@earendil-works/pi-roam/v1/web/coding";
 import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
@@ -157,8 +157,11 @@ export default defineFacet((host, self) => {
 
 		pageHold(self, () => {
 			const narrow = useNarrowViewport();
-			useLayoutEffect(() => offered.set(narrow || broke ? [] : ours), [narrow]);
-			return (
+			const me = useMe();
+			// The server lets nobody else in on it, so anyone he invited has Roam's own list.
+			const guest = me !== undefined && !(me.kind === "person" && me.owner);
+			useLayoutEffect(() => offered.set(narrow || guest || broke ? [] : ours), [narrow, guest]);
+			return guest ? null : (
 				<Safe onBroke={stepBack}>
 					<Always given={given} />
 				</Safe>

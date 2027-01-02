@@ -63,7 +63,7 @@ export type AllSent = [Has<Change["kind"], Static<typeof ChatChange>["kind"]>, H
 
 const Sessions = arr(SessionId, { max: 500 });
 
-/** Every chat's facts, and the one way to change them. A person's only. */
+/** Every chat's facts, and the one way to change them. The Pi's owner's only. */
 export const ChatFacts = chatList.remote("chat-facts", {
 	version: 1,
 	params: {},
