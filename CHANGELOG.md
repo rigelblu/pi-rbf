@@ -6,6 +6,15 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.47.0 (2027-01-02)
+## 🟠⋯ Added for End Users
+- 2027-01-02 - feat | see which worktree, branch and model a chat has in Pi Roam, and move it to another worktree or folder by its name. Point at a chat's name in your list, and its card says the model, how full the chat is, the repo, the worktree, the branch and the folder. The same card opens over your text box, with ⌘I or the button under it. W changes the worktree and F the folder, also while the agent works. No file goes along, and the menu says what stays behind, like "2 changed files stay in main." (#pi-124.1, #pi-124.2)
+- 2027-01-02 - feat | have your Pi agents take their chat along when they start changing files in another worktree, in Pi Roam. Every Pi agent gets a few more sentences of instructions for that. A model may forget it: then move the chat yourself (#pi-124.2)
+
+**To get it:** run `bash roam-plugins/rbf-chat-list/install.sh` and press **Apply** on Roam's **Plugins** page. For ⌘I and the button you also need `rbf-agent-prompt-box` v0.46.0. Checked by Tom in Pi Roam 1.12.0. An AGY chat shows where it works, but can't be moved, and a new one can't pick its folder yet. The machine you still change with Roam's computer icon. Tried on one Mac, not on a phone.
+
+---
+
 # 🔵⋯ v0.46.0 (2027-01-02)
 ## 🟠⋯ Added for End Users
 - 2027-01-02 - feat | see where a chat works from a button under your prompt box in Pi Roam: "shop · euro-prices", the repo and the worktree. Press it, or ⌘I, and the chat's card opens above the box. In a narrow window the line under the box gives things up one at a time, and the button goes last (#pi-124)

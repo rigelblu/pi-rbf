@@ -24,7 +24,7 @@ Your chats stand by where your work on them stands, and they stay where you put 
 | ⌘Z | in the list: undoes your last status, sleep or pin |
 | ⌘, | opens global settings, and closes them again, as the gear under the list does |
 | ⌘B | hides and shows the list, as always in Roam |
-| ⌘I | in a chat: opens the card that says where it works, over your text box, and closes it again. It needs a `rbf-agent-prompt-box` with the button for it |
+| ⌘I | in a chat: opens the card that says where it works, over your text box, and closes it again. It needs `rbf-agent-prompt-box` v0.46.0 or later |
 | W, F | in that card: change the worktree, or the folder |
 | ⌘C | in that card: copies the line you're on. A double-click on a value does too |
 
