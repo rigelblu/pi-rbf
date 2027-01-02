@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.45.0 (2027-01-02)
+## 🟠⋯ Added for End Users
+- 2027-01-02 - feat | read your agent's outie on your phone, in Pi Roam, over your own Tailscale. Open a chat that has a page you haven't seen, and the phone opens on that page. Before, an outie showed only on the Mac its agent runs on. If you're in the chat already, you stay there, and the outie's tab gets a dot. Two fingers show a page closer, and one moves it. In a browser on another computer of yours, the page stands beside its chat. What you've read or cleared on one device counts on all of them. On a slow link it says `Opening this page`. With no link it says so, and asks again by itself. Only your own devices get in: signed into your Tailscale and into Pi Roam. Nothing is on the public internet (#pi-87.2)
+
+**To get it:** run `bash roam-plugins/rbf-outie/install.sh` on the Mac where your agents run, and press **Apply** on Roam's **Plugins** page. Pages you've read count as new once. Your other devices stay off until you run `bash roam-plugins/rbf-outie/devices.sh on` there, with Pi Roam open. It asks first: it adds twelve addresses to your Tailscale, and puts that Mac's name in the public list of certificates. Then sign your phone in, as the plugin's README says. `devices.sh off` takes the addresses away again. That Mac has to be awake, with Pi Roam open and this plugin on. Checked by Tom in Pi Roam 1.12.0 on a real phone, at home and over mobile data. Not tried on another real computer. On an iPhone, after you've held a finger on a word, the first tap on a link does nothing: tap again.
+
+---
+
 # 🔵⋯ v0.44.2 (2027-01-01)
 ## 🟠⋯ Fixed for End Users
 - 2027-01-01 - fix | keep your chat list to yourself when you invite someone to your Pi, in Pi Roam. Since v0.41.0, anyone signed in to your Pi could see which chats there are, by id and status, and change them, also chats they may not open. Names and messages were never in there. Now only the owner gets this list, and anyone else has Roam's own (#pi-81.1)
