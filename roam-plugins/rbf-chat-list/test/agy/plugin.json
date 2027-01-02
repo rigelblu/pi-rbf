@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rbf.agy",
+	"version": "0.0.1",
+	"title": "Stand-in AGY",
+	"description": "Has the name of AGY's own plugin, so a chat looks like one of AGY's. Never installed, and runs nothing."
+}

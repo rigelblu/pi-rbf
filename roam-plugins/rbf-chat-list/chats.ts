@@ -100,7 +100,7 @@ function useWhole<R>(hold: PagedHold<R>): void {
 }
 
 /** Whether it has been `waiting` for longer than `ms`. */
-function useLate(waiting: boolean, ms: number): boolean {
+export function useLate(waiting: boolean, ms: number): boolean {
 	const [late, setLate] = useState(false);
 	useEffect(() => {
 		if (!waiting) return setLate(false);

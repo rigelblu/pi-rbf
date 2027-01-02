@@ -4,7 +4,9 @@
 .bottom,
 .menu,
 .tip,
-.card {
+.card,
+.over,
+.choices {
 	--rbf-page-side: light-dark(#f5f5f3, #161616);
 	--rbf-page-float: light-dark(#ffffff, #333333);
 	--rbf-page-tip: light-dark(#292929, #e9e9e5);
@@ -38,6 +40,9 @@
 	--rbf-size-card-point: 272px;
 	--rbf-time-quick: 150ms;
 	--rbf-fade-off: 0.5;
+	--rbf-gap-card-group: 12px;
+	--rbf-gap-menu-line: 4px;
+	--rbf-gap-menu: 6px;
 	--rbf-font: -apple-system, system-ui, sans-serif;
 	--rbf-font-ask: "Niphra Serif", georgia, serif;
 	--rbf-type-nav: 400 14px / 21px var(--rbf-font);
@@ -832,12 +837,13 @@
 	z-index: 1000;
 	box-sizing: border-box;
 	inline-size: var(--rbf-size-card-point);
+	max-block-size: calc(100vh - 16px);
 	padding: 13px 16px 15px;
+	overflow-y: auto;
 	border-radius: var(--rbf-round-part);
 	background: var(--rbf-page-float);
 	box-shadow: var(--rbf-shadow-float);
 	color: var(--rbf-text-main);
-	pointer-events: none;
 }
 
 .cardName {
@@ -857,6 +863,209 @@
 .cardBroke { font: var(--rbf-type-nav); }
 .cardAsks svg { margin-block-start: 2px; }
 .cardAsks > span { text-wrap: balance; }
+
+/* Where the chat works, in three groups parted by space alone. */
+.facts {
+	display: flex;
+	flex-direction: column;
+	gap: var(--rbf-gap-card-group);
+	padding-block: 4px;
+	font: var(--rbf-type-note);
+}
+.card .facts { margin-block: 8px -7px; }
+
+/* The card over his text box. Doubled, or Roam's own styles win. */
+.over.over {
+	box-sizing: border-box;
+	inline-size: var(--rbf-size-card-point);
+	max-block-size: calc(var(--available-height) - 8px);
+	padding: 8px 16px;
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	color: var(--rbf-text-main);
+	overflow-y: auto;
+	transform: none;
+	transition: none;
+	outline: none;
+}
+.over > div { outline: none; }
+
+.fact {
+	display: flex;
+	align-items: center;
+	block-size: 22px;
+	color: var(--rbf-text-soft);
+	outline: none;
+}
+.factLabel { flex: 0 0 70px; }
+.factWords {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	min-inline-size: 0;
+}
+.factValue {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	block-size: 18px;
+	margin-inline: -4px;
+	padding-inline: 4px;
+	border-radius: var(--rbf-round-place);
+	cursor: default;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	user-select: none;
+	white-space: nowrap;
+}
+.fact[data-opens] .factValue { color: var(--rbf-text-main); }
+.factValue:hover,
+.fact:focus-visible .factValue {
+	background: var(--rbf-fill-soft);
+	color: var(--rbf-text-main);
+}
+.factValue[data-copied] {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--rbf-text-main);
+}
+.factArrow {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: 24px;
+	block-size: 18px;
+	border-radius: var(--rbf-round-place);
+	color: var(--rbf-text-soft);
+}
+.factArrow:hover { background: var(--rbf-fill-soft); }
+
+/* While its menu is open, one gray stands behind the value and its arrow. */
+.fact[data-open] .factValue {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+	background: var(--rbf-fill-soft);
+}
+.fact[data-open] .factArrow {
+	inline-size: 20px;
+	margin-inline-start: 4px;
+	padding-inline-end: 0;
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+	background: var(--rbf-fill-soft);
+}
+.factKey {
+	flex: none;
+	box-sizing: border-box;
+	inline-size: 16px;
+	block-size: 16px;
+	border-radius: 4px;
+	background: var(--rbf-fill-soft);
+	font: 600 10.5px / 16px var(--rbf-font);
+	text-align: center;
+}
+.factRefused { color: var(--rbf-text-delete); }
+
+/* The menus of Worktree and Folder. */
+.choicesAt { z-index: 1001; }
+.choices.choices {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	inline-size: max-content;
+	max-inline-size: var(--rbf-size-menu);
+	max-block-size: var(--available-height);
+	padding: var(--rbf-gap-menu);
+	border: 0;
+	border-radius: var(--rbf-round-part);
+	background: var(--rbf-page-float);
+	box-shadow: var(--rbf-shadow-float);
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+	transform: none;
+	transition: none;
+	outline: none;
+}
+.choiceList {
+	flex: 0 1 auto;
+	max-block-size: calc(8 * var(--rbf-size-row) + 28px);
+	overflow-y: auto;
+	outline: none;
+}
+.choice,
+.choiceSearch {
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	block-size: var(--rbf-size-row);
+	padding-inline: 10px;
+	border-radius: 4px;
+	cursor: default;
+}
+.choice[data-active] { background: var(--rbf-fill-soft); }
+.choice:active { background: var(--rbf-fill-press); }
+.choice > svg,
+.choiceSearch > svg {
+	flex: none;
+	margin-inline-end: 10px;
+	color: var(--rbf-text-soft);
+}
+.choiceSearch { flex: none; }
+.choiceSearch input {
+	flex: 1;
+	inline-size: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--rbf-text-main);
+	font: var(--rbf-type-row);
+	outline: none;
+}
+.choiceSearch input::placeholder { color: var(--rbf-text-soft); opacity: 1; }
+.choiceWords {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.choiceAside {
+	flex: 0 1 auto;
+	min-inline-size: 30px;
+	margin-inline-start: 10px;
+	overflow: hidden;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.choiceCheck {
+	display: inline-flex;
+	flex: none;
+	margin-inline-start: 10px;
+	color: var(--rbf-text-link);
+}
+.choiceCheck svg { inline-size: 14px; block-size: 14px; }
+.choiceHeading {
+	padding: 8px 10px 2px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+}
+.choiceNone,
+.choiceNote {
+	flex: none;
+	max-inline-size: max-content;
+	padding: 8px 10px 4px;
+	color: var(--rbf-text-soft);
+	font: var(--rbf-type-note);
+	overflow-wrap: anywhere;
+}
+/* As wide as the menu is without it: a long line breaks, and never makes the menu wider. */
+.choiceNote { inline-size: 0; min-inline-size: 100%; box-sizing: border-box; }
+.tip.whole { z-index: 1100; max-inline-size: 420px; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
 	.row,

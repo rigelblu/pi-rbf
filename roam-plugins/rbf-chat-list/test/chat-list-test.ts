@@ -5,45 +5,10 @@ import { join } from "node:path";
 import { it } from "node:test";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { ChatFacts } from "../contract.ts";
+import { alone, inEngines, scenario } from "./scenario.ts";
 import { ENGINES, type EngineName, openPage, type Page, type Shown, type ShownRow } from "./page.ts";
 import { person } from "@earendil-works/pi-roam/v1/testing";
 import { context, copyPlugin, eventually, pause, startWorld, swap, type TestChat, type World } from "./roam.ts";
-
-type Start = () => Promise<World>;
-type Act = (page: Page, engine: EngineName) => Promise<void>;
-
-async function inEngines(world: World, engines: readonly EngineName[], act: Act, name: string): Promise<void> {
-	const failed: Error[] = [];
-	try {
-		await Promise.all(
-			engines.map(async (engine) => {
-				const page = await openPage(engine, world);
-				try {
-					await act(page, engine);
-					assert.deepEqual(await page.errors(), [], "nothing went wrong on the page");
-				} catch (error) {
-					await page.snap(`failed-${name.split(" ")[0]}`).catch(() => {});
-					failed.push(new Error(`${engine}: ${(error as Error).message}`, { cause: error }));
-				} finally {
-					await page.close();
-				}
-			}),
-		);
-		if (failed.length > 0) throw failed.length === 1 ? failed[0]! : new AggregateError(failed, failed.map(({ message }) => message).join("\n"));
-		assert.deepEqual(world.server.errors, [], "Roam's server says nothing went wrong");
-	} finally {
-		await world.close();
-	}
-}
-
-/** One Roam, and both engines in it at the same time, each with chats of its own. */
-const scenario = (name: string, act: Act, start: Start = () => startWorld()) => it(name, async () => inEngines(await start(), ENGINES, act, name));
-
-/** A Roam for each engine: what it checks is one for the whole Pi, like the line. */
-const alone = (name: string, act: Act, start: Start = () => startWorld()) =>
-	it(name, async () => {
-		for (const engine of ENGINES) await inEngines(await start(), [engine], act, name);
-	});
 
 /** The chats of Tom's picture of Compact, with their threads, as far as this build draws them. */
 async function drawnChats(world: World): Promise<Record<string, TestChat>> {
@@ -359,15 +324,15 @@ alone("5 states: our part starts again under an open page, and our list is there
 	const [chat, other] = [await world.chat("Chat"), await world.chat("Other")];
 	await page.chat(other);
 	await page.ev("(window.testStays = true)");
-	for (const [file, status] of [["server.ts", "doing"], ["contract.ts", "closed"]] as const) {
+	for (const [file, which, status] of [["server.ts", chat, "doing"], ["web.tsx", other, "doing"], ["contract.ts", chat, "closed"]] as const) {
 		await world.startAgain(file);
 		// Longer than the page waits before it takes a failure for one.
 		await pause(6000);
 		await page.whole();
 		assert.deepEqual(await page.ev(`[window.testStays, document.querySelectorAll("[data-coding-rail]").length]`), [true, 0], `after a change in ${file}: the page wasn't loaded again, and Roam's own list isn't there`);
-		await page.circle(chat);
+		await page.circle(which);
 		await page.item(status);
-		await eventually("the pick saved", async () => (await world.factOf(chat))?.status === status);
+		await eventually("the pick saved", async () => (await world.factOf(which))?.status === status);
 	}
 });
 

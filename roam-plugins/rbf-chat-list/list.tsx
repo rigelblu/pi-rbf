@@ -320,9 +320,9 @@ function ListOfChats({ model, given, chats, acts }: { readonly model: RailModel;
 		const row = chats.rows.get(session);
 		if (row === undefined || renaming === session) return undefined;
 		const draft = chats.groups.draft.find(({ row }) => row.session === session);
-		if (draft !== undefined) return draft.row.name === "" ? undefined : { name: draft.row.name, asks: "", broke: undefined };
+		if (draft !== undefined) return draft.row.name === "" ? undefined : { session: session as SessionId, name: draft.row.name, asks: "", broke: undefined, archived: false, open: session === openChat };
 		const listed = chats.listed.get(session);
-		return { name: row.name, asks: chats.asks.get(session as SessionId)?.words ?? "", broke: row.attention === "failed" && listed !== undefined ? reasonOf(listed) : undefined };
+		return { session: session as SessionId, name: row.name, archived: row.archivedAt > 0, open: session === openChat, asks: chats.asks.get(session as SessionId)?.words ?? "", broke: row.attention === "failed" && listed !== undefined ? reasonOf(listed) : undefined };
 	};
 
 	const drafts = chats.groups.draft.length;

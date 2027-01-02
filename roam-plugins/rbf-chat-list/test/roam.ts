@@ -1,18 +1,19 @@
 // A throwaway Pi Roam with stand-in agents and made-up chats.
 import assert from "node:assert/strict";
-import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, appendFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type Context, type Ctx, MyMarks, type PiRoamPrincipal, Question, type SessionId, sessionOf, until, withTicks, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type Context, type Ctx, MyMarks, type PiRoamPrincipal, Question, type SessionId, sessionOf, ThingsList, until, withTicks, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { makeThing, OneThing, setRowFacts, Things } from "@earendil-works/pi-roam/v1/server";
-import { ReadAt, ROOT_MAIN, SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentKind, ReadAt, ROOT_MAIN, SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { agentAsks, ids, owner, type TestServer, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { type ChatFact, ChatFacts } from "../contract.ts";
 import { type Change, type Fact, newFact } from "../rules.ts";
 import { ChatStore } from "../store.ts";
+import { Agy } from "./agy/contract.ts";
 import { SHORT, StandIn } from "./standin/contract.ts";
 
 export { context };
@@ -78,6 +79,14 @@ export async function startWorld({ plugin: given, others = [] }: { readonly plug
 
 	const asPerson = <T>(act: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, who: { readonly person: string; readonly name: string } = me) =>
 		server.host.root(act, context, { principal: { kind: "person", person: who.person, name: who.name, signIn: ids.signIn("test") } as never });
+	const withAgent = <T>(chat: TestChat, act: (agent: any, ctx: Context) => Promise<T>) =>
+		asPerson(async (ctx) => {
+			const { list } = await ctx.get(ThingsList, { workspace: chat.workspace, kind: AgentKind.name, from: "here" });
+			const followed = await list.watch(ctx as Context);
+			const thing = followed.value.rows[0]?.thing;
+			await followed.stop();
+			return act((await ctx.get(AgentKind.contract, { workspace: chat.workspace, thing: thing as never })) as never, ctx);
+		});
 	const world = {
 		get server() {
 			return server;
@@ -91,10 +100,11 @@ export async function startWorld({ plugin: given, others = [] }: { readonly plug
 		shop: made.shop,
 		garden: made.garden,
 		input,
+		machine: made.device as string,
 		asServer,
 		asPerson,
-		chat: async (name: string, place: WorkspaceId = made.shop): Promise<TestChat> => {
-			const workspace = await asServer(async (ctx) => (await thingsStore(server.host, ctx)).makeWorkspace({ kind: SessionWorkspace.name, workspace: place, name, input, by } as never, ctx));
+		chat: async (name: string, place: WorkspaceId = made.shop, more: object = {}): Promise<TestChat> => {
+			const workspace = await asServer(async (ctx) => (await thingsStore(server.host, ctx)).makeWorkspace({ kind: SessionWorkspace.name, workspace: place, name, input: { ...input, ...more }, by } as never, ctx));
 			return { name, session: sessionOf(workspace), workspace, parent: place, path: place === pi ? `/w/${pi}/${workspace}` : `/w/${pi}/${place}/${workspace}` };
 		},
 		/** Sets what Roam's list says about a chat, as if its agent had done it. A restart reads the agents again. */
@@ -132,11 +142,41 @@ export async function startWorld({ plugin: given, others = [] }: { readonly plug
 			}),
 		archive: ({ workspace, parent }: TestChat, archived: boolean) =>
 			asPerson(async (ctx) => void (await withTicks(await ctx.get(Workspace, { workspace: parent }), "move")!.archiveWorkspace({ workspace, archived }, ctx))),
+		/** A provider of AGY's kind. Nothing of it runs. */
+		agy: () => asServer(async (ctx) => (await makeThing(await ctx.get(Things, {}), Agy, { workspace: pi, name: "AGY", input: {}, by }, ctx)).thing as string),
+		/** Has the chat's agent run steps, and answers what it noted at each request. */
+		runs: async (chat: TestChat, steps: readonly string[]) => {
+			const file = join(await mkdtemp(join(tmpdir(), "run-")), "log.txt");
+			await world.send(chat, `RUN=${file} ${Buffer.from(JSON.stringify(steps)).toString("base64")}`);
+			const noted = async () => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { readonly step: number; readonly told: number; readonly got: string });
+			return { noted, all: () => eventually("every step", async () => { const all = await noted(); return all.length > steps.length ? all : undefined; }, 60_000) };
+		},
+		/** Moves a chat to another folder, as Roam's own picker does. */
+		works: (chat: TestChat, folder: string | null) => withAgent(chat, async (agent, ctx) => void (await (withTicks(agent, "configure") as any).moveLocation({ conversation: ROOT_MAIN, location: folder === null ? null : { machine: made.device as never, folder: folder as never } }, ctx))),
+		folderOf: (chat: TestChat) =>
+			withAgent(chat, async (agent, ctx) => {
+				const watched = await agent.location.watch(ctx);
+				await watched.stop();
+				return watched.value?.folder as string | undefined;
+			}),
+		/** A helper that the chat's agent started. */
+		helperOf: (chat: TestChat) =>
+			withAgent(chat, async (agent, ctx) => {
+				const watched = await agent.subagents.watch(ctx);
+				await watched.stop();
+				return watched.value.rows[0]?.conversation as string | undefined;
+			}),
+		exists: (file: string) => access(file).then(() => true, () => false),
 		move: ({ workspace, parent }: TestChat, to: WorkspaceId) => asPerson(async (ctx) => void (await withTicks(await ctx.get(Workspace, { workspace: parent }), "move")!.moveWorkspace({ workspace, to }, ctx))),
 		remove: ({ workspace, parent }: TestChat) => asPerson(async (ctx) => void (await withTicks(await ctx.get(Workspace, { workspace: parent }), "move")!.removeWorkspace({ workspace }, ctx))),
 		/** What Apply does in Roam's settings after one of our files has changed: our part starts again, under every open page. */
 		startAgain: async (file: string) => {
 			await appendFile(join(plugin, file), `\nexport const again${Date.now()} = true;\n`);
+			await server.apply(context);
+		},
+		/** Changes one of our files under open pages, as an update and Apply do. */
+		updates: async (file: string, edit: (text: string) => string) => {
+			await writeFile(join(plugin, file), edit(await readFile(join(plugin, file), "utf8")));
 			await server.apply(context);
 		},
 		restart: async () => {

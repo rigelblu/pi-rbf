@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ownerOf, wordsIn } from "../drafts.ts";
+import * as places from "../place-rules.ts";
+import { messages } from "../plugin.ts";
 import * as rules from "../rules.ts";
 import { type ChatItem, fold, type Folds, type HeadingItem, hiding, type Item, itemsOf, NO_FOLDS } from "../items.ts";
 import { type Chat, DAY, type Fact, type GroupId, type Row, type Sleep } from "../rules.ts";
@@ -421,5 +423,95 @@ describe("rows on the screen", () => {
 		assert.deepEqual(hiding("b", all, fold(NO_FOLDS, "a", true)), ["next", "a"]);
 		assert.deepEqual(hiding("b", all, fold(NO_FOLDS, "next", false)), []);
 		assert.deepEqual(hiding("gone", all, NO_FOLDS), []);
+	});
+});
+
+describe("where a chat works", () => {
+	const block = (path: string, ...more: string[]) => [`worktree ${path}`, "HEAD 1", ...more].join("\n");
+	const list = (...blocks: string[]) => `${blocks.join("\n\n")}\n\n`;
+	const SHOP = list(block("/src/shop", "branch refs/heads/main"), block("/trees/shop/pi-10", "branch refs/heads/tom/pi-10"), block("/trees/shop/pi-9", "detached"), block("/trees/shop/old", "detached", "prunable gitdir file points to non-existent location"));
+	const words = (folder: string | undefined, place: places.Place | undefined) => places.wordsOf(folder, place, { noFolder: "No folder", scratch: "Scratch folder" }).map(({ text, drops }) => (drops ? `(${text})` : text)).join("");
+	const at = (top: string, near = "") => places.repoOf(SHOP, top, near)!;
+
+	it("names the repo after its main copy, main first, then by name, and leaves out a worktree that's gone", () => {
+		const shop = at("/src/shop");
+		assert.equal(shop.repo, "shop");
+		assert.deepEqual(shop.trees.map(({ name, branch }) => `${name}: ${branch}`), ["main: main", "pi-9: ", "pi-10: tom/pi-10"]);
+		assert.equal(places.treeOf(at("/trees/shop/pi-10")).branch, "tom/pi-10");
+	});
+
+	it("says what the button says for each kind of place", () => {
+		assert.equal(words("/src/shop", at("/src/shop")), "shop");
+		assert.equal(words("/trees/shop/pi-9", at("/trees/shop/pi-9")), "(shop · )pi-9");
+		assert.equal(words("/trees/shop/pi-9/web", at("/trees/shop/pi-9")), "(shop · )pi-9", "a folder inside a worktree");
+		assert.equal(words("/Users/you/notes", { kind: "none" }), "notes");
+		assert.equal(words("/trees/shop/old", { kind: "gone" }), "old");
+		assert.equal(words("/srv/shop", { kind: "off" }), "shop");
+		assert.equal(words("/src/shop", undefined), "shop", "git hasn't said anything yet");
+		assert.equal(words(undefined, undefined), "No folder");
+		assert.equal(words("/", { kind: "none" }), "/");
+		const scratch = "/Users/you/Library/Application Support/Pi/scratch/01a2d55a-2b72-71da-98b5-a2d475586789";
+		assert.equal(words(scratch, { kind: "none" }), "Scratch folder", "and not its chat's id");
+		assert.equal(words(`${scratch}/site`, { kind: "none" }), "site");
+		assert.deepEqual(places.remember([], { machine: "mac", folder: scratch }), [], "it belongs to one chat, so it isn't offered to another");
+	});
+
+	it("finds its way in a bare repo, a submodule, and a path in another case", () => {
+		const bare = list("worktree /src/shop.git\nbare", block("/src/one", "branch refs/heads/one"));
+		assert.equal(places.repoOf(bare, "/src/one", "")!.repo, "shop");
+		assert.deepEqual(places.repoOf(bare, "/src/one", "")!.trees.map(({ name }) => name), ["one"], "none of them is called main");
+		assert.equal(places.repoOf(list("worktree /src/shop/.bare\nbare", block("/src/shop/one", "detached")), "/src/shop/one", "")!.repo, "shop");
+		const inside = places.repoOf(list(block("/src/shop/.git/modules/fonts", "branch refs/heads/main")), "/src/shop/fonts", "")!;
+		assert.deepEqual([inside.repo, inside.trees], ["fonts", [{ path: "/src/shop/fonts", name: "main", branch: "main" }]]);
+		assert.equal(words("/src/shop/fonts", inside), "fonts");
+		assert.equal(at("/Trees/shop/pi-9").trees.length, 3, "the disk ignores case, so it isn't another worktree");
+		assert.equal(places.repoOf("", "/src/shop", ""), undefined);
+	});
+
+	it("knows a worktree that only jj knows", () => {
+		assert.equal(places.jjMainCopy("/trees/shop/new", "../../../../src/shop/.jj/repo"), "/src/shop");
+		assert.equal(places.jjMainCopy("/trees/shop/new", "/src/shop/.jj/repo\n"), "/src/shop");
+		assert.equal(places.jjMainCopy("/trees/shop/new", "../elsewhere"), undefined);
+		assert.equal(places.jjMainCopy("/trees/shop/new", ""), undefined);
+		const only = places.repoOf(SHOP, "/trees/shop/new", "", false)!;
+		assert.deepEqual([only.repo, places.treeOf(only), only.counts], ["shop", { path: "/trees/shop/new", name: "new", branch: "" }, false]);
+		assert.deepEqual(only.trees.map(({ name }) => name), ["main", "new", "pi-9", "pi-10"]);
+	});
+
+	it("names the branch its work is on top of, and main first of several on one commit", () => {
+		assert.equal(places.nearest("\n\ntom/prices\nmain\n"), "tom/prices", "merges have no branch");
+		assert.equal(places.nearest("a-feature, main\nzero\n"), "main");
+		assert.equal(places.nearest("b, a\n"), "b");
+		assert.equal(places.nearest(""), "");
+	});
+
+	it("counts what a move leaves behind, also in a whole new folder", () => {
+		assert.equal(places.changedFiles({ files: [], folders: [] }), 0);
+		assert.equal(places.changedFiles({ files: [1, 2], folders: [{ files: 120 }] }), 122);
+	});
+
+	it("says how many files stay", () => {
+		const { staysBehind, mayStayBehind } = messages.translations.map((one) => (one as unknown as { readonly messages: object }).messages).find((all) => "staysBehind" in all) as unknown as { staysBehind(count: number, cut: boolean, worktree: string): string; mayStayBehind(worktree: string): string };
+		assert.deepEqual([staysBehind(1, false, "main"), staysBehind(2, false, "main"), staysBehind(3000, true, "main"), mayStayBehind("new-logo")], ["1 changed file stays in main.", "2 changed files stay in main.", "3,000+ changed files stay in main.", "Changed files, if any, stay in new-logo."]);
+	});
+
+	it("remembers five folders for each machine, the newest first", () => {
+		let spots: readonly places.Spot[] = [];
+		for (const folder of ["/a", "/b", "/c", "/d", "/e", "/f", "/b"]) spots = places.remember(places.remember(spots, { machine: "other", folder: `/other${folder}` }), { machine: "mac", folder });
+		assert.deepEqual(places.recentOn(spots, "mac"), ["/b", "/f", "/e", "/d", "/c"]);
+		assert.deepEqual(places.recentOn(spots, "mac", "/f"), ["/b", "/e", "/d", "/c", "/a"], "without the one he's in");
+		assert.equal(places.recentOn(spots, "other").length, 5);
+		assert.deepEqual(places.recentOn(spots, "third"), []);
+	});
+
+	it("tells a path he types from a name, and shows each folder once", () => {
+		assert.deepEqual(places.typedPath("~/src/sh", "/Users/you"), { folder: "/Users/you/src", start: "sh" });
+		assert.deepEqual(places.typedPath("/src", undefined), { folder: "/", start: "src" });
+		assert.deepEqual(places.typedPath("/src/", undefined), { folder: "/src", start: "" });
+		assert.equal(places.typedPath("~/src", undefined), undefined, "home isn't known yet");
+		assert.equal(places.typedPath("shop", "/Users/you"), undefined);
+		assert.deepEqual(places.found("SHOP", ["/a/shop", "/a/notes"], ["/b/shop", "/a/shop"], ["/c/workshop"]), ["/a/shop", "/b/shop", "/c/workshop"]);
+		assert.equal(places.found("x", [], Array.from({ length: 30 }, (_, i) => `/x${i}`)).length, 12);
+		assert.deepEqual([places.parentName("/src/shop/web"), places.parentName("/shop"), places.parentOf("/shop")], ["shop", "", "/"]);
 	});
 });

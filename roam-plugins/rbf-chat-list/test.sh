@@ -20,7 +20,21 @@ fail() { echo "$*" >&2; exit 1; }
 # Keep these two lines apart: ../test-scripts.test.ts says why.
 T="$(mktemp -d "${TMPDIR:-/tmp}/rbf-chat-list.XXXXXX")"
 T="$(cd "${T:?}" && pwd -P)"
-trap 'pkill -9 -f "$T" 2>/dev/null || true; command rm -rf "$T"' EXIT
+# Roam's terminals go on after Roam quits, and macOS has 511 for all programs together. Each one's `pi-env hold` has this run's home, and its shell is in a folder of this run.
+end_terminals() {
+  local shell holder of
+  /usr/sbin/lsof -n -a -d cwd -Fpn 2>/dev/null | awk -v run="$T/" '/^p/ { pid = substr($0, 2) } /^n/ && index($0, run) == 2 { print pid }' | while read -r shell; do
+    holder="$(ps -o ppid= -p "$shell" | tr -d ' ')" || continue
+    of="$(ps eww -o command= -p "${holder:-0}")" || continue
+    [[ "$of " != *"/pi-env hold "*" HOME=$T/home "* ]] || kill "$holder"
+  done
+}
+finish() {
+  end_terminals || true
+  pkill -9 -f "$T" 2>/dev/null || true
+  command rm -rf "$T"
+}
+trap finish EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/src"
 ln -s "$RUNTIME/pi-roam/node_modules" "$T/node_modules"
 echo '{ "type": "module" }' >"$T/package.json"

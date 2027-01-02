@@ -3,6 +3,7 @@ import { allow, type Context, constant, contribute, defineFacet, deny, epochNow,
 import { admitOwner, ServerRuntime, serveSelections, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
 import { AgentThread, AllChats, type ChatFact, ChatFacts } from "./contract.ts";
+import { servePlaces } from "./place.ts";
 import { chatList, NEW_CHAT } from "./plugin.ts";
 import { type Asks, readAsks, rowOf } from "./roam.ts";
 import { type Fact, type Facts, factOf, type Seen, settled } from "./rules.ts";
@@ -14,6 +15,7 @@ const LOOK_MS = 60_000;
 export default defineFacet((host) => {
 	serveSelections(host, [AllChats]);
 	serveStore(host);
+	servePlaces(host);
 
 	host.serve(
 		ChatFacts,
