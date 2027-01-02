@@ -402,6 +402,14 @@ scenario("6 pin: a section in his order", async (page, engine) => {
 	await page.shows("the thread pinned, and A gone from Doing", (now) => find(now, thread)?.group === "pinned" && find(now, a)?.group !== "doing");
 });
 
+scenario("7 line: what an agent asks for in its project waits in its own chat", async (page, engine) => {
+	const { world } = page;
+	const [open, asks] = [await world.chat(`Open ${engine}`), await world.chat(`Wants more ${engine}`)];
+	await page.chat(open);
+	await world.runs(asks, [`js:return await tools["pi__things__workspace__ask-elevation"]({ workspace: ${JSON.stringify(asks.parent)}, why: "It has to change the project" });`]);
+	await page.shows("the hand on that chat", ({ rows }) => rows.find(({ name }) => name === asks.name)?.sign === "asks");
+});
+
 alone("7 line: the longest wait is number 1", async (page) => {
 	const { world } = page;
 	const chats = await waiting(world, { "Answered first": 50, "Answered last": 10 });
