@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.44.1 (2027-01-01)
+## 🟠⋯ Improved for End Users
+- 2027-01-01 - improve | tell a command from a skill at a glance in Pi Roam's prompt box: `/compact` is violet now, in your words and in the `/` list, and your skills stay blue. Only where Roam runs it, at the very start of a message (#pi-104.10)
+
+**To get it:** run `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. Checked by Tom in Pi Roam 1.12.0. What you send doesn't change. It also has small fixes to the ring: its words stay inside a narrow box.
+
+---
+
 # 🔵⋯ v0.44.0 (2027-01-01)
 ## 🟠⋯ Added for End Users
 - 2027-01-01 - feat | see how full a chat is from a small ring under your prompt box in Pi Roam. Full means: here your agent shortens the chat by itself. From 80% the ring is violet. Point at it for the number, and press it for the tokens. It works for AGY too. Codex doesn't say how much a chat holds, so it shows only the tokens used. What a chat cost shows only for models you pay by use. Your own settings have a page, *Context and cost*, with a switch for the ring and one for the cost for each model (#pi-104.3)
