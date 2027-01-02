@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.43.0 (2027-01-01)
+## 🟠⋯ Added for End Users
+- 2027-01-01 - feat | see the pictures you attach in Pi Roam, and not their file names. They stand in a row above your words, each with a number, and "Image 1" stands in your sentence right where you pasted it. The message you sent shows them too, and a press opens one full size. An agent gets the first 4 pictures of a message, and from the fifth on the box says so. Backspace beside a picture takes it out whole. *Machine* and *Folder* left the + menu: the computer icon under the box changes both (#pi-104.9)
+
+**To get it:** run `bash roam-plugins/rbf-agent-prompt-box/install.sh` and press **Apply** on Roam's **Plugins** page. Checked by Tom in Pi Roam 1.12.0 with a real agent. A picture is a PNG, JPEG, GIF or WebP up to 20 MB. On the start screen, one is gone after a reload, as in Roam itself.
+
+---
+
 # 🔵⋯ v0.42.2 (2027-01-01)
 ## 🟠⋯ Improved for End Users
 - 2027-01-01 - improve | open global settings with ⌘, in Pi Roam, from any chat, also while you write, and press it again to go back. Before, Roam had no shortcut for them. It does what the gear under your chat list does. It does nothing while a menu or a window is open, and in Roam's Home, where there's no gear (#pi-81.1)
