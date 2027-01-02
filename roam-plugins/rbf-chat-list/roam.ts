@@ -11,7 +11,8 @@ export type Asks = ReadonlyMap<SessionId, Ask>;
 type AskRow = {
 	readonly request: RequestId;
 	readonly workspace: WorkspaceId;
-	readonly askingSession?: SessionId | undefined;
+	/** The chat whose agent asks, also when it asks for something in its project. */
+	readonly conversation?: { readonly session: SessionId } | undefined;
 	readonly raisedAt: number;
 	readonly why: string;
 	readonly input: unknown;
@@ -30,7 +31,7 @@ export async function readAsks(page: AskPage, ctx: Context): Promise<Asks> {
 	for (let after: RequestId | undefined, more = true; more; more = after !== undefined) {
 		const { rows, next } = await page({ limit: 100, ...(after === undefined ? {} : { after }) }, ctx);
 		for (const row of rows) {
-			const session = row.askingSession ?? sessionOf(row.workspace);
+			const session = row.conversation?.session ?? sessionOf(row.workspace);
 			const known = asks.get(session);
 			if (known === undefined || row.raisedAt < known.since) asks.set(session, { since: row.raisedAt, request: row.request, words: wordsOf(row) });
 		}
