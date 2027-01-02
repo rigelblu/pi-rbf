@@ -134,7 +134,7 @@ export type Shown = { readonly headings: readonly { readonly id: string; readonl
 export type Page = Awaited<ReturnType<typeof openPage>>;
 
 /** A page signed in as the Pi's owner. */
-export async function openPage(engine: EngineName, world: World) {
+export async function openPage(engine: EngineName, world: World, who: { readonly person: string; readonly name: string } = world.me) {
 	const raw = await (engine === "chrome" ? startChrome() : startWebKit());
 	const ev = raw.eval;
 	const wait = async (code: string, what: string, ms = 15_000) => {
@@ -146,7 +146,7 @@ export async function openPage(engine: EngineName, world: World) {
 		throw new Error(`waited ${ms} ms for ${what}`);
 	};
 	const signIn = async () => {
-		const { token } = await world.asServer(async (ctx) => (await ctx.get(SignIns, {})).issue({ person: world.me.person, name: world.me.name, provider: "test", subject: world.me.person, label: "test", kind: "browser" } as never, ctx));
+		const { token } = await world.asServer(async (ctx) => (await ctx.get(SignIns, {})).issue({ person: who.person, name: who.name, provider: "test", subject: who.person, label: "test", kind: "browser" } as never, ctx));
 		await raw.open(`${world.origin}/_pi-roam/signed-in`);
 		await ev(`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(token)})`);
 	};

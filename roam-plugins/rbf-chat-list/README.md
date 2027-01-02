@@ -43,6 +43,7 @@ On the Mac where your Pi runs:
 - **Pins you made in Roam's own list** aren't taken over
 - **Projects and documents** aren't in this list. Search (⌘K) finds them
 - **On a phone** you still have Roam's own list
+- **Anyone you invite to your Pi** has Roam's own list too, and can't see or change yours
 - **A new chat is a draft** at the very top until your first message, with a pencil and no circle. Leave it empty and it goes. Leave words in it and it stays, named by them, until you send, empty or delete it. Roam keeps unsent words only in the browser you wrote them in, so a draft shows only there
 - **Nothing is ever deleted by itself.** An empty new chat you left is still found by Search, and *New* opens it again, for 12 hours
 - **"In the morning" is 9 am** on the Mac where your Pi runs
