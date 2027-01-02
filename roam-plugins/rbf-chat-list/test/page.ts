@@ -47,7 +47,7 @@ async function startChrome(): Promise<Raw> {
 			addEventListener("unhandledrejection", (e) => window.testErrors.push(say(e.reason)));
 		})()`,
 	});
-	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, F10: 121, t: 84, u: 85, z: 90 };
+	const codes: Record<string, number> = { Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, F10: 121, t: 84, u: 85, z: 90, b: 66, ",": 188 };
 	return {
 		name: "chrome",
 		open: (url) => browser.open(url),
@@ -56,7 +56,7 @@ async function startChrome(): Promise<Raw> {
 		key: async (name, { option, shift, command, control } = {}) => {
 			const modifiers = (option ? 1 : 0) | (control ? 2 : 0) | (command ? 4 : 0) | (shift ? 8 : 0);
 			const text = name === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {};
-			const key = { key: name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
+			const key = { key: name, code: name === "," ? "Comma" : name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: codes[name], modifiers };
 			await browser.call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", ...key, ...text });
 			await browser.call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 		},
@@ -96,7 +96,7 @@ async function startWebKit(): Promise<Raw> {
 			waiting.set(id, { resolve, reject });
 			proc.stdin!.write(`${JSON.stringify({ id, op, ...args })}\n`);
 		});
-	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], F10: ["\uf70d", 109], Tab: ["\t", 48], t: ["t", 17], u: ["u", 32], z: ["z", 6] };
+	const keys: Record<string, readonly [string, number]> = { Enter: ["\r", 36], Escape: ["\u001b", 53], Backspace: ["\u007f", 51], ArrowDown: ["\uf701", 125], ArrowUp: ["\uf700", 126], ArrowLeft: ["\uf702", 123], ArrowRight: ["\uf703", 124], F10: ["\uf70d", 109], Tab: ["\t", 48], t: ["t", 17], u: ["u", 32], z: ["z", 6], ",": [",", 43], b: ["b", 11] };
 	const evaluate = async <T>(code: string): Promise<T> => {
 		const raw = await send<string | undefined>("eval", { code });
 		return raw === undefined || raw === null ? (undefined as T) : (JSON.parse(raw) as T);
