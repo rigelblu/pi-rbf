@@ -6,6 +6,14 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.44.2 (2027-01-01)
+## 🟠⋯ Fixed for End Users
+- 2027-01-01 - fix | keep your chat list to yourself when you invite someone to your Pi, in Pi Roam. Since v0.41.0, anyone signed in to your Pi could see which chats there are, by id and status, and change them, also chats they may not open. Names and messages were never in there. Now only the owner gets this list, and anyone else has Roam's own (#pi-81.1)
+
+**To get it:** run `bash roam-plugins/rbf-chat-list/install.sh` and press **Apply** on Roam's **Plugins** page. Do it before you invite anyone. Tried in Pi Roam 1.12.0.
+
+---
+
 # 🔵⋯ v0.44.1 (2027-01-01)
 ## 🟠⋯ Improved for End Users
 - 2027-01-01 - improve | tell a command from a skill at a glance in Pi Roam's prompt box: `/compact` is violet now, in your words and in the `/` list, and your skills stay blue. Only where Roam runs it, at the very start of a message (#pi-104.10)
